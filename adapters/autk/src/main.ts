@@ -1,5 +1,5 @@
 import { DataAdapter, MapAdapter, PlotAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
-import { AutkDb, DEFAULT_WORKSPACE_COORDINATE_FORMAT } from "@urban-toolkit/autk-db";
+import { AutkDb, DEFAULT_WORKSPACE_CRS } from "@urban-toolkit/autk-db";
 import { MapEvent } from "@urban-toolkit/autk-map";
 import type { AutkMap } from "@urban-toolkit/autk-map";
 import type { MapEventData } from "@urban-toolkit/autk-map";
@@ -116,7 +116,7 @@ export class AutkGrammar {
      * workspace, else autk-db's default. This value is the default workspace's once the spec has run.
      */
     get workspaceCrs(): string {
-        return this._workspaceCrs ?? DEFAULT_WORKSPACE_COORDINATE_FORMAT;
+        return this._workspaceCrs ?? DEFAULT_WORKSPACE_CRS;
     }
 
     get data(): Record<string, Promise<FeatureCollection>> {
@@ -264,7 +264,7 @@ export class AutkGrammar {
         // Leave the database in the default workspace, whose tables `data` lists, in the CRS `workspaceCrs` gives.
         if (db) {
             await enterWorkspace(db);
-            this._workspaceCrs = db.getWorkspaceConfiguration().coordinateFormat;
+            this._workspaceCrs = db.getWorkspaceConfiguration().crs;
         }
         this._wireLinks(spec);
         // The plots show their first selections in the run's colors too, though another run drew its plots since.
@@ -315,7 +315,7 @@ export class AutkGrammar {
      */
     highlightOnMap(dataRef: string, featureIds: number[], mapId?: MapId): void {
         const layers = this._layersOf(dataRef, mapId);
-        for (const { map, layerId } of layers) map.setHighlightedIds(layerId, featureIds);
+        for (const { map, layerId } of layers) map.setSelection(layerId, featureIds);
         this._selectInLinkedPlots(layers, featureIds);
     }
 
@@ -330,7 +330,7 @@ export class AutkGrammar {
      */
     clearHighlightOnMap(dataRef: string, mapId?: MapId): void {
         const layers = this._layersOf(dataRef, mapId);
-        for (const { map, layerId } of layers) map.clearHighlightedIds(layerId);
+        for (const { map, layerId } of layers) map.setSelection(layerId, []);
         this._selectInLinkedPlots(layers, []);
     }
 
@@ -346,7 +346,7 @@ export class AutkGrammar {
     clearHighlightOnPlot(plotId: string, mapId?: MapId): void {
         this._plotRegistry.get(plotId)?.setSelection([]);
         for (const layer of this._plotLinks.get(plotId) ?? []) {
-            if (isOnMap(layer, mapId)) layer.map.clearHighlightedIds(layer.layerId);
+            if (isOnMap(layer, mapId)) layer.map.setSelection(layer.layerId, []);
         }
     }
 
@@ -365,7 +365,7 @@ export class AutkGrammar {
         // A layer is lit at its own positions of the selected rows.
         const rows = this._plotRows.get(plotId) ?? [];
         for (const layer of this._plotLinks.get(plotId) ?? []) {
-            if (isOnMap(layer, mapId)) layer.map.setHighlightedIds(layer.layerId, translateIds(featureIds, rows, layer.rows));
+            if (isOnMap(layer, mapId)) layer.map.setSelection(layer.layerId, translateIds(featureIds, rows, layer.rows));
         }
     }
 
@@ -429,7 +429,7 @@ export class AutkGrammar {
                 const layerId = layerIdOf(layerRef);
                 const layer = this._layers.find((drawn) => drawn.mapIndex === mapIndex && drawn.layerId === layerId);
                 if (!layer) continue;
-                const picking = layer.map.activePickingLayer?.layerInfo.id;
+                const picking = layer.map.activeClickLayer?.layerInfo.id;
                 if (picking !== layerId)
                     throw new Error(`Layer "${layerId}": pickedComps draws features as picked on the layer that picks, but ${picking === undefined ? 'no layer of its map picks' : `a link or a plot's mapRef made layer "${picking}" of its map pick`}: autk-map lets one layer of a map pick.`);
                 for (const [plotId, linked] of this._plotLinks) {
@@ -437,7 +437,7 @@ export class AutkGrammar {
                     if (linked.includes(layer) && (plot?.selection?.length ?? 0) > 0)
                         throw new Error(`Layer "${layerId}": pickedComps and the selection of plot "${plotId}", which is linked to it, both set what the two show: set one of them.`);
                 }
-                layer.map.setHighlightedIds(layerId, layerRef.pickedComps);
+                layer.map.setSelection(layerId, layerRef.pickedComps);
                 this._selectInLinkedPlots([layer], layerRef.pickedComps);
             }
         });
@@ -466,8 +466,8 @@ export class AutkGrammar {
             const handler = ({ layerId, selection }: MapEventData) => {
                 this.interactions.emit('map:picking', { mapId, layerId, selection: shownPicks(map, layerId, selection) });
             };
-            map.events.on(MapEvent.PICKING, handler);
-            this._fwdCleanups.push(() => map.events.off(MapEvent.PICKING, handler));
+            map.events.on(MapEvent.CLICK, handler);
+            this._fwdCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
         });
 
         // Wire each plot → grammar bus (all four event types)

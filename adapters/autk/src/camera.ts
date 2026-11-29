@@ -33,7 +33,7 @@ export async function resolveCameraCenter(db: AutkDb, map: AutkMap, center: [num
     const refused = centerRefusal(center);
     if (refused) throw new Error(refused);
     const [lon, lat] = center;
-    const crs = db.getWorkspaceConfiguration().coordinateFormat;
+    const crs = db.getWorkspaceConfiguration().crs;
     const noPoint = `camera.center [${lon}, ${lat}] has no point in ${crs}, the CRS of the map's workspace`;
     let rows: unknown;
     try {
@@ -80,7 +80,7 @@ const grounds = new WeakMap<AutkMap, Ground>();
 /**
  * Keeps the ground of the terrain autk-map raised on `map` from the band `band` of `raster`, so that `applyCamera` and the
  * tours `playCameraMotion` plays on the map measure the camera from it. The map adapter calls it once autk-map's
- * `enableTerrainMode` took the raster.
+ * `loadTerrain` took the raster.
  */
 export function keepTerrainGround(map: AutkMap, raster: FeatureCollection, band: string): void {
     const props = raster.features?.[0]?.properties as Record<string, unknown> | null | undefined;

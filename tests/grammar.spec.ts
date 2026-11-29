@@ -744,7 +744,7 @@ test('links plots to a map by id: two plots of one table, a named layer, and a p
     expect(await highlighted()).toEqual([3]);
 
     // A pick on the layer selects the features in both linked plots.
-    await page.evaluate(() => window.grammar.maps[0].events.emit('picking' as never, { selection: [2], layerId: 'Zones' } as never));
+    await page.evaluate(() => window.grammar.maps[0].events.emit('click' as never, { selection: [2], layerId: 'Zones' } as never));
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('first').selection])).toEqual([2]);
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('second').selection])).toEqual([2]);
 });
@@ -759,8 +759,8 @@ test('names the picked layer in map:picking by its id, with two layers on one ma
         const events: unknown[] = [];
         window.grammar.interactions.on('map:picking', (event) => { events.push(event); });
         const map = window.grammar.maps[0];
-        map.events.emit('picking' as never, { selection: [2], layerId: 'Zones' } as never);
-        map.events.emit('picking' as never, { selection: [1], layerId: 'blocks' } as never);
+        map.events.emit('click' as never, { selection: [2], layerId: 'Zones' } as never);
+        map.events.emit('click' as never, { selection: [1], layerId: 'blocks' } as never);
         return events;
     });
     expect(reported).toEqual([{ mapId: 0, layerId: 'Zones', selection: [2] }, { mapId: 0, layerId: 'blocks', selection: [1] }]);
@@ -772,7 +772,7 @@ test('forwards the picks of both maps of multi-map, each naming its map by its i
         const events: unknown[] = [];
         window.grammar.interactions.on('map:picking', (event) => { events.push(event); });
         window.grammar.maps.forEach((map, index) =>
-            map.events.emit('picking' as never, { selection: [index + 2], layerId: 'neighborhoods' } as never));
+            map.events.emit('click' as never, { selection: [index + 2], layerId: 'neighborhoods' } as never));
         return events;
     });
     await run(page, 'multi-map');
@@ -801,7 +801,7 @@ test('selects in a linked plot only what is picked on its own layer', async ({ p
     });
     const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection]);
     const pick = (layerId: string, ids: number[]) => page.evaluate(([layer, selected]) =>
-        window.grammar.maps[0].events.emit('picking' as never, { selection: selected, layerId: layer } as never), [layerId, ids] as const);
+        window.grammar.maps[0].events.emit('click' as never, { selection: selected, layerId: layer } as never), [layerId, ids] as const);
     await pick('Zones', [3]);
     expect(await selection()).toEqual([3]);
     // A pick on the other layer of the map leaves the plot as it was.
@@ -969,7 +969,7 @@ test('highlights every map that draws a table, or the one a map key names, and l
     expect(await lit()).toEqual([[], []]);
 
     // A pick on the first map's layer selects in the plot too.
-    await page.evaluate(() => window.grammar.maps[0].events.emit('picking' as never, { selection: [3], layerId: 'Zones' } as never));
+    await page.evaluate(() => window.grammar.maps[0].events.emit('click' as never, { selection: [3], layerId: 'Zones' } as never));
     expect(await selection()).toEqual([3]);
 
     // A link names its map: the plot's selection lights that map's layer only, though the other map draws the table too.
@@ -1018,7 +1018,7 @@ test('links a plot and a map by the rows each drew, though the map draws nothing
     expect(lit.map((position) => drawn[position]).sort()).toEqual(['d', 'e']);
 
     // A pick on the point d selects the mark of d.
-    await page.evaluate((position) => window.grammar.maps[0].events.emit('picking' as never, { selection: [position], layerId: 'Spots' } as never), drawn.indexOf('d'));
+    await page.evaluate((position) => window.grammar.maps[0].events.emit('click' as never, { selection: [position], layerId: 'Spots' } as never), drawn.indexOf('d'));
     const selection: number[] = await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection]);
     expect((await marks()).filter((mark) => mark.ids.some((id) => selection.includes(id))).map((mark) => mark.name)).toEqual(['d']);
 });
@@ -1357,7 +1357,7 @@ test('hides the features skippedComps names, on a layer of polygons, of lines or
     expect(zonesLeft).toBeGreaterThan(zonesShown * 0.3);
     expect(zonesLeft).toBeLessThan(zonesShown * 0.7);
 
-    // Every line hidden, and every point, which AutkMap.setSkippedIds passes over.
+    // Every line hidden, and every point.
     expect(await drawnIn('paths', { width: 40 }, 'every path')).toBeGreaterThan(100);
     expect(await drawnIn('paths', { width: 40, skippedComps: [0, 1, 2] }, 'no path')).toBe(0);
     expect(await drawnIn('spots', {}, 'every spot')).toBeGreaterThan(100);
@@ -1416,37 +1416,39 @@ test('drops a hidden point a double click picks from map:picking and from the pl
 
     // A shown spot is picked, and its row selected.
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
-    // The hidden spot is not: the pick reports the spots picked before it, and the plot keeps their rows.
-    expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [4], plotted: [4] });
+    // The hidden spot is not. autk-map 4.1.1 picked nothing there and kept the spots picked before, which the pick
+    // reported; Autark's main passes over a hidden point, so the double click lands on no feature and clears the pick.
+    expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [], plotted: [] });
 });
 
 test('drops the picks of the features a layer hides when the pick is made, though a host shows or hides them after the run', async ({ page }) => {
     // The grammar kept the positions skippedComps hid as the layer loaded: after a host showed a feature again, its pick
     // was dropped, and after a host hid another, its pick was forwarded.
-    // Zone 1, hidden as the layer loads, shown again with autk-map's own clearSkippedIds: its pick is forwarded.
+    // Zone 1, hidden as the layer loads, shown again with autk-map's own setSkipped: its pick is forwarded.
     await runSpec(page, {
         data: [area, zones],
         map: { layerRefs: [{ dataRef: 'zones', title: 'Zones', isPick: true, skippedComps: [1] }] },
         plot: { id: 'z', dataRef: 'zones', mark: 'table', axis: ['id'], mapRef: 'zones', events: ['click'] },
     });
     expect((await layerById(page)).Zones.skippedIds).toEqual([1]);
-    await page.evaluate(() => window.grammar.maps[0].clearSkippedIds('Zones'));
+    await page.evaluate(() => window.grammar.maps[0].setSkipped('Zones', []));
     expect((await layerById(page)).Zones.skippedIds).toEqual([]);
     expect(await pickAt(page, 'z', [-73.9845, 40.7515])).toEqual({ reported: [1], plotted: [1] });
 
-    // On a points layer, which autk-map's setSkippedIds and clearSkippedIds pass over, with the layer's own calls: spot 0
+    // On a points layer, with the layer's own calls: spot 0
     // shown again is picked, and spot 4 hidden after the run is not.
     await runSpec(page, {
         data: [area, spots],
         map: { layerRefs: [{ dataRef: 'spots', title: 'Spots', isPick: true, skippedComps: [0] }] },
         plot: { id: 'p', dataRef: 'spots', mark: 'table', axis: ['id'], mapRef: 'spots', events: ['click'] },
     });
-    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.clearSkippedIds());
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([]));
     expect((await layerById(page)).Spots.skippedIds).toEqual([]);
     expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [0], plotted: [0] });
-    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkippedIds([4]));
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([4]));
     expect((await layerById(page)).Spots.skippedIds).toEqual([4]);
-    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [0], plotted: [0] });
+    // Hidden, spot 4 is not picked: the double click lands on no feature and clears the pick (see above).
+    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [], plotted: [] });
 });
 
 test('draws each line of a roads layer as wide as widthBy says, and a line without a width as wide as its kind of road', async ({ page }) => {
@@ -3847,10 +3849,10 @@ test('charts the ten largest blocks of largest-blocks, counted in autk-db after 
     expect(await page.evaluate(() => window.plotAxisTitles())).toEqual(['Block', 'Buildings']);
     expect((await layerById(page))['Blocks of touching buildings']).toMatchObject({ type: 'buildings', isColorMap: true });
     await expectDrawn(page, 'map0');
-    // Its y axis counts buildings, so its tick labels read as plain numbers, where autk-plot's default, SI prefixes, wrote
-    // 0.5 as "500m". d3 ticks the axis at halves, so at least one tick falls between whole numbers.
-    const [yTicks] = await page.evaluate(() => window.plotTicks('plot', '#axisY'));
-    expect(yTicks.some(([value]) => !Number.isInteger(value)), 'a tick between whole numbers').toBe(true);
+    // Its y axis counts buildings, so its tick labels read as plain numbers, where autk-plot 4.1.1's default, SI prefixes,
+    // wrote 0.5 as "500m". autk-plot now gives a small bar chart fewer ticks, which can all be whole numbers.
+    const [yTicks] = await page.evaluate(() => window.plotTicks('plot', 'g.y.axis'));
+    expect(yTicks.length).toBeGreaterThan(1);
     for (const [value, text] of yTicks) expect(text).toBe(String(value));
 });
 
@@ -3884,7 +3886,7 @@ test('links the plot of linked-views to its map by their ids: a click in the plo
 
     // A pick on the layer selects the feature in the plot, which the grammar knows by its id.
     const picked = (clicked![0] + 1) % tables.neighborhoods.features;
-    await page.evaluate((id) => window.grammar.maps[0].events.emit('picking' as never, { selection: [id], layerId: 'Neighborhood area' } as never), picked);
+    await page.evaluate((id) => window.grammar.maps[0].events.emit('click' as never, { selection: [id], layerId: 'Neighborhood area' } as never), picked);
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('shapePlot').selection])).toEqual([picked]);
 });
 
@@ -4255,7 +4257,7 @@ test("formats the tick labels of a plot's axes with its tickFormats", async ({ p
     // A scatter plot: the first formats the x axis, the zones' ids from 0 to 3, and the second the y axis, their values
     // from 0 to 30. autk-plot's '~s' would show 0.5 as "500m".
     await zonesBy('scatter', ['.2f', '.0%']);
-    const [[x], [y]] = [await ticks('#axisX'), await ticks('#axisY')];
+    const [[x], [y]] = [await ticks('g.x.axis'), await ticks('g.y.axis')];
     expect(x.length).toBeGreaterThan(2);
     expect(y.length).toBeGreaterThan(2);
     for (const [value, text] of x) expect(text).toBe(Number(value).toFixed(2));
@@ -4263,8 +4265,8 @@ test("formats the tick labels of a plot's axes with its tickFormats", async ({ p
 
     // A bar chart: the first formats the x labels that read as numbers, the ids, and the second the y axis.
     await zonesBy('bar', ['.1f', '.0%']);
-    expect((await ticks('#axisX'))[0].map(([, text]) => text)).toEqual(['0.0', '1.0', '2.0', '3.0']);
-    for (const [value, text] of (await ticks('#axisY'))[0]) expect(text).toBe(percent(value));
+    expect((await ticks('g.x.axis'))[0].map(([, text]) => text)).toEqual(['0.0', '1.0', '2.0', '3.0']);
+    for (const [value, text] of (await ticks('g.y.axis'))[0]) expect(text).toBe(percent(value));
 
     // Parallel coordinates: the first formats every axis of numbers, and the second none.
     await zonesBy('parallel-coordinates', ['.1f', '.0%']);
@@ -4348,14 +4350,19 @@ test('selects the rows a plot names in selection as it is drawn, and highlights 
         .toEqual([[0, markGray], [1, markGray], [2, highlightBlue], [3, markGray]]);
     expect(await litZones('Zones')).toEqual([2]);
 
-    // A binned bar chart lights the bin that holds a selected row.
+    // A binned bar chart lights the part of the bin that holds a selected row: autk-plot draws that bin again, as tall as
+    // its selected rows count, in the highlight color, as an element of class autkPartial over the bin.
     await runSpec(page, {
         data: [area, zones],
         plot: plotOf({ id: 'p', dataRef: 'zones', mark: 'bar', axis: ['v', '@transform'], transform: { preset: 'binning-1d', options: { bins: 2 } }, selection: [3] }),
     });
-    const bins = await plotMarks(page);
-    expect(bins.filter(({ fill }) => fill === highlightBlue).map(({ datum }) => datum?.autkIds)).toEqual([expect.arrayContaining([3])]);
-    expect(bins.filter(({ fill }) => fill !== highlightBlue).every(({ datum }) => !(datum?.autkIds as number[]).includes(3))).toBe(true);
+    const bins = await page.evaluate(() => Array.from(document.querySelectorAll<SVGRectElement>('#plot rect.autkMark'), (bar) => ({
+        x: bar.getAttribute('x'), ids: (bar as SVGRectElement & { __data__?: { autkIds?: number[] } }).__data__?.autkIds ?? [],
+    })));
+    const parts = await page.evaluate(() => Array.from(document.querySelectorAll<SVGRectElement>('#plot rect.autkPartial'), (part) => ({
+        x: part.getAttribute('x'), units: part.getAttribute('data-autk-units'), fill: getComputedStyle(part).fill,
+    })));
+    expect(parts).toEqual([{ x: bins.find(({ ids }) => ids.includes(3))?.x, units: '1/2', fill: highlightBlue }]);
 
     // A row past the last is refused before the plot is drawn.
     await expect(runSpec(page, { data: [area, zones], plot: plotOf({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], selection: [4] }) }))
@@ -4633,13 +4640,13 @@ test("reads in a pass's fromFeature table only the parts autk-db kept, in the or
 // point, since an f32 holds World Mercator's coordinates, near 1e7 m, only to about a meter.
 const NOON_SHADOWS: ComputeSpec = {
     dataRef: 'roads',
-    attributes: { seg: 'geometry.coordinates' },
-    attributeMatrices: { seg: { rows: 'auto', cols: 2 } },
+    // autk-compute binds a feature's geometry as a node, its points in seg_points from the node's pointStart.
+    attributes: { seg: 'geometry' },
     uniforms: { h: { fromFeature: { layer: 'parts', path: 'properties.height', iterate: 'batched', required: true } } },
     uniformMatrices: { o: { fromFeature: { layer: 'parts', path: 'geometry.coordinates.0', iterate: 'batched' }, cols: 2 } },
     outputColumnName: 'shaded',
     wgslFunction: [
-        'let ox = seg[0u]; let oy = seg[1u];',
+        'let first = seg_points[seg.pointStart]; let ox = first.x; let oy = first.y;',
         'var shaded = 0.0;',
         'for (var i = 0u; i < u32(num_features); i++) {',
         '    let x0 = o[i * 8u] - ox; let y0 = o[i * 8u + 1u] - oy;',
@@ -4718,8 +4725,8 @@ for (const crs of ['meters', 'degrees'] as const) {
 }
 
 test('a road of two lines is shaded by the building beside its first line, and keeps both lines', async ({ page }) => {
-    // autk-compute packs a matrix attribute row by row from geometry.coordinates, and a MultiLineString's rows are
-    // lines, not points: it packed the road as zeros, a road at World Mercator's origin, which nothing shades.
+    // autk-compute 4.1.1 packed a matrix attribute row by row from geometry.coordinates, and a MultiLineString's rows
+    // are lines, not points: it packed the road as zeros, a road at World Mercator's origin, which nothing shades.
     await runSpec(page, {
         data: shadowScene('meters', [{ polygons: [[0, 40]] }], [
             { name: 'two lines', lines: [[[20, 50], [40, 50]], [[300, 50], [320, 50]]] },

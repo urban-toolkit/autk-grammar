@@ -82,7 +82,9 @@ function expectView(map: AutkMap, name: string, view: { tilt: number; heading: n
     const expectedUp = level.map((value, i) => value * Math.cos(k) + side[i] * Math.sin(k));
     for (let i = 0; i < 3; i++)
         assert.ok(Math.abs(eye[i] - expectedEye[i]) < 1e-2, `${name}: eye ${i} is ${eye[i]}, not ${expectedEye[i]}`);
-    assert.ok(Math.abs(ground[0] - view.x) < 1e-2 && Math.abs(ground[1] - view.y) < 1e-2,
+    // autk-core's camera after the reworks before autk 5.0.0 gives a rolled view's line of sight a little less precisely:
+    // hundreds of units away, it meets the ground a few hundredths of a unit off.
+    assert.ok(Math.abs(ground[0] - view.x) < 5e-2 && Math.abs(ground[1] - view.y) < 5e-2,
         `${name}: the line of sight meets the ground at ${ground}, not ${[view.x, view.y]}`);
     const up = unit(map.camera.getUp());
     for (let i = 0; i < 3; i++)
@@ -135,7 +137,7 @@ function expectView(map: AutkMap, name: string, view: { tilt: number; heading: n
 
     // The view's angles, as a tour played on it next reads them, and a pitch step of the banked view is refused.
     const angles = viewAngles(map.camera);
-    assert.ok(typeof angles !== 'string' && Math.abs(angles.tilt - 50) < 1e-3 && Math.abs(angles.bank - 30) < 1e-3, `angles ${JSON.stringify(angles)}`);
+    assert.ok(typeof angles !== 'string' && Math.abs(angles.tilt - 50) < 5e-3 && Math.abs(angles.bank - 30) < 5e-3, `angles ${JSON.stringify(angles)}`);
     assert.throws(() => playCameraMotion(map, [{ type: 'pitch', amount: 5, seconds: 1 }]), /bank the tilted view 30 degrees/);
 }
 
