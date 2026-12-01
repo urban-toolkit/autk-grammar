@@ -897,8 +897,8 @@ export type MapSpec = {
     terrain?: TerrainSpec,
     /**
      * Web map tiles drawn under the layers. The map takes its origin from the first layer of a table, so the tiles
-     * need at least one layer, and they assume the workspace's default coordinate system, EPSG:3395. Read by the
-     * Autark adapter; the deck.gl adapter ignores it.
+     * need at least one layer. autk-map draws them in the CRS of the map's workspace, as it draws the layers, each tile
+     * projected into it. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     basemap?: BasemapSpec,
     /** Layers to draw, bottom first. Each names a table with `dataRef`. */

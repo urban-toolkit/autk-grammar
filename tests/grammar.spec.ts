@@ -763,6 +763,73 @@ test('draws a basemap of web map tiles under the layers, from a preset or a sour
     })).rejects.toThrow('Map 0: the basemap\'s title "zones" is also a layer\'s.');
 });
 
+/** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
+function tileOf([r, g, b]: readonly number[]): Buffer {
+    const tile = new PNG({ width: 256, height: 256 });
+    for (let i = 0; i < tile.data.length; i += 4) tile.data.set([r, g, b, 255], i);
+    return PNG.sync.write(tile);
+}
+
+/** The tile of zoom `z` of the web map tile grid that holds a point given in degrees, as `[z, x, y]`. */
+function tileAt(lon: number, lat: number, z: number): number[] {
+    const n = 2 ** z;
+    const phi = (lat * Math.PI) / 180;
+    return [z, Math.floor(((lon + 180) / 360) * n), Math.floor(((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * n)];
+}
+
+/**
+ * The share of the pixels of the map on #map0, or on #canvasId, drawn in `[r, g, b]`, give or take 8 in each channel, read
+ * in the animation frame that draws the map (window.readMap).
+ */
+async function shareIn(page: Page, [r, g, b]: readonly number[], canvasId = 'map0'): Promise<number> {
+    const dataUrl = await page.evaluate((id) => window.readMap(id), canvasId);
+    const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+    let count = 0;
+    for (let i = 0; i < png.data.length; i += 4) {
+        if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) count++;
+    }
+    return count / (png.width * png.height);
+}
+
+test('draws a basemap in the CRS of its workspace, Web Mercator or a UTM zone, its tiles where its layers are', async ({ page }) => {
+    // Every tile is one opaque color that neither the map's background nor its layer has, from a route, not the network.
+    // Each run's tiles have a path of their own, so a tile the run before asked for late is not counted. autk-map fetches
+    // tiles in CORS mode.
+    const magenta = [255, 0, 255];
+    const tile = tileOf(magenta);
+    const asked = new Map<string, number[][]>();
+    await page.route('https://tiles.example.test/**', (route) => {
+        const [run, ...zxy] = new URL(route.request().url()).pathname.slice(1).replace(/\.png$/, '').split('/');
+        asked.set(run, [...(asked.get(run) ?? []), zxy.map(Number)]);
+        return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile });
+    });
+
+    for (const [crs, run] of [['EPSG:3857', 'web'], ['EPSG:32618', 'utm']]) {
+        await runSpec(page, {
+            workspaces: [{ coordinateFormat: crs, precisionGrid: 0.01 }],
+            data: [area, zones],
+            map: {
+                layerRefs: [{ dataRef: 'zones' }],
+                basemap: { source: { urlTemplate: `https://tiles.example.test/${run}/{z}/{x}/{y}.png`, attribution: 'Example tiles' } },
+            },
+        });
+        // autk-map draws the map, and its tile layer, in the workspace's CRS.
+        expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe(crs);
+        // Every tile in view is drawn from its own image, none from a coarser tile's while it loads: none is missing.
+        await expect.poll(() => page.evaluate(() => {
+            const stats = window.grammar.maps[0].getTileStats('Basemap');
+            return stats && stats.selectedTiles > 0 ? stats.selectedTiles - stats.readyTiles : null;
+        }), `${crs}: the tiles in view not loaded yet`).toBe(0);
+        // The tiles of the finest zoom asked for are those the camera looks at, around the middle of the zones: the tile
+        // that holds that middle is one of them. Tiles placed in another CRS would lie tens of kilometers away.
+        const tiles = asked.get(run) ?? [];
+        const finest = Math.max(...tiles.map(([z]) => z));
+        expect(tiles, `${crs}: the tiles asked for`).toContainEqual(tileAt(-73.9825, 40.7515, finest));
+        // The tiles cover the map but for the zones drawn over them.
+        await expect.poll(() => shareIn(page, magenta), `${crs}: the share of the map in the tiles' color`).toBeGreaterThan(0.5);
+    }
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],

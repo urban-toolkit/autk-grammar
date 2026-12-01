@@ -561,7 +561,7 @@ map: { showUi: false, layerRefs: [{ dataRef: 'parcels', getFnv: 'area' }] }
 
 ### `basemap`
 
-A map's `basemap` draws web map tiles under its layers, fetched as the camera moves. The adapter loads them with autk-map's `loadTiles` once the layers (and a `terrain`, which drapes the tiles) are loaded, since the first layer sets the map's origin, in the workspace's World Mercator coordinates.
+A map's `basemap` draws web map tiles under its layers, fetched as the camera moves. The adapter loads them with autk-map's `loadTiles` once the layers (and a `terrain`, which drapes the tiles) are loaded, since the first layer sets the map's origin. autk-map draws the tiles in the CRS of the map's workspace, as it draws the layers: each tile, a square of the Web Mercator grid, is projected into it, so the tiles line up with the layers in World Mercator, Web Mercator or a UTM zone alike.
 
 | Option | Effect |
 |---|---|
