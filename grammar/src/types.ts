@@ -589,8 +589,8 @@ export type MapLayerSpec = {
     colorMapInterpolator?: ColorMapInterpolator,
     /**
      * The layer's own colors for a categorical value, as `#rrggbb`, one per entry of `colorMapDomain` and in its
-     * order: the first color marks the first category. They take the place of a scheme, so a map can use a fixed
-     * palette (for example one color per land-use class) and still be colored, highlighted and legended by `getFnv`.
+     * order: the first color marks the first category. They take the place of a scheme, in the map and in its legend,
+     * so a map can color a layer by `getFnv` in a fixed palette, for example one color per land-use class.
      * It needs `colorMapDomain` with as many entries, and it cannot be set with `colorMapInterpolator`. Read by the
      * Autark adapter for vector layers; the deck.gl adapter ignores it.
      * @minItems 1
