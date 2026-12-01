@@ -1,0 +1,232 @@
+name: Autark main
+
+# On next only: the grammar's checks and browser tests against Autark's main, built from source at AUTARK_SHA and
+# packed as Autark's own CI packs it, until autk 5.0.0 is on npm. ci.yml and e2e.yml run for main only, and the pull
+# request that merges next into main deletes this file.
+on:
+  pull_request:
+    branches: [next]
+  push:
+    branches: [next]
+
+permissions:
+  contents: read
+
+# The GPU runner on `utk` is shared with curio and runs one job at a time.
+# Never cancel a running job there (same rule as curio's workflows).
+concurrency:
+  group: autark-main-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Autark's main, built and packed by pack-autark. Moving it is a commit on next with a run of its own.
+  AUTARK_SHA: 315764df28b27651186d92d68c7bf92a5a28f211
+
+jobs:
+  pack-autark:
+    name: Build and pack Autark's main
+    # Autark's own CI builds and packs on macOS, with these Node and npm versions.
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Restore Autark's packages
+        id: packages
+        uses: actions/cache/restore@v4
+        with:
+          path: autark-packages
+          key: autark-packages-${{ env.AUTARK_SHA }}
+
+      - name: Checkout Autark's main
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: urban-toolkit/autark
+          ref: ${{ env.AUTARK_SHA }}
+          path: autark
+
+      - name: Setup Node
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.11.1
+          cache: npm
+          cache-dependency-path: autark/package-lock.json
+
+      - name: Pin npm
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: npm install --global npm@12.2.0
+
+      - name: Install dependencies
+        if: steps.packages.outputs.cache-hit != 'true'
+        working-directory: autark
+        run: npm ci
+
+      - name: Build
+        if: steps.packages.outputs.cache-hit != 'true'
+        working-directory: autark
+        run: make build
+
+      - name: Pack packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        working-directory: autark
+        run: npm run pack:packages -- "$GITHUB_WORKSPACE/autark-packages"
+
+      - name: Save Autark's packages
+        if: steps.packages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: autark-packages
+          key: autark-packages-${{ env.AUTARK_SHA }}
+
+      - name: Upload Autark's packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: autark-packages
+          path: autark-packages/
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Lint, typecheck, build, schema and unit tests
+    needs: pack-autark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download Autark's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: autark-packages
+          path: ${{ runner.temp }}/autark-packages
+
+      - name: Use Autark's main
+        run: |
+          npm install --no-save \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-core-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-db-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-map-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-plot-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-compute-*.tgz
+
+      - name: Show Autark versions
+        run: |
+          cat "$RUNNER_TEMP"/autark-packages/manifest.json
+          npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true
+
+      - name: Lint
+        run: make lint
+
+      - name: Build and typecheck
+        run: make build
+
+      - name: Validate gallery specs against the JSON Schema
+        run: npm run test:schema
+
+      - name: Unit tests
+        run: npm run test:unit
+
+  e2e:
+    name: Browser tests
+    needs: pack-autark
+    # WebGPU compute needs a real GPU, so this runs on the self-hosted GPU runner.
+    runs-on: [self-hosted, linux, gpu]
+    timeout-minutes: 30
+
+    # SECURITY (public repo + self-hosted runner): never run fork PRs on `utk`.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download Autark's packages
+        uses: actions/download-artifact@v4
+        with:
+          name: autark-packages
+          path: ${{ runner.temp }}/autark-packages
+
+      - name: Use Autark's main
+        run: |
+          npm install --no-save \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-core-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-db-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-map-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-plot-*.tgz \
+            "$RUNNER_TEMP"/autark-packages/urban-toolkit-autk-compute-*.tgz
+
+      - name: Show Autark versions
+        run: |
+          cat "$RUNNER_TEMP"/autark-packages/manifest.json
+          npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true
+
+      # The tests answer DuckDB's requests for its extensions from tests/.duckdb-extensions (tests/duckdb-extensions.ts),
+      # so no test fetches them from extensions.duckdb.org. The copy is kept in the Actions cache under the DuckDB build
+      # autk-db loads, and fetched, with retries, only when the cache holds none for that build.
+      - name: Name the DuckDB extensions copy
+        id: duckdb
+        run: npx tsx tests/duckdb-extensions.ts key >> "$GITHUB_OUTPUT"
+
+      - name: Restore the DuckDB extensions copy
+        id: duckdb-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tests/.duckdb-extensions
+          key: ${{ steps.duckdb.outputs.key }}
+
+      - name: Fetch DuckDB's extensions
+        if: steps.duckdb-cache.outputs.cache-hit != 'true'
+        run: npx tsx tests/duckdb-extensions.ts fetch
+
+      - name: Save the DuckDB extensions copy
+        if: steps.duckdb-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: tests/.duckdb-extensions
+          key: ${{ steps.duckdb.outputs.key }}
+
+      - name: Install Chromium if the runner has no Chrome
+        run: |
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null; then
+            npx playwright install chromium
+          fi
+
+      - name: Run browser tests
+        env:
+          CI: 'true'
+        run: npm run test:e2e
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            tests/playwright-report
+            tests/test-results
+          retention-days: 14
