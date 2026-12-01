@@ -315,48 +315,16 @@ export function buildBatchedUniforms(
 }
 
 /**
- * The table a pass runs over as autk-compute reads it. autk-compute packs a matrix attribute row
- * by row, and the rows of a MultiLineString's `geometry.coordinates` are lines, not points, so
- * when an attribute reads the geometry each MultiLineString is handed as one LineString of its
- * lines' points, in their order. Every other feature is the same object, and so is the table when
- * it holds no MultiLineString or no attribute reads the geometry. {@link runCompute} gives each
- * feature of the result its own geometry back.
- */
-function asComputeReadsIt(block: GpgpuComputeSpec, collection: FeatureCollection): FeatureCollection {
-    if (!Object.values(block.attributes ?? {}).some((path) => String(path).startsWith('geometry.'))) return collection;
-    let joined = false;
-    const features = collection.features.map((feature) => {
-        if (feature.geometry?.type !== 'MultiLineString') return feature;
-        joined = true;
-        return { ...feature, geometry: { type: 'LineString' as const, coordinates: feature.geometry.coordinates.flat() } };
-    });
-    return joined ? { ...collection, features } : collection;
-}
-
-/** *result*, computed from *handed* (`asComputeReadsIt` of *collection*), with each feature's own geometry of *collection*. */
-function withOwnGeometries(result: FeatureCollection, collection: FeatureCollection, handed: FeatureCollection): FeatureCollection {
-    if (handed === collection) return result;
-    return {
-        ...result,
-        features: result.features.map((feature, i) => (handed.features[i] === collection.features[i]
-            ? feature
-            : { ...feature, geometry: collection.features[i].geometry })),
-    };
-}
-
-/**
  * Turns a compute pass into the parameters of one GPU dispatch. Pure: it reads `layers` and runs
  * nothing. With `iterate: 'all'`, pass the feature index as `iterateIndex` for each dispatch (see
- * {@link runCompute}). Throws when the pass's `dataRef` is not in `layers`. When an attribute
- * reads the geometry, the table it hands autk-compute holds each MultiLineString as one
- * LineString of its points ({@link runCompute} gives the result its own geometries back).
+ * {@link runCompute}). Throws when the pass's `dataRef` is not in `layers`.
  */
 export function resolveComputeParams(block: GpgpuComputeSpec, layers: ComputeLayers, iterateIndex?: number): GpgpuPipelineParams {
     const collection = lookup(layers, block.dataRef);
     if (!collection) throw new Error(`compute: table "${block.dataRef}" is not loaded`);
 
     const params: GpgpuPipelineParams = {
-        collection: asComputeReadsIt(block, collection),
+        collection,
         variableMapping: block.attributes,
         wgslBody: joinWgsl(block.wgslFunction),
     };
@@ -399,14 +367,10 @@ function outputColumns(block: GpgpuComputeSpec): string[] {
 /**
  * Runs a compute pass. Without iteration, or with `batched`, that is one dispatch. With `all` it is
  * one dispatch per feature of the iterated layer, and each output column holds the sum over them.
- * Each feature of the result keeps its own geometry, whatever autk-compute was handed.
  */
 export async function runCompute(block: GpgpuComputeSpec, layers: ComputeLayers, run: ComputeRunner): Promise<FeatureCollection> {
     const iterate = findIterateSource(block);
-    if (iterate?.mode !== 'all') {
-        const params = resolveComputeParams(block, layers);
-        return withOwnGeometries(await run(params), lookup(layers, block.dataRef)!, params.collection);
-    }
+    if (iterate?.mode !== 'all') return run(resolveComputeParams(block, layers));
 
     const target = lookup(layers, block.dataRef);
     if (!target) throw new Error(`compute: table "${block.dataRef}" is not loaded`);
@@ -420,8 +384,7 @@ export async function runCompute(block: GpgpuComputeSpec, layers: ComputeLayers,
 
     const count = lookup(layers, iterate.layer)?.features?.length ?? 0;
     for (let i = 0; i < count; i++) {
-        // The sums' features hand autk-compute the table as it reads it; the sums keep their own geometries.
-        const step = await run({ ...resolveComputeParams(block, layers, i), collection: asComputeReadsIt(block, summed) });
+        const step = await run({ ...resolveComputeParams(block, layers, i), collection: summed });
         summed.features.forEach((f, j) => {
             const dst = (f.properties as Record<string, unknown> | null)?.compute as Record<string, number> | undefined;
             const src = (step.features[j]?.properties as Record<string, unknown> | null)?.compute as Record<string, unknown> | undefined;

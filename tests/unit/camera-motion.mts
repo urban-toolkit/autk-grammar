@@ -82,7 +82,11 @@ function expectView(map: AutkMap, name: string, view: { tilt: number; heading: n
     const expectedUp = level.map((value, i) => value * Math.cos(k) + side[i] * Math.sin(k));
     for (let i = 0; i < 3; i++)
         assert.ok(Math.abs(eye[i] - expectedEye[i]) < 1e-2, `${name}: eye ${i} is ${eye[i]}, not ${expectedEye[i]}`);
-    assert.ok(Math.abs(ground[0] - view.x) < 1e-2 && Math.abs(ground[1] - view.y) < 1e-2,
+    // On Autark's main, autk-core's view matrix takes its direction from the eye and the point the camera looks at, both
+    // float32, so a banked view, which looks at a point one unit ahead of the eye, meets the ground a few hundredths of a
+    // unit off, hundreds of units away. Every other view looks at the ground and meets it within a hundredth.
+    const within = view.bank ? 5e-2 : 1e-2;
+    assert.ok(Math.abs(ground[0] - view.x) < within && Math.abs(ground[1] - view.y) < within,
         `${name}: the line of sight meets the ground at ${ground}, not ${[view.x, view.y]}`);
     const up = unit(map.camera.getUp());
     for (let i = 0; i < 3; i++)
@@ -133,9 +137,10 @@ function expectView(map: AutkMap, name: string, view: { tilt: number; heading: n
     expectView(map, 'roll at its end', { tilt: 50, heading: 90, distance: 500, x: 0, y: 100, bank: 30 });
     assert.equal(ended, true, 'done settles once the last step ends');
 
-    // The view's angles, as a tour played on it next reads them, and a pitch step of the banked view is refused.
+    // The view's angles, as a tour played on it next reads them, and a pitch step of the banked view is refused. They come
+    // from the banked view's float32 direction (see expectView), within a few thousandths of a degree.
     const angles = viewAngles(map.camera);
-    assert.ok(typeof angles !== 'string' && Math.abs(angles.tilt - 50) < 1e-3 && Math.abs(angles.bank - 30) < 1e-3, `angles ${JSON.stringify(angles)}`);
+    assert.ok(typeof angles !== 'string' && Math.abs(angles.tilt - 50) < 5e-3 && Math.abs(angles.bank - 30) < 5e-3, `angles ${JSON.stringify(angles)}`);
     assert.throws(() => playCameraMotion(map, [{ type: 'pitch', amount: 5, seconds: 1 }]), /bank the tilted view 30 degrees/);
 }
 
