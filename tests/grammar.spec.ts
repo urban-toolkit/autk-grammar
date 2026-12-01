@@ -3392,10 +3392,12 @@ test('raises a map on the heights of the raster band its terrain names, and refu
     await runSpec(page, withTerrain());
     expect(await terrainOf()).toBeNull();
 
-    // The first band by default: the ground's heights run over that band's values.
+    // The first band by default: the ground's heights run over that band's values. autk-map is handed validation: false,
+    // so they are the band's own, as the grammar's camera reads them: its validation, on by default, fills a cell without
+    // a value from its nearest valid cell and rewrites the heights it takes for outliers.
     await runSpec(page, withTerrain({ dataRef: 'lst' }));
     const first = await terrainOf();
-    expect(first).toMatchObject({ band: 'band_1', width: 22, height: 15 });
+    expect(first).toMatchObject({ band: 'band_1', validation: false, width: 22, height: 15 });
     expect(first!.minHeight).toBeCloseTo(first!.bandMin, 4);
     expect(first!.maxHeight).toBeCloseTo(first!.bandMax, 4);
     // autk-map fits the view to the ground: it looks at the middle of the raster.

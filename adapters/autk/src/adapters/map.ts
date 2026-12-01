@@ -477,6 +477,11 @@ function terrainCrsRefusal(crs: string): string | undefined {
  * autk-map's `resetCamera`, which in terrain mode frames the heights: autk-map 4.1.1 also frames them as it enables the
  * terrain, while Autark's main keeps the view the map's layers set. It refuses a `dataRef` that names no raster table of
  * the map's workspace, and a `band` that names none of several bands.
+ *
+ * The heights are the band's own, a cell without a value at 0, as the grammar's ground, which its camera and tours are
+ * measured from (`keepTerrainGround`), holds them: autk-map is handed `validation: false`. Its validation, on by
+ * default, would fill a cell without a value from the nearest cell with one, and rewrite the heights it takes for
+ * outliers.
  */
 async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, index: number): Promise<void> {
     const refuse = (message: string) => new Error(`Map ${index}: terrain ${message}`);
@@ -488,7 +493,7 @@ async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, 
     const collection = await context.getRaster(terrain.dataRef) as unknown as FeatureCollection;
     const band = rasterBand(collection, terrain.band, (message) => refuse(`band ${message}`));
     try {
-        map.loadTerrain({ source: { collection, property: band } });
+        map.loadTerrain({ source: { collection, property: band }, validation: false });
         map.resetCamera();
     } catch (error) {
         throw refuse(`"${terrain.dataRef}": ${error instanceof Error ? error.message : String(error)}`);

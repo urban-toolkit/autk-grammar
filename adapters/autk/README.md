@@ -504,7 +504,7 @@ A map's `terrain` raises its ground to the heights a raster band gives, through 
 
 | Field | Effect |
 |---|---|
-| `dataRef` | The raster table of heights, in the workspace's units: a `geotiff` source of an elevation model in meters, for example. It is a table of the map's workspace. A cell without a value lies at height 0. |
+| `dataRef` | The raster table of heights, in the workspace's units: a `geotiff` source of an elevation model in meters, for example. It is a table of the map's workspace. The ground takes the band's heights as they are, and a cell without a value lies at height 0: autk-map's validation, which would fill such a cell from its nearest neighbor and rewrite the heights it takes for outliers, is off. |
 | `band` | The band of heights, by its id (`band_1`, ...) or its label, as a raster layer's `getFnv` names one. Defaults to the first band. |
 
 A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several. Before it makes the map, it also refuses a terrain in a workspace whose CRS autk-map does not know, such as `EPSG:2263` (see [`workspaces`](#workspaces-1)), and one whose CRS is not projected, such as `EPSG:4326`'s degrees: autk-map raises a terrain only in a projected CRS it knows.
