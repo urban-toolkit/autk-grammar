@@ -353,8 +353,9 @@ function checkDrawnPositions(positions: readonly number[], key: string, layerId:
 }
 
 /**
- * Refuses a layer's `pickedComps` when the layer does not set `isPick`, or when a later layer of its map sets it: autk-map
- * draws picked features only on the layer that picks, and lets one layer of a map pick, the last that asks.
+ * Refuses a layer's `pickedComps` when the layer does not set `isPick`, or when a later layer of its map sets it: only
+ * the layer that picks takes picks, which a click there changes, and autk-map lets one layer of a map pick, the last
+ * that asks.
  */
 function checkPickedComps(spec: MapSpec): void {
     spec.layerRefs.forEach((layerRef, at) => {
@@ -362,7 +363,7 @@ function checkPickedComps(spec: MapSpec): void {
         const layerId = layerIdOf(layerRef);
         checkPositions(layerRef.pickedComps, 'pickedComps', layerId);
         if (layerRef.isPick !== true)
-            throw new Error(`Layer "${layerId}": pickedComps draws features as picked, which autk-map does only on the layer that picks: set isPick: true.`);
+            throw new Error(`Layer "${layerId}": pickedComps draws features as picked, and only the layer that picks takes picks: set isPick: true.`);
         const later = spec.layerRefs.slice(at + 1).find((other) => other.isPick === true);
         if (later)
             throw new Error(`Layer "${layerId}": pickedComps draws features as picked on the layer that picks, but layer "${layerIdOf(later)}", after it, picks too: autk-map lets one layer of a map pick, the last.`);

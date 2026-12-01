@@ -416,9 +416,9 @@ export class AutkGrammar {
 
     /**
      * Draws each layer's `pickedComps` as picked once the maps, the plots and their links exist, as `highlightOnMap` does
-     * for that one layer: the layer highlights the features, and the plots linked to it select the same rows. autk-map
-     * draws picked features only on the layer of a map that picks, and lets one layer of a map pick, so a layer that no
-     * longer picks, since a link or a plot's `mapRef` made another layer of its map pick, is refused. So is one linked to a
+     * for that one layer: the layer highlights the features, and the plots linked to it select the same rows. Only the
+     * layer of a map that picks takes picks, and autk-map lets one layer of a map pick, so a layer that no longer picks,
+     * since a link or a plot's `mapRef` made another layer of its map pick, is refused. So is one linked to a
      * plot that sets `selection`, which sets what both show too.
      */
     private _pickFromTheStart(spec: UrbanSpec): void {

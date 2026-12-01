@@ -4403,7 +4403,7 @@ test('draws the features pickedComps names as picked on the layer that picks, an
     // Refused: a layer that does not pick, positions that are not features the layer draws, a raster, and a layer that
     // another of its map takes picking from, by isPick, a link or a plot's mapRef.
     await expect(runSpec(page, zonesWith({ isPick: undefined, pickedComps: [1] })))
-        .rejects.toThrow('Layer "Zones": pickedComps draws features as picked, which autk-map does only on the layer that picks: set isPick: true.');
+        .rejects.toThrow('Layer "Zones": pickedComps draws features as picked, and only the layer that picks takes picks: set isPick: true.');
     await expect(runSpec(page, zonesWith({ pickedComps: [1.5] })))
         .rejects.toThrow('Layer "Zones": pickedComps must list the positions of features the layer draws, whole numbers from 0, not [1.5].');
     await expect(runSpec(page, zonesWith({ pickedComps: [4] })))

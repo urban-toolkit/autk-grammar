@@ -620,9 +620,10 @@ export type MapLayerSpec = {
     colorMapLabels?: string[],
     /**
      * Features drawn as picked from the start, in the map's highlight color, as if the user had picked them: their
-     * positions among the features the layer draws, as `map:picking` events give them. autk-map draws picked features
-     * only on the layer of a map that picks, so the layer sets `isPick: true`, and no later layer of its map sets it, nor
-     * does a link or a plot's `mapRef` make another layer of its map pick. The plots linked to the layer select the same
+     * positions among the features the layer draws, as `map:picking` events give them. Only the layer of a map that
+     * picks takes picks, which a click there changes and its `map:picking` events report, so the layer sets
+     * `isPick: true`, and no later layer of its map sets it, nor does a link or a plot's `mapRef` make another layer of
+     * its map pick. The plots linked to the layer select the same
      * rows. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     pickedComps?: RowPosition[],
