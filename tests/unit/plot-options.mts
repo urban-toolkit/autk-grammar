@@ -91,8 +91,9 @@ test('hands autk-plot the tick formats of the x and y axes, as d3-format reads t
     const ticks = plotOptions(plot({ tickFormats: ['.2f', '.0%'] }), rows).ticks!;
     assert.equal(ticks.x?.format, '.2f');
     assert.equal(ticks.y?.format, '.0%');
-    // A bar or line chart's categories that read as numbers take the first; the others stay as they are.
-    assert.deepEqual(['3', '0.5', 'oak', ''].map((key) => ticks.x?.label?.(key)), ['3.00', '0.50', 'oak', '']);
+    // No label of its own: autk-plot formats a bar or line chart's categories that read as numbers with the first, and
+    // still sets a bar chart's labels on their side, which a label of the grammar's would stop.
+    assert.equal(ticks.x?.label, undefined);
     // Parallel coordinates read the first for each axis, by its column.
     assert.deepEqual(ticks.dimensions, { name: { format: '.2f' }, v: { format: '.2f' } });
     assert.equal('ticks' in plotOptions(plot(), rows), false);

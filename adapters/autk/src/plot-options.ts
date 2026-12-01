@@ -3,7 +3,6 @@ import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } f
 import type { ColorMapDomainSpec, ColorMapOptions } from '@urban-toolkit/autk-core';
 import type { PlotConfig } from '@urban-toolkit/autk-plot';
 import type { Feature } from 'geojson';
-import { format as d3Format } from 'd3-format';
 import { HEX_COLOR, buildDomainSpec, colorMapRangeRefusal } from './color-keys';
 
 /**
@@ -205,14 +204,13 @@ export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | und
 }
 
 /**
- * autk-plot's tick options for `tickFormats`: the first formats the x axis of numbers, and, through the label of a bar
- * or line chart's category, a category that reads as a number, which autk-plot leaves as it is; it also formats every
- * axis of parallel coordinates, which autk-plot reads by field, and leaves those of categories alone. The second formats
- * the y axis.
+ * autk-plot's tick options for `tickFormats`: the first formats the x axis of numbers and a bar or line chart's
+ * categories that read as numbers, and every axis of parallel coordinates, which autk-plot reads by field, leaving
+ * those of categories alone. The second formats the y axis.
  */
 function ticksOf(spec: PlotSpec, [x, y]: readonly [string, string]): NonNullable<PlotConfig['ticks']> {
     return {
-        x: { format: x, label: (key: string) => (key.trim() !== '' && !isNaN(Number(key)) ? d3Format(x)(Number(key)) : key) },
+        x: { format: x },
         y: { format: y },
         dimensions: Object.fromEntries(spec.axis.map((column) => [column, { format: x }])),
     };
