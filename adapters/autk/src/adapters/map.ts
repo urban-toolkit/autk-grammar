@@ -8,7 +8,7 @@ import { AutkMap } from '@urban-toolkit/autk-map';
 import { TILE_SOURCES } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
@@ -53,6 +53,17 @@ function basemapSource(spec: MapSpec, index: number): TileSource {
     if (!preset)
         throw new Error(`Map ${index}: "${basemap.source}" is not a basemap preset (${Object.keys(TILE_SOURCES).join(', ')}).`);
     return preset;
+}
+
+/**
+ * Refuses a basemap on a map whose workspace is in a CRS autk-core does not know (`isSupportedCrs`). autk-map places the
+ * tiles in the map's CRS, which is the workspace's only when autk-core knows it: proj4's own codes, such as EPSG:4326,
+ * EPSG:3857 and the UTM zones, EPSG:3395, and any a host registers with autk-core's `registerCrs`.
+ */
+function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
+    const known: boolean = isSupportedCrs(crs);
+    if (spec.basemap && !known)
+        throw new Error(`Map ${index}: autk-core does not know ${crs}, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it. Register it with autk-core's registerCrs.`);
 }
 
 /**
@@ -758,6 +769,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
                 // The map draws in the CRS of its workspace, which autk-map takes only as the map is made.
                 await enterWorkspace(context, spec.workspace);
+                // Refused before the map is made, as the camera is.
+                checkBasemapCrs(spec, context.getWorkspaceConfiguration().crs, index);
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
                 const map = new AutkMap(canvas, { crs: context.getWorkspaceConfiguration().crs, showUi: spec.showUi !== false });
 

@@ -872,6 +872,21 @@ test('refuses a basemap autk-map does not load, from a source whose urlTemplate 
     await expect.poll(() => errors.join('\n')).toContain('Layer "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
 });
 
+test("refuses a basemap on a map whose workspace is in a CRS autk-core does not know, New York's State Plane", async ({ page }) => {
+    // Refused before the map is made, so no tile is asked for; were one asked for, a route would answer it, not the
+    // network. autk-db stores the tables in EPSG:2263, which its PROJ knows, and autk-core's proj4 does not: autk-map
+    // could not draw the tiles in it.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    await expect(runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it. Register it with autk-core's registerCrs.");
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],
