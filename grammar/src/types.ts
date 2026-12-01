@@ -1089,7 +1089,10 @@ type GpgpuComputeBase = {
     workspace?: WorkspaceName,
     /** Name of the table the shader runs over, one invocation per feature. */
     dataRef: string,
-    /** Maps WGSL variable names to feature property paths. */
+    /**
+     * Maps WGSL variable names to feature property paths, or to `geometry`, each feature's geometry as autk-compute
+     * binds it.
+     */
     attributes: Record<string, string>,
     attributeArrays?: Record<string, number>,
     attributeMatrices?: Record<string, { rows: number | 'auto'; cols: number }>,

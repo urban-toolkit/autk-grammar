@@ -4747,6 +4747,15 @@ test('a road of two lines is shaded by the building beside its first line, and k
     expect(geometries.result).toEqual(geometries.kept);
 });
 
+test('refuses a compute attribute that reads geometry.coordinates, with an error that names the geometry binding', async ({ page }) => {
+    // autk-compute binds a feature's geometry by 'geometry', each line and ring with its own points, and refuses the
+    // coordinates as a property path.
+    await expect(runSpec(page, {
+        data: shadowScene('meters', [{ polygons: [[0, 40]] }], [{ name: 'one line', lines: [[[10, 55], [30, 55]]] }]),
+        compute: [{ ...NOON_SHADOWS, attributes: { seg: 'geometry.coordinates' } }],
+    } as unknown as UrbanSpec)).rejects.toThrow('map "seg" to "geometry" to access GeoJSON coordinates and topology.');
+});
+
 test('draws the Financial District of map-style in the colors of its night style, without the floating menu and legend', async ({ page }) => {
     const { tables } = await run(page, 'map-style');
     expect(tables.fidi_buildings.features).toBeGreaterThan(50);
