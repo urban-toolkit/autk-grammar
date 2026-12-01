@@ -179,6 +179,8 @@ A spec's `workspaces` sets how a workspace stores its tables, one entry per work
 
 Both fields are required, and a run refuses two entries for one workspace. A workspace without an entry keeps autk-db's defaults. The lengths given in workspace units are in the CRS's units: a `near.distance`, a layer's `width`, a camera's `zoom`. A layer's `pointSize`, in meters, is converted for World Mercator and Web Mercator, and read as planar units in any other CRS.
 
+autk-db transforms tables to any EPSG CRS through DuckDB. autk-map knows fewer: World Mercator (`EPSG:3395`), which autk-core defines, and those proj4 defines, Web Mercator (`EPSG:3857`), the degrees of `EPSG:4326` and `EPSG:4269`, the WGS 84 UTM zones (`EPSG:326xx` and `EPSG:327xx`) and the UPS zones (`EPSG:5041` and `EPSG:5042`). A map in a workspace of another CRS, such as `EPSG:2263`, New York's state plane in feet, draws its layers as autk-db stores them, in that CRS, but takes no [`terrain`](#terrain).
+
 ```ts
 await grammar.run({
   workspaces: [{ coordinateFormat: 'EPSG:3857', precisionGrid: 1 }],  // the default workspace, in Web Mercator to the meter
@@ -505,7 +507,7 @@ A map's `terrain` raises its ground to the heights a raster band gives, through 
 | `dataRef` | The raster table of heights, in the workspace's units: a `geotiff` source of an elevation model in meters, for example. It is a table of the map's workspace. A cell without a value lies at height 0. |
 | `band` | The band of heights, by its id (`band_1`, ...) or its label, as a raster layer's `getFnv` names one. Defaults to the first band. |
 
-A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several.
+A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several. Before it makes the map, it also refuses a terrain in a workspace whose CRS autk-map does not know, such as `EPSG:2263` (see [`workspaces`](#workspaces-1)), and one whose CRS is not projected, such as `EPSG:4326`'s degrees: autk-map raises a terrain only in a projected CRS it knows.
 
 On a map with a terrain, the `camera` looks at the ground: the point it looks at lies at the terrain's height there, and `zoom` sets the eye's distance from that point, so the eye stays above ground high above z = 0. Without `zoom`, the eye keeps the distance of the view that fits the terrain. Each step of a camera tour turns the view around the ground its line of sight meets as the step starts; when it meets none, as with the eye under the ground, around the point the camera looks at. `applyCamera` and `playCameraMotion` measure from the terrain of a map the grammar drew; on a map whose terrain a host raised itself, they measure from z = 0.
 

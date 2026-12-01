@@ -3677,6 +3677,65 @@ test('stores the tables of each workspace in the CRS and on the grid its workspa
         expect(Math.abs(origin[0] - x), `${name} origin x`).toBeLessThan(2);
         expect(Math.abs(origin[1] - y), `${name} origin y`).toBeLessThan(2);
     }
+    // Each map is made in the CRS of its workspace, which autk-core knows here.
+    expect(await page.evaluate(() => window.grammar.maps.map((map) => map.workspaceCrs))).toEqual(['EPSG:3857', 'EPSG:3857', 'EPSG:3395']);
+});
+
+test('draws the layers of a map in a workspace whose CRS autk-core does not know, EPSG:2263, as autk-db stores them', async ({ page }) => {
+    // autk-map throws on a CRS autk-core's proj4 does not know, and the grammar handed it every workspace's CRS, so a map
+    // in EPSG:2263, New York's state plane in US survey feet, which autk-db transforms tables to through DuckDB, was
+    // refused. autk-map is handed none such: it keeps its default, which a map without a terrain does not read.
+    await runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', color: '#d62728' }] },
+    });
+    // autk-db stores the zones in feet of the state plane, from about 987,000 to 991,200 east and 212,500 to 213,600
+    // north: far from the meters of World Mercator, about -8,236,000 east and 4,975,000 north.
+    const extents = await page.evaluate(() => window.featureExtents('zones'));
+    expect(extents).toHaveLength(4);
+    for (const [west, south, east, north] of extents) {
+        expect(west, 'west, in feet').toBeGreaterThan(985_000);
+        expect(east, 'east, in feet').toBeLessThan(993_000);
+        expect(south, 'south, in feet').toBeGreaterThan(211_000);
+        expect(north, 'north, in feet').toBeLessThan(215_000);
+    }
+    // The map draws them as they are stored: its origin is the middle of the zones' extent, and they show in red.
+    const side = (i: number, pick: (...values: number[]) => number) => pick(...extents.map((extent) => extent[i]));
+    const [x, y] = [(side(0, Math.min) + side(2, Math.max)) / 2, (side(1, Math.min) + side(3, Math.max)) / 2];
+    const origin = await page.evaluate(() => window.mapOrigin('map0'));
+    expect(Math.abs(origin[0] - x), 'origin x, in feet').toBeLessThan(2);
+    expect(Math.abs(origin[1] - y), 'origin y, in feet').toBeLessThan(2);
+    expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe('EPSG:3395');
+    expect(await pixelsIn(page, '#d62728', 'zones in EPSG:2263')).toBeGreaterThan(400);
+});
+
+test('refuses a terrain in a workspace whose CRS autk-core does not know or is not projected, naming the map, before the map is made', async ({ page }) => {
+    // autk-map raises a terrain in the CRS it was made with, and is made in no CRS autk-core does not know, such as
+    // EPSG:2263: it would raise the ground in World Mercator, its default, under layers stored in another CRS. In a CRS
+    // of degrees, such as EPSG:4326, autk-map refuses a terrain with a message that names no map.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem',
+        geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column, row) => 10 * (column + row)),
+    };
+    const inWorkspace = (coordinateFormat: string, precisionGrid: number, spec: UrbanSpec): UrbanSpec =>
+        ({ workspaces: [{ coordinateFormat, precisionGrid }], ...spec });
+    const underZones: UrbanSpec = { data: [area, zones, dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'zones' }] } };
+    const leftOnPage = () => page.evaluate(() => ({
+        maps: window.grammar.maps.length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi, #stage #autkMapSubMenu, #stage #autkMapLegend').length,
+    }));
+    await expect(runSpec(page, inWorkspace('EPSG:2263', 0.01, underZones))).rejects.toThrow(
+        "Map 0: terrain needs autk-map to know EPSG:2263, the CRS of the map's workspace, and it does not: set the workspace's coordinateFormat to a projected CRS autk-map knows, such as EPSG:3395");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+    // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
+    await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS, in meters, feet or another length, and EPSG:4326, its CRS, is not projected");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+
+    // The same terrain in World Mercator, autk-db's default, raises the ground.
+    await runSpec(page, inWorkspace('EPSG:3395', 0.01, underZones));
+    expect(await page.evaluate(() => window.terrain('map0'))).toMatchObject({ band: 'band_1', width: 4, height: 4 });
 });
 
 test("gives in workspaceCrs the CRS of the last run's default workspace, the one the spec's workspaces set for it", async ({ page }) => {

@@ -7,7 +7,7 @@ import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
@@ -456,6 +456,22 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
 }
 
 /**
+ * Why a map in a workspace of the CRS `crs` takes no terrain, or `undefined` when it takes one. autk-map raises a
+ * terrain in the CRS it was made with, which it reads with proj4: the grammar makes it in no CRS autk-core's
+ * `isSupportedCrs` refuses, such as EPSG:2263 (see `resolveMap`), and autk-map refuses a terrain in a CRS that is not
+ * projected, such as one in degrees. The map adapter refuses such a terrain before the map is made. autk-map bundles its
+ * own copy of autk-core and proj4, so a name registered with the autk-core package's `registerCrs` does not reach it,
+ * and the remedy named is a CRS both copies define.
+ */
+function terrainCrsRefusal(crs: string): string | undefined {
+    if (!isSupportedCrs(crs))
+        return `terrain needs autk-map to know ${crs}, the CRS of the map's workspace, and it does not: set the workspace's coordinateFormat to a projected CRS autk-map knows, such as EPSG:3395, autk-db's default, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`;
+    if (crsMetresPerUnit(crs) === null)
+        return `terrain needs the map's workspace in a projected CRS, in meters, feet or another length, and ${crs}, its CRS, is not projected: set the workspace's coordinateFormat to a projected CRS, such as EPSG:3395, autk-db's default.`;
+    return undefined;
+}
+
+/**
  * Raises the map's ground to the heights of a raster band, through autk-map's `loadTerrain`, once its layers are
  * loaded. autk-map drapes the flat layers over the ground the raster covers, and the view is fitted to that ground with
  * autk-map's `resetCamera`, which in terrain mode frames the heights: autk-map 4.1.1 also frames them as it enables the
@@ -716,10 +732,19 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(!(canvas instanceof HTMLCanvasElement))
                     throw new Error("Target for map is not a canvas: "+targets.map);
 
-                // The map draws in the CRS of its workspace, which autk-map takes only as the map is made.
+                // The map draws its layers in the CRS of its workspace, which autk-map takes only as the map is made.
                 await enterWorkspace(context, spec.workspace);
+                const crs = context.getWorkspaceConfiguration().crs;
+                // Refused before the map is made, so a refused terrain leaves nothing on the page.
+                const refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
+                if(refusedTerrain)
+                    throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
+                // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
+                // by longitude and latitude, for tiles, for a terrain and to reproject a collection handed with a
+                // sourceCrs, none of which a map without a terrain asks of it here, so the layers draw as in any CRS.
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
-                const map = new AutkMap(canvas, { crs: context.getWorkspaceConfiguration().crs, showUi: spec.showUi !== false });
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.
