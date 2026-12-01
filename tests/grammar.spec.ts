@@ -3734,7 +3734,7 @@ test('refuses a terrain in a workspace whose CRS autk-core does not know or is n
     expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
     // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
     await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
-        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS, in meters, feet or another length, and EPSG:4326, its CRS, is not projected");
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS in meters, and EPSG:4326, its CRS, is not projected");
     expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
 
     // The same terrain in World Mercator, autk-db's default, raises the ground.

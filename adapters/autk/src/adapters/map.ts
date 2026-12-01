@@ -459,15 +459,17 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
  * Why a map in a workspace of the CRS `crs` takes no terrain, or `undefined` when it takes one. autk-map raises a
  * terrain in the CRS it was made with, which it reads with proj4: the grammar makes it in no CRS autk-core's
  * `isSupportedCrs` refuses, such as EPSG:2263 (see `resolveMap`), and autk-map refuses a terrain in a CRS that is not
- * projected, such as one in degrees. The map adapter refuses such a terrain before the map is made. autk-map bundles its
- * own copy of autk-core and proj4, so a name registered with the autk-core package's `registerCrs` does not reach it,
- * and the remedy named is a CRS both copies define.
+ * projected, such as one in degrees. autk-map also turns a raster's heights, in meters, into the CRS's unit, where the
+ * grammar's camera keeps them in meters (see camera.ts), so a terrain needs a CRS in meters. The map adapter refuses
+ * such a terrain before the map is made. autk-map bundles its own copy of autk-core and proj4, so a name registered
+ * with the autk-core package's `registerCrs` does not reach it, and the remedy named is a CRS both copies define.
  */
 function terrainCrsRefusal(crs: string): string | undefined {
     if (!isSupportedCrs(crs))
         return `terrain needs autk-map to know ${crs}, the CRS of the map's workspace, and it does not: set the workspace's coordinateFormat to a projected CRS autk-map knows, such as EPSG:3395, autk-db's default, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`;
-    if (crsMetresPerUnit(crs) === null)
-        return `terrain needs the map's workspace in a projected CRS, in meters, feet or another length, and ${crs}, its CRS, is not projected: set the workspace's coordinateFormat to a projected CRS, such as EPSG:3395, autk-db's default.`;
+    const metresPerUnit = crsMetresPerUnit(crs);
+    if (metresPerUnit !== 1)
+        return `terrain needs the map's workspace in a projected CRS in meters, and ${crs}, its CRS, ${metresPerUnit === null ? 'is not projected' : `measures ${metresPerUnit} m to its unit`}: set the workspace's coordinateFormat to a projected CRS in meters, such as EPSG:3395, autk-db's default.`;
     return undefined;
 }
 
