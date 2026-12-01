@@ -132,12 +132,6 @@ function vectorScaleDomain(config: ColorMapConfig, range?: [number, number]): nu
  * `colorMapDomain`, but JSON Schema cannot compare two values: a low above its high and a center outside the range
  * are refused only here.
  */
-function checkCategoryColors(layerRef: MapLayerSpec): void {
-    const refusal = categoryColorsRefusal(layerRef.colorMapCategoryColors, layerRef.colorMapDomain, layerRef.colorMapInterpolator);
-    if (refusal)
-        throw new Error(`Layer "${layerIdOf(layerRef)}": ${refusal}`);
-}
-
 function checkColorMapRange(layerRef: MapLayerSpec): void {
     const range: unknown = layerRef.colorMapRange;
     if (range === undefined) return;
@@ -149,6 +143,16 @@ function checkColorMapRange(layerRef: MapLayerSpec): void {
     const center = layerRef.colorMapCenter;
     if (center != null && (center < low || center > high))
         throw refuse(`colorMapCenter (${center}) must lie within colorMapRange [${low}, ${high}].`);
+}
+
+/**
+ * Refuses `colorMapCategoryColors` that are not `#rrggbb`, that do not pair one to one with `colorMapDomain`, or that
+ * come with a `colorMapInterpolator`, as `categoryColorsRefusal` reads them.
+ */
+function checkCategoryColors(layerRef: MapLayerSpec): void {
+    const refusal = categoryColorsRefusal(layerRef.colorMapCategoryColors, layerRef.colorMapDomain, layerRef.colorMapInterpolator);
+    if (refusal)
+        throw new Error(`Layer "${layerIdOf(layerRef)}": ${refusal}`);
 }
 
 /** The colors a style of the spec's own gives, all of which autk-map's `setCustomStyle` takes. */
