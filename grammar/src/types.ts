@@ -980,10 +980,10 @@ export interface PlotBase {
     mapRef?: string,
     /**
      * Rows selected when the plot is drawn, by their positions among the rows it draws, as `plot:selection` events and
-     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the bins that hold them),
-     * and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after `setPlotSelection`.
-     * No `plot:selection` event reports it. A run refuses a position past the plot's last row. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the part of each bin
+     * they make up), and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after
+     * `setPlotSelection`. No `plot:selection` event reports it. A run refuses a position past the plot's last row.
+     * Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     selection?: RowPosition[],
     /**

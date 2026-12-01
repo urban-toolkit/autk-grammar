@@ -1404,8 +1404,9 @@ function pickAt(page: Page, plotId: string, [lon, lat]: [number, number]) {
 const spotAt = (id: number): [number, number] => [-73.984 + (id % 3) * 0.004, 40.751 + Math.floor(id / 3) * 0.004];
 
 test('drops a hidden point a double click picks from map:picking and from the plot linked to its layer', async ({ page }) => {
-    // autk-map's picking pass draws every point of a points layer, the hidden ones too, so a double click where hidden
-    // spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its row.
+    // autk-map 4.1.1's picking pass drew every point of a points layer, the hidden ones too, so a double click where
+    // hidden spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its
+    // row, until the grammar dropped it. On Autark's main the picking pass skips hidden points.
     await runSpec(page, {
         data: [area, spots],
         map: { layerRefs: [{ dataRef: 'spots', title: 'Spots', isPick: true, skippedComps: [0] }] },
@@ -1416,8 +1417,9 @@ test('drops a hidden point a double click picks from map:picking and from the pl
 
     // A shown spot is picked, and its row selected.
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
-    // The hidden spot is not. autk-map 4.1.1 picked nothing there and kept the spots picked before, which the pick
-    // reported; Autark's main passes over a hidden point, so the double click lands on no feature and clears the pick.
+    // The hidden spot is not. autk-map 4.1.1 picked it, and the grammar dropped it, so the pick reported the spots
+    // picked before; on Autark's main the picking pass skips hidden points, so the double click lands on no feature
+    // and clears the pick.
     expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [], plotted: [] });
 });
 
