@@ -592,7 +592,7 @@ export type MapLayerSpec = {
      * order: the first color marks the first category. They take the place of a scheme, in the map and in its legend,
      * so a map can color a layer by `getFnv` in a fixed palette, for example one color per land-use class.
      * It needs `colorMapDomain` with as many entries, and it cannot be set with `colorMapInterpolator`. Read by the
-     * Autark adapter for vector layers; the deck.gl adapter ignores it.
+     * Autark adapter for vector layers: a run refuses it on a raster layer. The deck.gl adapter ignores it.
      * @minItems 1
      */
     colorMapCategoryColors?: HexColor[],

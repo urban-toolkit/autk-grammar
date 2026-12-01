@@ -1577,7 +1577,7 @@ test('refuses a colorMapRange that is not [low, high] with low below high, with 
     await refused({ colorMapRange: [0, 10], colorMapCenter: -1 }, 'colorMapCenter (-1) must lie within colorMapRange [0, 10].');
 });
 
-test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain', async ({ page }) => {
+test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain or that a raster layer sets', async ({ page }) => {
     // `zones` is four squares valued 0, 10, 20 and 30: each takes the color its value's place in the domain gives.
     const colors = ['#e15759', '#4e79a7', '#59a14f', '#b07aa1'];
     await runSpec(page, {
@@ -1635,6 +1635,9 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
     await refused({ colorMapDomain: domain, colorMapCategoryColors: ['red', 'green', 'blue', 'gray'] }, 'colorMapCategoryColors must be a list of #rrggbb colors.');
     await refused({ colorMapDomain: domain, colorMapCategoryColors: colors, colorMapInterpolator: 'schemeCategory10' },
         'set colorMapInterpolator or colorMapCategoryColors, not both.');
+    // A raster layer is refused colors that pair one to one with its colorMapDomain: a scheme colors its cells.
+    await expect(runSpec(page, heatmapWith({ colorMapDomain: ['0', '1'], colorMapCategoryColors: colors.slice(0, 2) })))
+        .rejects.toThrow('Layer "heatmap": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.');
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.

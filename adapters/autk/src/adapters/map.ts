@@ -557,6 +557,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const elements = layerRef.osmElements === true && computeCache?.has(key) ? await osmElementsOf(context, name, key, exports) : undefined;
             const type     = drawnType(layerRef, ((elements ? undefined : computeTypes?.get(key)) ?? tableToTypeMap[name]) as LayerType | undefined, layerId);
             const getFnv   = layerRef.getFnv;
+            // A layer's own colors color the categories of a vector layer; a raster is colored by a scheme.
+            if(type === 'raster' && layerRef.colorMapCategoryColors !== undefined)
+                throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
 
             const rawData = elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection
@@ -651,8 +654,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // in its config, where the updateThematic below reads it.
             const range = layerRef.colorMapRange;
             const rasterScale = type === 'raster' && (range != null || layerRef.colorMapCenter != null || layerRef.colorMapReverse === true);
-            // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other.
-            const categoryColors = type !== 'raster' ? layerRef.colorMapCategoryColors : undefined;
+            // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
+            // raster layer is refused them above.
+            const categoryColors = layerRef.colorMapCategoryColors;
             if(layerRef.colorMapInterpolator || categoryColors || rasterScale || range) {
                 const domainSpec = buildDomainSpec(layerRef.normalization, effectiveDomain);
                 const colormapConfig: ColorMapConfig = categoryColors
