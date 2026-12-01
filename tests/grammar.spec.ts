@@ -3849,8 +3849,9 @@ test('charts the ten largest blocks of largest-blocks, counted in autk-db after 
     expect(await page.evaluate(() => window.plotAxisTitles())).toEqual(['Block', 'Buildings']);
     expect((await layerById(page))['Blocks of touching buildings']).toMatchObject({ type: 'buildings', isColorMap: true });
     await expectDrawn(page, 'map0');
-    // Its y axis counts buildings, so its tick labels read as plain numbers, where autk-plot 4.1.1's default, SI prefixes,
-    // wrote 0.5 as "500m". autk-plot now gives a small bar chart fewer ticks, which can all be whole numbers.
+    // Its y axis counts buildings, and its tickFormats write them as plain numbers. autk-plot ticks a count axis at whole
+    // numbers, which its own format writes alike, so the format the example gives is also read where autk-plot keeps it.
+    expect(await page.evaluate(() => (window.grammar as any)._plotRegistry.get('largest_blocks').instance._ticks?.y?.format)).toBe(',~f');
     const [yTicks] = await page.evaluate(() => window.plotTicks('plot', 'g.y.axis'));
     expect(yTicks.length).toBeGreaterThan(1);
     for (const [value, text] of yTicks) expect(text).toBe(String(value));
