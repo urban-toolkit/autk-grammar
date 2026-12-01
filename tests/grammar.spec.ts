@@ -1449,6 +1449,14 @@ test('drops the picks of the features a layer hides when the pick is made, thoug
     expect((await layerById(page)).Spots.skippedIds).toEqual([4]);
     // Hidden, spot 4 is not picked: the double click lands on no feature and clears the pick (see above).
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [], plotted: [] });
+
+    // Spot 4 picked while shown, then hidden: autk-map keeps it picked, so the next pick, of spot 1, reports both, and
+    // the grammar drops spot 4 from map:picking and from the plot.
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([]));
+    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([4]));
+    expect((await layerById(page)).Spots).toMatchObject({ skippedIds: [4], highlightedIds: [4] });
+    expect(await pickAt(page, 'p', spotAt(1))).toEqual({ reported: [1], plotted: [1] });
 });
 
 test('draws each line of a roads layer as wide as widthBy says, and a line without a width as wide as its kind of road', async ({ page }) => {
