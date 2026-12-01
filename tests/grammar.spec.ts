@@ -4256,7 +4256,7 @@ test("formats the tick labels of a plot's axes with its tickFormats", async ({ p
         runSpec(page, { data: [area, zones], plot: plotOf({ id: 'p', dataRef: 'zones', mark, axis: ['id', 'v'], tickFormats }) });
 
     // A scatter plot: the first formats the x axis, the zones' ids from 0 to 3, and the second the y axis, their values
-    // from 0 to 30. autk-plot's '~s' would show 0.5 as "500m".
+    // from 0 to 30. autk-plot's own format would show 0.5 as "0.5".
     await zonesBy('scatter', ['.2f', '.0%']);
     const [[x], [y]] = [await ticks('g.x.axis'), await ticks('g.y.axis')];
     expect(x.length).toBeGreaterThan(2);

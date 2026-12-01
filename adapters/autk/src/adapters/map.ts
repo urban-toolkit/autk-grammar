@@ -333,9 +333,9 @@ function hiddenNow(layer: unknown): ReadonlySet<number> {
 
 /**
  * The positions of `selection`, picked on the layer `layerId` of `map`, that the layer shows as the pick arrives.
- * autk-map 4.1.1's picking passes draw the hidden features of a points, polygons or buildings layer too, so a pick can
- * find a feature the layer hides: the grammar leaves it out of the picks it forwards and of what it hands the plots
- * linked to the layer.
+ * autk-map picks no hidden feature, but a pick reports every feature the layer holds picked, one picked before the
+ * layer hid it too: the grammar leaves it out of the picks it forwards and of what it hands the plots linked to the
+ * layer.
  */
 export function shownPicks(map: AutkMap, layerId: string, selection: number[]): number[] {
     if (selection.length === 0) return selection;

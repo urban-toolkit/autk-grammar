@@ -105,9 +105,7 @@ type HeatmapGroupByEntry = {
      */
     aggregateFn?: HeatmapAggregateFunction;
     /**
-     * Rescale the band's values from 0 to 1 across the grid's cells. It needs an autk-db with
-     * urban-toolkit/autark#132, which also adds `_norm` to the band's label; autk-db 4.1.1 builds the band from the
-     * values as they are.
+     * Rescale the band's values from 0 to 1 across the grid's cells. autk-db adds `_norm` to the band's label.
      */
     normalize?: boolean;
 };
@@ -629,10 +627,10 @@ export type MapLayerSpec = {
      */
     pickedComps?: RowPosition[],
     /**
-     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. autk-map
-     * 4.1.1 can still pick a hidden feature of a points, polygons or buildings layer: the Autark adapter leaves the
-     * features the layer hides when the pick is made out of the `map:picking` events it reports and of what it hands the
-     * plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. A
+     * pick of autk-map reports every feature the layer holds picked, one picked before the layer hid it too: the Autark
+     * adapter leaves the features the layer hides when the pick is made out of the `map:picking` events it reports and of
+     * what it hands the plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     skippedComps?: RowPosition[],
     /** How values are rescaled before coloring. */
@@ -944,8 +942,9 @@ export interface PlotBase {
     /**
      * d3-format specifiers of the tick labels of the plot's axes, `[x, y]`: a scatter plot's x and y axes; a bar or line
      * chart's x axis, for labels that read as numbers, and its y axis; and every axis of numbers of parallel coordinates,
-     * which read only the first. Heat matrices and tables ignore it. Without it, `['~s', '~s']`. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * which read only the first. Heat matrices and tables ignore it. Without it, autk-plot writes a tick with an SI
+     * prefix from one up, `1.5k`, and as a decimal under one, `0.5`. Read by the Autark adapter; the deck.gl adapter
+     * ignores it.
      */
     tickFormats?: [x: TickFormat, y: TickFormat],
     /**

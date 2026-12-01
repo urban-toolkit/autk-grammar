@@ -12,7 +12,7 @@ A declarative grammar for urban visual analytics, running on [Autark](https://au
 npm install @urban-toolkit/autk-grammar
 ```
 
-It runs on Autark's main, the coming autk 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`, installed with it. Until 5.0.0 is on npm, `package.json` still names 4.1.1, which this version does not build against; the notes below that name 4.1.1 tell how it behaved.
+This version runs on Autark's main, the coming autk 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`. It is on the grammar's `next` branch, not on npm. Until 5.0.0 is on npm, `package.json` still names 4.1.1, which this version does not build against: it builds with Autark's packages packed at the commit `next` pins and installed in their place, as the repository's README says under [Building](https://github.com/urban-toolkit/autk-grammar/tree/next#building).
 
 ## Usage
 
@@ -83,14 +83,12 @@ await grammar.run({
 
 ### Heatmap bands
 
-- **Without `groupBy`,** a heatmap's one band counts the rows near each cell, as `[{ column: '*', aggregateFn: 'count' }]` does: the grammar hands autk-db that count, where autk-db 4.1.1 left to itself drew 0 in every cell.
-- **An entry of `groupBy` without `aggregateFn` is refused,** as `collect` is, since a cell holds one value: autk-db would list the column's values near each cell, and 4.1.1 drew that band as 0 in every cell, with no error.
-- **`count` and `weighted` bands** are right on every autk-db release.
-- **`avg`, `sum`, `min` and `max` bands read 0 in every cell on autk-db 4.1.1,** for any column. urban-toolkit/autark#132, merged into Autark's main, fixes them.
+- **Without `groupBy`,** a heatmap's one band counts the rows near each cell, as `[{ column: '*', aggregateFn: 'count' }]` does: the grammar hands autk-db that count.
+- **An entry of `groupBy` without `aggregateFn` is refused,** as `collect` is, since a cell holds one value: autk-db would list the column's values near each cell.
 
 ### Heatmap `normalize`
 
-An entry of a heatmap's `groupBy` with `normalize: true` asks for its band's values rescaled from 0 to 1 across the grid's cells, as a join's `normalize` rescales a value across the features. It needs an autk-db with urban-toolkit/autark#132, which also adds `_norm` to the band's label, so a layer names it as `<aggregateFn>.<joinDataRef>_norm`. autk-db 4.1.1 builds the band from the values as they are, under the label it would have without `normalize`. A layer can also name a band by its id, `band_1`, `band_2` and so on, one per entry of `groupBy`, in order.
+An entry of a heatmap's `groupBy` with `normalize: true` asks for its band's values rescaled from 0 to 1 across the grid's cells, as a join's `normalize` rescales a value across the features. autk-db adds `_norm` to the band's label, so a layer names it as `<aggregateFn>.<joinDataRef>_norm`. A layer can also name a band by its id, `band_1`, `band_2` and so on, one per entry of `groupBy`, in order.
 
 ```ts
 { type: 'heatmap', outputTableName: 'heat', joinDataRef: 'noise', near: { distance: 1000 }, grid: { rows: 20, columns: 20 },
@@ -511,11 +509,6 @@ A run refuses a `dataRef` that names no raster table of the map's workspace, and
 
 On a map with a terrain, the `camera` looks at the ground: the point it looks at lies at the terrain's height there, and `zoom` sets the eye's distance from that point, so the eye stays above ground high above z = 0. Without `zoom`, the eye keeps the distance of the view that fits the terrain. Each step of a camera tour turns the view around the ground its line of sight meets as the step starts; when it meets none, as with the eye under the ground, around the point the camera looks at. `applyCamera` and `playCameraMotion` measure from the terrain of a map the grammar drew; on a map whose terrain a host raised itself, they measure from z = 0.
 
-autk-map 4.1.1 measures from z = 0 in two places of its own:
-
-- **The ground its layers are draped over:** it finds the part of the terrain its layers' overlay covers with rays to z = 0, so a view close over high ground and tilted far from straight down can draw nothing.
-- **Its fit of the view to the terrain:** it also measures from z = 0, so on a small raster high above z = 0, a map without a `camera` can start with its eye under the ground.
-
 ```ts
 data: [
   { type: 'geojson', outputTableName: 'neighborhoods', geojsonFileUrl: '/data/mnt_neighs.geojson' },
@@ -625,7 +618,7 @@ map: { layerRefs: [{ dataRef: 'income', getFnv: 'median', legend: true }, { data
 
 A layer's `skippedComps` lists the features it hides, by their positions among those it draws, as `map:picking` events and `highlightOnMap` give them: a filter the map applies as it is drawn. It hides features of every layer of polygons, lines, points or buildings. A run refuses it on a raster layer, and a position that is not a whole number from 0 or is past the last feature the layer draws.
 
-autk-map 4.1.1 can still pick a hidden feature of a points, polygons or buildings layer, and Autark's main a hidden point: its picking pass draws them. The grammar leaves the features the layer hides when the pick is made out of the picks its `map:picking` events report, and out of the selections it hands the plots linked to the layer, so a feature a host shows or hides after the run, with `setSkipped`, is picked or left out as the map shows it. A host that listens to the map's own events (`map.events`) still hears them.
+autk-map picks no feature a layer hides, but each pick reports every feature the layer holds picked, one picked before the layer hid it among them. The grammar leaves the features the layer hides when the pick is made out of the picks its `map:picking` events report, and out of the selections it hands the plots linked to the layer, so a feature a host shows or hides after the run, with `setSkipped`, is picked or left out as the map shows it. A host that listens to the map's own events (`map.events`) still hears them.
 
 ```ts
 map: { layerRefs: [{ dataRef: 'parcels', skippedComps: [2, 5] }] }
@@ -727,7 +720,7 @@ plot: { dataRef: 'tracts', mark: 'scatter', axis: ['area', 'income'], color: 'in
 
 ### `tickFormats`
 
-The d3-format specifiers of the tick labels of a plot's axes, `[x, y]`, such as `~s`, `,d`, `.2f` or `.0%`. Without it, `['~s', '~s']`.
+The d3-format specifiers of the tick labels of a plot's axes, `[x, y]`, such as `~s`, `,d`, `.2f` or `.0%`. Without it, autk-plot writes a tick with an SI prefix from one up, `1.5k`, and as a decimal under one, `0.5` where `~s` writes `500m`.
 
 | Mark | Reads |
 |---|---|
