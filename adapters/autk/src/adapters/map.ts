@@ -55,6 +55,18 @@ function basemapSource(spec: MapSpec, index: number): TileSource {
     return preset;
 }
 
+/**
+ * Draws a map's basemap with autk-map's `loadTiles`, once the map's layers and terrain are loaded. autk-map places the
+ * tiles from the map's origin, which the first layer it loads sets, else the terrain, and on a map without one it logs
+ * that it loads no tiles and goes on: a basemap on a map that draws neither is refused.
+ */
+function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
+    const source = basemapSource(spec, index);
+    if (!map.layerManager.hasOrigin)
+        throw new Error(`Map ${index}: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.`);
+    map.loadTiles(basemapTitleOf(spec), { source, opacity: spec.basemap!.opacity });
+}
+
 function hexColor(value: string, key: string, layerId: string): ColorRGB {
     if (!HEX_COLOR.test(value))
         throw new Error(`Layer "${layerId}": ${key} must be a color written #rrggbb, not "${value}".`);
@@ -755,9 +767,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     drawn = await loadLayers(map, context, spec);
                     if(spec.terrain)
                         await loadTerrain(map, context, spec.terrain, index);
-                    // The tiles need the map origin, which the first layer of a table sets.
+                    // The tiles need the map origin, which the first layer of a table sets, else the terrain.
                     if(spec.basemap)
-                        map.loadTiles(basemapTitleOf(spec), { source: basemapSource(spec, index), opacity: spec.basemap.opacity });
+                        loadBasemap(map, spec, index);
                     showLegendOf(map, spec);
                     // The point the camera looks at, in the CRS of the map's workspace, which is current here.
                     if(spec.camera?.center)

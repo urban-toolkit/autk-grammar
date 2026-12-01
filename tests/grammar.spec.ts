@@ -830,6 +830,29 @@ test('draws a basemap in the CRS of its workspace, Web Mercator or a UTM zone, i
     }
 });
 
+test('refuses a basemap on a map that draws no layer and no terrain, and drapes one over a terrain without a layer', async ({ page }) => {
+    // The tiles come from a route, not the network. autk-map fetches tiles in CORS mode.
+    const tile = tileOf([255, 0, 255]);
+    await page.route('https://tiles.example.test/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+
+    // autk-map places the tiles from the map's origin, which a map that draws no layer and no terrain does not have: it
+    // logged that it loads no tiles, and the run drew the map without them.
+    await expect(runSpec(page, { data: [area], map: { layerRefs: [], basemap } }))
+        .rejects.toThrow('Map 0: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.');
+
+    // A terrain sets the origin of a map without a layer, and the tiles are draped over it.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem', geotiffFileUrl: geotiffUrl(9, 9, [-73.99, 40.75, -73.97, 40.765], (column, row) => 10 + column + row),
+    };
+    await runSpec(page, { data: [dem], map: { layerRefs: [], terrain: { dataRef: 'dem' }, basemap } });
+    expect((await mapLayers(page)).map((layer) => [layer.id, layer.type])).toEqual([['Basemap', 'tiles']]);
+    expect(await page.evaluate(() => window.terrain('map0'))).not.toBeNull();
+    await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTileStats('Basemap')?.readyTiles ?? 0), 'tiles loaded over the terrain')
+        .toBeGreaterThan(0);
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],
