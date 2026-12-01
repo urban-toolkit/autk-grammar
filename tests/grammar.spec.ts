@@ -1604,19 +1604,23 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
             data: [area, zones],
             map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, colorMapCategoryColors: colors }] },
         });
-        await page.waitForTimeout(1500);
-        const dataUrl = await page.evaluate(() => window.readMap('map0'));
-        const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the color shows.
         const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
-        let sum = 0, count = 0;
-        for (let i = 0; i < png.data.length; i += 4) {
-            if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
-                sum += (i / 4) % png.width;
-                count++;
+        let x = NaN;
+        await expect.poll(async () => {
+            const dataUrl = await page.evaluate(() => window.readMap('map0'));
+            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+            let sum = 0, count = 0;
+            for (let i = 0; i < png.data.length; i += 4) {
+                if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
+                    sum += (i / 4) % png.width;
+                    count++;
+                }
             }
-        }
-        expect(count, `${color} with the domain ${domain.join(', ')}`).toBeGreaterThan(50);
-        return sum / count;
+            x = sum / count;
+            return count;
+        }, { message: `${color} with the domain ${domain.join(', ')}` }).toBeGreaterThan(50);
+        return x;
     };
     const westmost = await xOf(['0', '10', '20', '30'], colors[0]);
     const eastmost = await xOf(['0', '10', '20', '30'], colors[3]);
