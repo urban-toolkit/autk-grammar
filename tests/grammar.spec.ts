@@ -884,7 +884,7 @@ test("refuses a basemap on a map whose workspace is in a CRS autk-core does not 
             layerRefs: [{ dataRef: 'zones' }],
             basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
         },
-    })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it. Register it with autk-core's registerCrs.");
+    })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.");
 });
 
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {

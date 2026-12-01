@@ -900,8 +900,8 @@ export type MapSpec = {
      * Web map tiles drawn under the layers. autk-map places them from the map's origin, which the first layer of a table
      * sets, else the terrain, so a run refuses a basemap on a map that draws neither. autk-map draws them in the CRS of
      * the map's workspace, as it draws the layers, each tile projected into it, so a run also refuses a basemap on a map
-     * whose workspace is in a CRS autk-core does not know, such as `EPSG:2263`, unless a host registers it with
-     * autk-core's `registerCrs`. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * whose workspace is in a CRS autk-core does not know, such as `EPSG:2263`. Read by the Autark adapter; the deck.gl
+     * adapter ignores it.
      */
     basemap?: BasemapSpec,
     /** Layers to draw, bottom first. Each names a table with `dataRef`. */

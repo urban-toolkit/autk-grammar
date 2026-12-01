@@ -58,12 +58,13 @@ function basemapSource(spec: MapSpec, index: number): TileSource {
 /**
  * Refuses a basemap on a map whose workspace is in a CRS autk-core does not know (`isSupportedCrs`). autk-map places the
  * tiles in the map's CRS, which is the workspace's only when autk-core knows it: proj4's own codes, such as EPSG:4326,
- * EPSG:3857 and the UTM zones, EPSG:3395, and any a host registers with autk-core's `registerCrs`.
+ * EPSG:3857 and the UTM zones, and EPSG:3395. autk-map bundles its own copy of autk-core and proj4, so a name registered
+ * with the autk-core package's `registerCrs` does not reach it, and the remedy named is a CRS both copies define.
  */
 function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
     const known: boolean = isSupportedCrs(crs);
     if (spec.basemap && !known)
-        throw new Error(`Map ${index}: autk-core does not know ${crs}, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it. Register it with autk-core's registerCrs.`);
+        throw new Error(`Map ${index}: autk-core does not know ${crs}, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`);
 }
 
 /**
