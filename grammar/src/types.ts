@@ -833,7 +833,8 @@ export type BasemapSpec = {
     /**
      * Where the tiles come from: a preset (`esriWorldImagery` for satellite and aerial imagery, `openStreetMap`, and
      * `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark) or a source of your own. Each provider sets its own terms of use, and the attribution stays
-     * visible on the map.
+     * visible on the map. The Autark adapter refuses a source autk-map does not load, such as a `urlTemplate` without
+     * `{z}`, `{x}` and `{y}`.
      */
     source: BasemapPreset | BasemapSource,
     /**

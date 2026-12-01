@@ -57,14 +57,18 @@ function basemapSource(spec: MapSpec, index: number): TileSource {
 
 /**
  * Draws a map's basemap with autk-map's `loadTiles`, once the map's layers and terrain are loaded. autk-map places the
- * tiles from the map's origin, which the first layer it loads sets, else the terrain, and on a map without one it logs
- * that it loads no tiles and goes on: a basemap on a map that draws neither is refused.
+ * tiles from the map's origin, which the first layer it loads sets, else the terrain. It loads no tiles on a map without
+ * one, nor from a source it refuses, such as a `urlTemplate` without `{y}`: it logs why on the console and goes on. So a
+ * basemap on a map that draws neither is refused, and so is one autk-map did not load.
  */
 function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
+    const title = basemapTitleOf(spec);
     const source = basemapSource(spec, index);
     if (!map.layerManager.hasOrigin)
         throw new Error(`Map ${index}: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.`);
-    map.loadTiles(basemapTitleOf(spec), { source, opacity: spec.basemap!.opacity });
+    map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
+    if (!map.getTileStats(title))
+        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.`);
 }
 
 function hexColor(value: string, key: string, layerId: string): ColorRGB {

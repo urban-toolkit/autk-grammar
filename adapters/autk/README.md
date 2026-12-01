@@ -565,7 +565,7 @@ A map's `basemap` draws web map tiles under its layers, fetched as the camera mo
 
 | Option | Effect |
 |---|---|
-| `source` | Where the tiles come from: a preset of autk-map's `TILE_SOURCES` (`esriWorldImagery`, `openStreetMap`, and `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark), or a source of your own, `{ urlTemplate, attribution }` with optionally `minZoom`, `maxZoom`, `tileSize` and `subdomains`. A name that is not a preset is refused. |
+| `source` | Where the tiles come from: a preset of autk-map's `TILE_SOURCES` (`esriWorldImagery`, `openStreetMap`, and `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark), or a source of your own, `{ urlTemplate, attribution }` with optionally `minZoom`, `maxZoom`, `tileSize` and `subdomains`. A name that is not a preset is refused, and so is a source autk-map does not load, such as a `urlTemplate` without `{z}`, `{x}` and `{y}`: autk-map logs why on the console. |
 | `title` | The basemap's name in the map's layer list, where it can be hidden and shown. `Basemap` by default. A title that is another layer's id in that map is refused. |
 | `opacity` | From 0 to 1, 1 by default. |
 

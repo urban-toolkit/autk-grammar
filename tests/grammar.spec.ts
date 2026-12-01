@@ -853,6 +853,25 @@ test('refuses a basemap on a map that draws no layer and no terrain, and drapes 
         .toBeGreaterThan(0);
 });
 
+test('refuses a basemap autk-map does not load, from a source whose urlTemplate has no {y}', async ({ page }) => {
+    // autk-map refuses the source and asks for no tile; were one asked for, a route would answer it, not the network.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    const errors: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text());
+    });
+
+    // autk-map logged why it loaded no tiles, and the run drew the map without them.
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow('Map 0: autk-map did not load the basemap "Basemap": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.');
+    await expect.poll(() => errors.join('\n')).toContain('Layer "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],
