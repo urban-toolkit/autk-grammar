@@ -22,8 +22,8 @@ const SCHEMES = new Set<string>(Object.values(ColorMapInterpolator));
 
 /**
  * Why a plot refuses the scheme `key` names, or `undefined` when it takes it. `categorical` says which kind the key
- * takes: autk-plot colors numbers by `colorMapInterpolator` and categories by `categoricalColorMapInterpolator`, and a
- * scheme of the other kind would color numbers as categories in the other key's scheme.
+ * takes. autk-plot takes one scheme, which `plotOptions` picks from the two keys: it reads a categorical scheme handed
+ * for numbers as one category per value, and colors categories handed a scheme of numbers in its own categorical scheme.
  */
 function schemeRefusal(key: 'colorMapInterpolator' | 'categoricalColorMapInterpolator', scheme: unknown, categorical: boolean): string | undefined {
     if (scheme === undefined) return undefined;
@@ -190,8 +190,13 @@ function axisTitles(spec: PlotSpec): string[] {
 export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | undefined)[]): PlotOptions {
     const domainSpec = domainSpecOf(spec, rows);
     // autk-plot takes one scheme, and colors by categories as colorsByCategories finds: the spec's scheme for that kind
-    // is the one handed over. The grammar's scheme names are autk-core's, as strings.
-    const scheme = colorsByCategories(spec.color, rows) ? spec.categoricalColorMapInterpolator : spec.colorMapInterpolator;
+    // is the one handed over. Parallel coordinates are handed the scheme of numbers alone: autk-plot keeps the one scheme
+    // for every axis a click on its title colors the lines by, and would read a scheme of categories as one category per
+    // value of an axis of numbers. They color categories in autk-plot's own categorical scheme. The grammar's scheme
+    // names are autk-core's, as strings.
+    const scheme = spec.mark !== 'parallel-coordinates' && colorsByCategories(spec.color, rows)
+        ? spec.categoricalColorMapInterpolator
+        : spec.colorMapInterpolator;
     const interpolator = scheme as unknown as ColorMapInterpolator | undefined;
     const colorMap: ColorMapOptions | undefined = interpolator !== undefined || domainSpec
         ? { ...(interpolator !== undefined && { interpolator }), ...(domainSpec && { domainSpec }) } as ColorMapOptions

@@ -39,6 +39,20 @@ test('hands autk-plot the scheme of numbers, or of categories when the color col
     checkPlotKeys(plot({ colorMapInterpolator: 'interpolateRdBu', categoricalColorMapInterpolator: 'schemeTableau10' }));
 });
 
+test('hands parallel coordinates the scheme of numbers alone, which autk-plot keeps for any axis a click colors the lines by', () => {
+    const schemes = { mark: 'parallel-coordinates', axis: ['v', 'kind'], colorMapInterpolator: 'interpolateViridis', categoricalColorMapInterpolator: 'schemeSet1' };
+    // Colored by numbers or by categories, the lines take the scheme of numbers. autk-plot holds the scheme it is handed
+    // for every axis a click colors the lines by, and the scheme of categories would make each value of an axis of
+    // numbers a category of its own. Categories take autk-plot's own categorical scheme.
+    assert.deepEqual(plotOptions(plot(schemes), rows).style, { colorMap: { interpolator: 'interpolateViridis' } });
+    assert.deepEqual(plotOptions(plot({ ...schemes, color: 'kind' }), rows).style, { colorMap: { interpolator: 'interpolateViridis' } });
+    // The scheme of categories alone is not handed over.
+    assert.equal('style' in plotOptions(plot({ ...schemes, colorMapInterpolator: undefined, color: 'kind' }), rows), false);
+    // A bar chart colored by the same categories takes it.
+    assert.deepEqual(plotOptions(plot({ ...schemes, mark: 'bar', color: 'kind' }), rows).style, { colorMap: { interpolator: 'schemeSet1' } });
+    checkPlotKeys(plot({ ...schemes, color: 'kind' }));
+});
+
 test('refuses a scheme of the other kind, or a name that is not a scheme, naming the plot', () => {
     refused({ colorMapInterpolator: 'schemeSet1' },
         'colorMapInterpolator "schemeSet1" is a categorical scheme: numbers take an interpolate* scheme, and categories take categoricalColorMapInterpolator.');
