@@ -33,7 +33,7 @@ function fakeDb(layers: Record<string, FeatureCollection> = {}): { db: AutkDb; c
     const db = {
         getCurrentWorkspace: () => workspace,
         setWorkspace: async (name: string, ...rest: unknown[]) => { calls.push(['setWorkspace', name, ...rest]); workspace = name; },
-        getWorkspaceConfiguration: () => ({ coordinateFormat: 'EPSG:3395' }),
+        getWorkspaceConfiguration: () => ({ crs: 'EPSG:3395' }),
         getTablesMetadata: tables,
         getLayersMetadata: tables,
         getLayer: async (name: string) => {
@@ -137,7 +137,7 @@ test("wrapDataAdapter: a run's workspaces and every source, before compute and a
     assert.deepEqual(seen.steps, ['workspaces', 'source csv sales', 'source csv stores', 'source csv late']);
     // The grammar's own adapter ran each of them, on the database the host's adapter handed it.
     assert.deepEqual(calls, [
-        ['setWorkspace', DEFAULT_WORKSPACE_NAME, { coordinateFormat: 'EPSG:3857', precisionGrid: 1 }],
+        ['setWorkspace', DEFAULT_WORKSPACE_NAME, { crs: 'EPSG:3857', precisionGrid: 1 }],
         ...['sales', 'stores', 'late'].map((name) => ['loadCsv', { outputTableName: name, csvFileUrl: `${name}.csv` }]),
     ]);
 });

@@ -135,6 +135,7 @@ declare global {
         plotAxisTitles: (target?: string) => string[];
         schemeColor: (value: number, interpolator: string, domain: number[]) => ColorRGB;
         domainLabels: (domain: number[]) => string[];
+        pageReady?: boolean;
     }
 }
 
@@ -170,11 +171,11 @@ window.handedToLayer = (canvasId: string, dataRef: string, layerId: string) => {
 
 /** The raster collection and the band's path autk-map was handed for the terrain of each map, recorded as it builds it. */
 const terrains = new WeakMap<AutkMap, { collection: FeatureCollection; property: string }>();
-const enableTerrainMode = AutkMap.prototype.enableTerrainMode;
-AutkMap.prototype.enableTerrainMode = function (this: AutkMap, ...args: Parameters<AutkMap['enableTerrainMode']>) {
-    const [collection, property] = args;
-    terrains.set(this, { collection: collection as FeatureCollection, property });
-    return enableTerrainMode.apply(this, args);
+const loadTerrain = AutkMap.prototype.loadTerrain;
+AutkMap.prototype.loadTerrain = function (this: AutkMap, ...args: Parameters<AutkMap['loadTerrain']>) {
+    const { source } = args[0];
+    if ('collection' in source) terrains.set(this, { collection: source.collection as FeatureCollection, property: source.property });
+    return loadTerrain.apply(this, args);
 };
 
 /**
@@ -556,7 +557,7 @@ window.mapLayers = (canvasId: string) => mapOn(canvasId).layerManager.layers.map
         polylinesWidth: info.polylinesWidth,
         pointSize: info.pointSize,
         isColorMap: info.isColorMap,
-        isPick: info.isPick,
+        isPick: info.isClick,
         interpolator: info.colormap.config.interpolator,
         domain: info.colormap.computedDomain ? [...info.colormap.computedDomain] : undefined,
         labels: info.colormap.computedLabels ? [...info.colormap.computedLabels] : undefined,
@@ -714,3 +715,6 @@ window.schemeColor = (value: number, interpolator: string, domain: number[]) =>
 
 /** autk-core's legend labels for a domain. */
 window.domainLabels = (domain: number[]) => ColorMap.computeLabels(domain);
+
+// Set last, once every helper above is defined: openTestPage (tests/grammar.spec.ts) waits for it before a test calls one.
+window.pageReady = true;

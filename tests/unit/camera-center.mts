@@ -10,7 +10,7 @@ import { centerOnMap, centerRefusal, resolveCameraCenter } from '../../adapters/
 function database(crs: string, answer: () => unknown) {
     const queries: Array<{ query: string; output: { type: string } }> = [];
     const db = {
-        getWorkspaceConfiguration: () => ({ coordinateFormat: crs, precisionGrid: 0.01 }),
+        getWorkspaceConfiguration: () => ({ crs: crs, precisionGrid: 0.01 }),
         rawQuery: async (params: { query: string; output: { type: string } }) => {
             queries.push(params);
             return answer();

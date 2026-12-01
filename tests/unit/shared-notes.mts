@@ -62,7 +62,7 @@ function fakeDb(): AutkDb {
     const db = {
         getCurrentWorkspace: () => current,
         setWorkspace: async (name: string) => { current = name; },
-        getWorkspaceConfiguration: () => ({ coordinateFormat: 'EPSG:3395', precisionGrid: 0.01 }),
+        getWorkspaceConfiguration: () => ({ crs: 'EPSG:3395', precisionGrid: 0.01 }),
         loadGeojson: async ({ outputTableName, geojsonObject, layerType }: { outputTableName: string; geojsonObject: FeatureCollection; layerType?: string }) => {
             tables.set(outputTableName, { type: layerType ?? 'points', collection: geojsonObject });
         },

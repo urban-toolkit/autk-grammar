@@ -26,16 +26,16 @@ const rows = [
 
 test('a plot without the color keys leaves autk-plot its own schemes and domain', () => {
     const options = plotOptions(plot(), rows);
-    assert.equal('colorMapInterpolator' in options, false);
-    assert.equal('categoricalColorMapInterpolator' in options, false);
-    assert.equal('domainSpec' in options, false);
+    assert.equal('style' in options, false);
     checkPlotKeys(plot());
 });
 
-test('hands autk-plot the scheme of numbers and the scheme of categories, each in its own key', () => {
-    const options = plotOptions(plot({ colorMapInterpolator: 'interpolateViridis', categoricalColorMapInterpolator: 'schemeSet1' }), rows);
-    assert.equal(options.colorMapInterpolator, 'interpolateViridis');
-    assert.equal(options.categoricalColorMapInterpolator, 'schemeSet1');
+test('hands autk-plot the scheme of numbers, or of categories when the color column holds categories', () => {
+    const schemes = { colorMapInterpolator: 'interpolateViridis', categoricalColorMapInterpolator: 'schemeSet1' };
+    assert.deepEqual(plotOptions(plot(schemes), rows).style, { colorMap: { interpolator: 'interpolateViridis' } });
+    assert.deepEqual(plotOptions(plot({ ...schemes, color: 'kind' }), rows).style, { colorMap: { interpolator: 'schemeSet1' } });
+    // The scheme of the other kind is not handed over, so autk-plot keeps its own for the kind it draws.
+    assert.equal('style' in plotOptions(plot({ categoricalColorMapInterpolator: 'schemeSet1' }), rows), false);
     checkPlotKeys(plot({ colorMapInterpolator: 'interpolateRdBu', categoricalColorMapInterpolator: 'schemeTableau10' }));
 });
 
@@ -52,7 +52,7 @@ test('refuses a scheme of the other kind, or a name that is not a scheme, naming
 });
 
 test('sets the ends of a scale of numbers to colorMapRange, which a plot colored by categories ignores', () => {
-    const domainOf = (fields: Record<string, unknown>, of = rows) => plotOptions(plot(fields), of).domainSpec;
+    const domainOf = (fields: Record<string, unknown>, of = rows) => plotOptions(plot(fields), of).style?.colorMap?.domainSpec;
     assert.deepEqual(domainOf({ colorMapRange: [0, 50] }), { type: 'user', params: [0, 50] });
     // A heat matrix's cells hold counts or sums, and strings that read as numbers are numbers.
     assert.deepEqual(domainOf({ mark: 'heatmatrix', color: '@transform', colorMapRange: [0, 50] }), { type: 'user', params: [0, 50] });
@@ -65,7 +65,7 @@ test('sets the ends of a scale of numbers to colorMapRange, which a plot colored
 });
 
 test("finds the domain by colorMapDomain's categories or normalization's percentiles, as a map layer does", () => {
-    const domainOf = (fields: Record<string, unknown>) => plotOptions(plot(fields), rows).domainSpec;
+    const domainOf = (fields: Record<string, unknown>) => plotOptions(plot(fields), rows).style?.colorMap?.domainSpec;
     assert.deepEqual(domainOf({ colorMapDomain: ['10', '20'] }), { type: 'user', params: ['10', '20'] });
     assert.deepEqual(domainOf({ normalization: { mode: 'percentile', lowerPercentile: 25, upperPercentile: 75 } }), { type: 'percentile', params: [25, 75] });
     assert.deepEqual(domainOf({ normalization: { mode: 'percentile', lowerPercentile: 10 } }), { type: 'percentile', params: [10, 100] });
@@ -88,8 +88,15 @@ test('refuses a colorMapRange that is not [low, high] with low below high, or on
 });
 
 test('hands autk-plot the tick formats of the x and y axes, as d3-format reads them', () => {
-    assert.deepEqual(plotOptions(plot({ tickFormats: ['.2f', '.0%'] }), rows).tickFormats, ['.2f', '.0%']);
-    assert.equal('tickFormats' in plotOptions(plot(), rows), false);
+    const ticks = plotOptions(plot({ tickFormats: ['.2f', '.0%'] }), rows).ticks!;
+    assert.equal(ticks.x?.format, '.2f');
+    assert.equal(ticks.y?.format, '.0%');
+    // No label of its own: autk-plot formats a bar or line chart's categories that read as numbers with the first, and
+    // still sets a bar chart's labels on their side, which a label of the grammar's would stop.
+    assert.equal(ticks.x?.label, undefined);
+    // Parallel coordinates read the first for each axis, by its column.
+    assert.deepEqual(ticks.dimensions, { name: { format: '.2f' }, v: { format: '.2f' } });
+    assert.equal('ticks' in plotOptions(plot(), rows), false);
     for (const tickFormats of [['', ''], ['~s', ',d'], ['$,.2f', '+.1e'], ['>8.3~s', '(,.0f'], ['x^10', '#x'], ['.0%', '08.2f']])
         checkPlotKeys(plot({ tickFormats }));
 });
