@@ -1,8 +1,8 @@
 import { test, expect, type Page, type Request, type Response } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
-    CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec, MapLayerSpec,
-    MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec,
+    MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, LayerState, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
@@ -1789,6 +1789,22 @@ async function xOfColor(page: Page, layer: Partial<MapLayerSpec>, color: string)
     return x;
 }
 
+/** d3's schemeObservable10, in its order. */
+const observable10 = ['#4269d0', '#efb118', '#ff725c', '#6cc5b0', '#3ca951', '#ff8ab7', '#a463f2', '#97bbf5', '#9c6b4e', '#9498a0'];
+
+/**
+ * The color map autk-map holds for the layer of the last run that draws `dataRef`: the kind and the colors of a
+ * palette of its own, or a scheme's name, and whether the layer is colored by value.
+ */
+function heldColorMap(page: Page, dataRef: string) {
+    return page.evaluate((name) => {
+        const layer = window.grammar.mapLayer(name);
+        const { colormap, isColorMap } = layer!.map.layerManager.searchByLayerId(layer!.layerId)!.layerRenderInfo;
+        const held = colormap.config as unknown as { type?: string; colors?: string[]; interpolator?: string };
+        return { type: held.type, colors: held.colors, interpolator: held.interpolator, isColorMap };
+    }, dataRef);
+}
+
 test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain or that a raster layer sets', async ({ page }) => {
     // `zones` is four squares valued 0, 10, 20 and 30: each takes the color its value's place in the domain gives.
     const colors = ['#e15759', '#4e79a7', '#59a14f', '#b07aa1'];
@@ -1797,13 +1813,7 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
         map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: ['0', '10', '20', '30'], colorMapCategoryColors: colors }] },
     });
     // autk-map holds the colors, with no scheme, over the domain the layer gives.
-    const config = await page.evaluate(() => {
-        const layer = window.grammar.mapLayer('zones');
-        const { colormap, isColorMap } = layer!.map.layerManager.searchByLayerId(layer!.layerId)!.layerRenderInfo;
-        const held = colormap.config as unknown as { type?: string; colors?: string[]; interpolator?: string };
-        return { type: held.type, colors: held.colors, interpolator: held.interpolator, isColorMap };
-    });
-    expect(config).toEqual({ type: 'categorical', colors, interpolator: undefined, isColorMap: true });
+    expect(await heldColorMap(page, 'zones')).toEqual({ type: 'categorical', colors, interpolator: undefined, isColorMap: true });
     expect((await layerById(page)).zones.domain).toEqual(['0', '10', '20', '30']);
     for (const color of colors)
         expect(await pixelsIn(page, color, `zones in ${color}`), color).toBeGreaterThan(50);
@@ -1892,10 +1902,38 @@ test("draws the categories of a layer's colorMapDomain in schemeObservable10, in
     const reversed = await xOfColor(page, { colorMapDomain: ['30', '20', '10', '0'] }, first);
     expect(eastmost - westmost, 'the squares valued 0 and 30 lie apart').toBeGreaterThan(40);
     expect(Math.abs(reversed - eastmost), 'reversed, the first color marks the square valued 30').toBeLessThan(4);
-    // autk-map holds the scheme over the domain the layer gives, in its order. Without a scheme, it held
-    // interpolateReds over [0, 30].
-    const { interpolator, domain } = (await layerById(page)).zones;
-    expect({ interpolator, domain }).toEqual({ interpolator: 'schemeObservable10', domain: ['30', '20', '10', '0'] });
+    // autk-map holds the scheme's colors as a palette of the layer's own, over the domain the layer gives, in its order.
+    // Without a scheme, it held interpolateReds over [0, 30].
+    const { domain } = (await layerById(page)).zones;
+    expect({ ...(await heldColorMap(page, 'zones')), domain })
+        .toEqual({ type: 'categorical', colors: observable10, interpolator: undefined, isColorMap: true, domain: ['30', '20', '10', '0'] });
+});
+
+test("matches a layer's categories as written, codes with leading zeros too, and draws a feature without the value in invalidValueColor, when a categorical scheme colors them", async ({ page }) => {
+    // Four squares west to east, as `zones` lays them out, whose property `code` holds `values`, strings or null.
+    const coded = (values: Array<string | null>): DataSourceSpec => {
+        const source = squares('coded', 40.75) as CustomDataSourceSpec;
+        const features = source.geojsonObject!.features.map((feature, i) => ({ ...feature, properties: { id: i, code: values[i] } }));
+        return { ...source, geojsonObject: { type: 'FeatureCollection' as const, features } };
+    };
+    const byCode = (values: Array<string | null>, layer: Partial<MapLayerSpec>, map: Partial<MapSpec> = {}): UrbanSpec => ({
+        data: [area, coded(values)],
+        map: { ...map, layerRefs: [{ dataRef: 'coded', getFnv: 'code', ...layer }] },
+    });
+    // Codes written with leading zeros take the scheme's colors in the domain's order, west to east: schemeObservable10's
+    // without a scheme, and a named scheme's alike. Handed the scheme, autk-map read '00' to '03' as the numbers 0 to 3,
+    // matched them as '0' to '3', which the domain does not name, and drew every square in invalidValueColor.
+    const zeros = ['00', '01', '02', '03'];
+    await runSpec(page, byCode(zeros, { colorMapDomain: zeros }));
+    const xs = await meanXOf(page, observable10.slice(0, 4), `schemeObservable10's first four colors on the codes ${zeros.join(', ')}`);
+    xs.slice(1).forEach((x, i) => expect(x - xs[i], `the squares coded ${zeros[i]} and ${zeros[i + 1]} lie apart, west to east`).toBeGreaterThan(20));
+    await runSpec(page, byCode(zeros, { colorMapDomain: zeros, colorMapInterpolator: scheme('schemeCategory10') }));
+    await meanXOf(page, ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728'], `schemeCategory10's first four colors on the codes ${zeros.join(', ')}`);
+    // A square without the value is drawn in invalidValueColor, here magenta. Handed the scheme, autk-map read the codes
+    // '0' to '2' as numbers, and the missing value as the number 0 too: it drew that square in the color of '0'.
+    await runSpec(page, byCode(['0', '1', '2', null], { colorMapDomain: ['0', '1', '2'] }, { invalidValueColor: '#ff00ff' }));
+    const [missing] = await meanXOf(page, ['#ff00ff'], 'the square without a code in invalidValueColor');
+    expect(missing - xs[2], 'the square without a code is the eastmost').toBeGreaterThan(20);
 });
 
 // A raster of codes, as a raster of land cover holds them: four columns over `area`, whose cells hold the codes 1, 2, 3

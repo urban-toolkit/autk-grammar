@@ -791,11 +791,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const { catchAllCategory, colorMapDomain } = layerRef;
             let thematicData = data;
             let effectiveDomain = colorMapDomain;
-            // Whether the catch-all relabels the layer's values, which then reach autk-map as strings.
-            let relabeled = false;
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
-                relabeled = true;
                 const allowed = new Set(colorMapDomain);
                 // The value is read and relabeled where autk-map reads it, in the feature's properties, also from a
                 // getFnv that starts with properties.
@@ -843,12 +840,15 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     ? ColorMapInterpolator.CAT_OBSERVABLE10
                     : undefined);
             // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
-            // raster layer is refused them above. autk-map reads a label that reads as a number, such as '0', as a label
-            // only with colors of the layer's own (see the relabel above): with a categorical scheme, such a first label
-            // sends every value down its number branch, which drops the catch-all's label. So a vector layer the
-            // catch-all relabels hands autk-map its categorical scheme as the scheme's own colors.
+            // raster layer is refused them above. A vector layer hands autk-map a categorical scheme, named or the
+            // default, as the scheme's own colors, the colors autk-core gives the scheme's categories. autk-map matches a
+            // string value to the categories of colors of the layer's own as written, and draws a feature without the
+            // value in invalidValueColor. Handed the scheme, it read a string that reads as a number as that number, and
+            // matched it written back as a string: '02139' as '2139', which the domain does not name, and a null value
+            // as '0'; and a first label such as '0' dropped the catch-all's label. A raster layer keeps the scheme, by
+            // which autk-map reads its cells as codes.
             const categoryColors = layerRef.colorMapCategoryColors
-                ?? (relabeled && type !== 'raster' ? categoricalSchemeColors(scheme) : undefined);
+                ?? (type !== 'raster' ? categoricalSchemeColors(scheme) : undefined);
             if(scheme || categoryColors || rasterScale || range) {
                 const domainSpec = buildDomainSpec(layerRef.normalization, effectiveDomain);
                 const colormapConfig: ColorMapConfig = categoryColors
