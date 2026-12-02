@@ -190,11 +190,14 @@ function axisTitles(spec: PlotSpec): string[] {
 export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | undefined)[]): PlotOptions {
     const domainSpec = domainSpecOf(spec, rows);
     // autk-plot takes one scheme, and colors by categories as colorsByCategories finds: the spec's scheme for that kind
-    // is the one handed over. Parallel coordinates are handed the scheme of numbers alone: autk-plot keeps the one scheme
-    // for every axis a click on its title colors the lines by, and would read a scheme of categories as one category per
-    // value of an axis of numbers. They color categories in autk-plot's own categorical scheme. The grammar's scheme
-    // names are autk-core's, as strings.
-    const scheme = spec.mark !== 'parallel-coordinates' && colorsByCategories(spec.color, rows)
+    // is the one handed over. Parallel coordinates with events are handed the scheme of numbers alone: autk-plot keeps
+    // the one scheme for every axis a click on its title colors the lines by, and would read a scheme of categories as
+    // one category per value of an axis of numbers. They color categories in autk-plot's own categorical scheme.
+    // autk-plot listens for that click only on a plot with events, so parallel coordinates without them keep their
+    // color column, and take the scheme of its kind, as every other mark does. The grammar's scheme names are
+    // autk-core's, as strings.
+    const recolorsByAxis = spec.mark === 'parallel-coordinates' && (spec.events ?? []).length > 0;
+    const scheme = !recolorsByAxis && colorsByCategories(spec.color, rows)
         ? spec.categoricalColorMapInterpolator
         : spec.colorMapInterpolator;
     const interpolator = scheme as unknown as ColorMapInterpolator | undefined;

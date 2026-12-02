@@ -891,12 +891,12 @@ export interface PlotBase {
     axis: string[],
     /**
      * Column whose values color the marks: a scatter plot's points, a bar chart's bars, and the lines of parallel
-     * coordinates, which a click on an axis's title colors by that axis instead. When every value is a number, or a
-     * string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the values are categories,
-     * and take `categoricalColorMapInterpolator`'s. Parallel coordinates color categories in autk-plot's own scheme,
-     * `schemeObservable10`, and do not read `categoricalColorMapInterpolator`: autk-plot keeps one scheme for every
-     * axis a click colors the lines by. A heat matrix colors its cells by their values, which `@transform` names. Line
-     * charts and tables color no mark by value.
+     * coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. When every
+     * value is a number, or a string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the
+     * values are categories, and take `categoricalColorMapInterpolator`'s. Parallel coordinates with `events` color
+     * categories in autk-plot's own scheme, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`:
+     * autk-plot keeps one scheme for every axis a click colors the lines by. A heat matrix colors its cells by their
+     * values, which `@transform` names. Line charts and tables color no mark by value.
      */
     color?: string,
     /**
@@ -910,7 +910,7 @@ export interface PlotBase {
      * Color scheme of marks colored by categories: a categorical `scheme*` scheme, `schemeObservable10` by default.
      * The categories take the scheme's colors in the order they first appear, or in `colorMapDomain`'s order, and those
      * past the scheme's last color take that one. A sequential or diverging `interpolate*` name is refused. Parallel
-     * coordinates do not read it. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * coordinates with `events` do not read it. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     categoricalColorMapInterpolator?: CategoricalColorMapInterpolator,
     /**

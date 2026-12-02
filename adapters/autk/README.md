@@ -692,14 +692,14 @@ Besides its table, mark and columns, a plot takes these keys. The Autark adapter
 
 ### `colorMapInterpolator` and `categoricalColorMapInterpolator`
 
-A plot colors its marks by the values of its `color` column: a scatter plot's points, a bar chart's bars, and the lines of parallel coordinates, which a click on an axis's title colors by that axis instead. A heat matrix colors its cells by their values. Line charts and tables color no mark by value. When every value is a number, or a string that reads as one, the marks take the scheme of numbers; otherwise the values are categories, and take the scheme of categories.
+A plot colors its marks by the values of its `color` column: a scatter plot's points, a bar chart's bars, and the lines of parallel coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. A heat matrix colors its cells by their values. Line charts and tables color no mark by value. When every value is a number, or a string that reads as one, the marks take the scheme of numbers; otherwise the values are categories, and take the scheme of categories.
 
-Parallel coordinates color categories in autk-plot's own scheme of categories, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`: autk-plot keeps one scheme for every axis a click colors the lines by, and would read a scheme of categories as one category per value of an axis of numbers, so the lines are handed the scheme of numbers alone.
+Parallel coordinates with `events` color categories in autk-plot's own scheme of categories, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`: autk-plot keeps one scheme for every axis a click colors the lines by, and would read a scheme of categories as one category per value of an axis of numbers, so the lines are handed the scheme of numbers alone. autk-plot listens for that click only on a plot with `events`, so parallel coordinates without them take the scheme of their values' kind, as every other mark does.
 
 | Key | Effect |
 |---|---|
 | `colorMapInterpolator` | The scheme of numbers: a sequential or diverging `interpolate*` scheme, `interpolateReds` by default. The scale's low end takes its first color and its high end its last: the lowest and highest values, unless `colorMapRange` or `normalization` sets them. |
-| `categoricalColorMapInterpolator` | The scheme of categories: a `scheme*` scheme, `schemeObservable10` by default. The categories take its colors in the order they first appear, or in `colorMapDomain`'s order, and those past its last color take that one. Parallel coordinates do not read it. |
+| `categoricalColorMapInterpolator` | The scheme of categories: a `scheme*` scheme, `schemeObservable10` by default. The categories take its colors in the order they first appear, or in `colorMapDomain`'s order, and those past its last color take that one. Parallel coordinates with `events` do not read it. |
 
 A run refuses a `scheme*` name as `colorMapInterpolator`, and an `interpolate*` name as `categoricalColorMapInterpolator`.
 
