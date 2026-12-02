@@ -23,8 +23,8 @@ export type WorkspaceSpec = {
      * it as it loads, its maps draw in its units, and so are the lengths given in workspace units, such as a join's
      * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters. autk-db transforms to any EPSG
      * CRS, and autk-map knows fewer: World Mercator, Web Mercator, `'EPSG:4326'`, `'EPSG:4269'`, and the WGS 84 UTM
-     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and takes a `terrain`, whose
-     * heights it reads as they are, in the CRS's units.
+     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and, when the CRS is
+     * projected, takes a `terrain`, whose heights it reads as they are, in the CRS's units.
      * @minLength 1
      */
     coordinateFormat: string,
@@ -588,7 +588,14 @@ export type MapLayerSpec = {
      * adapter; the deck.gl adapter ignores it.
      */
     legend?: boolean,
-    /** Color scheme used when `isColorMap` is set. */
+    /**
+     * Color scheme used when `isColorMap` is set. On a vector layer, the Autark adapter colors the categories of a
+     * categorical scheme in the scheme's colors, in `colorMapDomain`'s order, codes written with leading zeros too, and
+     * a feature without the value in the map's `invalidValueColor`. Without a scheme or `colorMapCategoryColors`, it
+     * colors a vector layer with a `getFnv` and a `colorMapDomain`, and a raster layer with a `colorMapDomain`, in
+     * `schemeObservable10`, the default scheme of a plot's categories, in the domain's order, and other layers in
+     * `interpolateReds`. The deck.gl adapter draws a layer without a scheme in gray.
+     */
     colorMapInterpolator?: ColorMapInterpolator,
     /**
      * The layer's own colors for a categorical value, as `#rrggbb`, one per entry of `colorMapDomain` and in its
@@ -613,19 +620,23 @@ export type MapLayerSpec = {
      * Value at the middle of a raster layer's color scale, so a diverging scheme's middle color marks it. With
      * `colorMapRange`, the scale runs from the range's low through this value to its high (a sequential scheme keeps
      * only the ends); without it, from this value less the farthest value's distance to it, to this value plus that
-     * distance. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
+     * distance. A categorical scheme ignores it, and a run refuses it on a raster layer with `colorMapDomain`, whose
+     * categories have no middle. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter
+     * ignore it.
      */
     colorMapCenter?: number,
     /**
      * Run a raster layer's color scale from its highest value to its lowest, so the scheme's first color marks the
-     * highest value; with `colorMapRange`, from the range's high to its low. Read by the Autark adapter for raster
-     * layers; other layers and the deck.gl adapter ignore it.
+     * highest value; with `colorMapRange`, from the range's high to its low. A categorical scheme ignores it, and a run
+     * refuses it on a raster layer with `colorMapDomain`, whose order is the order of the colors: reverse the domain
+     * instead. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     colorMapReverse?: boolean,
     /**
      * How opaque a raster layer's cells are by value, as autk-map's transfer function: for example
-     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. Read by the Autark adapter for
-     * raster layers; other layers and the deck.gl adapter ignore it.
+     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. A raster drawn by codes, with a
+     * categorical scheme or with a `colorMapDomain` and no scheme, ignores it: each cell it draws is opaque. Read by
+     * the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     transferFunction?: RasterTransferFunction,
     /** Legend labels. Neither adapter reads it. */
@@ -698,7 +709,19 @@ export type MapLayerSpec = {
     getFnv?: string,
     /** `categorical` reads the value as a string for discrete palettes; `quantitative` reads it as a number for continuous scales. Read by the deck.gl adapter; the Autark adapter ignores it. */
     getFnvType?: 'categorical' | 'quantitative',
-    /** Allowed category values; anything else is drawn as the catch-all category. Only used when `getFnvType` is `categorical`. Not with `colorMapRange`. */
+    /**
+     * Categories the layer is colored over, in order: the first takes the first color, and so on. Not with
+     * `colorMapRange`, nor, on a raster layer, with `colorMapCenter` or `colorMapReverse: true`. On a vector layer, the
+     * Autark adapter reads the values as categories, numbers too, whatever `getFnvType` says, and matches them as
+     * written, codes with leading zeros such as `'02139'` too. It draws a feature without the value in the map's
+     * `invalidValueColor`, and one whose value the domain does not name as the `catchAllCategory`, or, without one, in
+     * `invalidValueColor`. On a raster layer with a categorical scheme, it reads each cell's value as a code: a cell
+     * whose code an entry names, as `'3'` names 3, takes that entry's color, and the other cells are not drawn. Without
+     * a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv`, and a raster layer, take
+     * `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a layer with a
+     * scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does not name in the
+     * first category's color.
+     */
     colorMapDomain?: string[],
     catchAllCategory?: string,
     /** Value used for features where `getFnv` resolves to nothing. Read by the deck.gl adapter; the Autark adapter ignores it. */
@@ -773,9 +796,10 @@ export type CameraMotionStep = {
  * height, and keeps the eye's distance above it, and a camera tour turns the view around it. A run refuses it in a
  * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map raises
  * a terrain only in a projected CRS, and turns the heights from meters into its unit, where the camera reads them as
- * they are. In a workspace whose CRS
- * autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground takes the heights as they are, in the
- * CRS's units. Read by the Autark adapter; the deck.gl adapter ignores it.
+ * they are. In a workspace whose CRS autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground
+ * takes the heights as they are, in the CRS's units, and a run refuses a CRS whose unit spans more than 1000 m on the
+ * ground at the middle of the raster, an angle, such as `'EPSG:4258'`'s degrees. Read by the Autark adapter; the
+ * deck.gl adapter ignores it.
  */
 export type TerrainSpec = {
     /**
