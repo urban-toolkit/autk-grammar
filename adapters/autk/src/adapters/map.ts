@@ -141,9 +141,7 @@ function isCategoricalConfig(config: ColorMapConfig): boolean {
  * categorical. autk-core colors the categories of a scale alike from a categorical scheme and from colors of a layer's
  * own: by index, the categories past the last color in the last.
  */
-function categoricalSchemeColors(scheme: MapLayerSpec['colorMapInterpolator']): ColorHEX[] | undefined {
-    // urban-grammar ColorMapInterpolator values are string-compatible with autk-core ColorMapInterpolator at runtime.
-    const name = scheme as unknown as ColorMapInterpolator | undefined;
+function categoricalSchemeColors(name: ColorMapInterpolator | undefined): ColorHEX[] | undefined {
     if (name === undefined || !ColorMap.isCategorical(name)) return undefined;
     const size = ColorMap.getCategoricalSchemeSize(name);
     return size ? ColorMap.getColorArray(name, size).map(ColorMap.rgbToHex) : undefined;
@@ -759,7 +757,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 map.updateRenderInfo(layerId, { pointSize });
 
             // Thematic (getFnv) vector layers are colored by value out of the box: autk-map
-            // attaches a default colour ramp to every layer, so this works even when the
+            // attaches a default colour ramp to every layer, and a layer with a colorMapDomain
+            // takes a default scheme of categories below, so this works even when the
             // spec omits colorMapInterpolator (see colorsByValue).
             if(colorsByValue(layerRef, type))
                 map.updateRenderInfo(layerId, { isColorMap: true });
@@ -815,21 +814,27 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // in its config, where the updateThematic below reads it.
             const range = layerRef.colorMapRange;
             const rasterScale = type === 'raster' && (range != null || layerRef.colorMapCenter != null || layerRef.colorMapReverse === true);
+            // A vector layer colored by the categories of its colorMapDomain, with neither a scheme nor colors of its
+            // own, takes schemeObservable10, the scheme a plot's categories take by default: autk-map's default ramp,
+            // interpolateReds over the lowest and highest values, reads neither the domain nor its order. urban-grammar
+            // ColorMapInterpolator values are string-compatible with autk-core ColorMapInterpolator at runtime.
+            const scheme = (layerRef.colorMapInterpolator as unknown as ColorMapInterpolator | undefined)
+                ?? (type !== 'raster' && getFnv && colorMapDomain?.length && layerRef.colorMapCategoryColors === undefined
+                    ? ColorMapInterpolator.CAT_OBSERVABLE10
+                    : undefined);
             // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
             // raster layer is refused them above. autk-map reads a label that reads as a number, such as '0', as a label
             // only with colors of the layer's own (see the relabel above): with a categorical scheme, such a first label
             // sends every value down its number branch, which drops the catch-all's label. So a vector layer the
             // catch-all relabels hands autk-map its categorical scheme as the scheme's own colors.
             const categoryColors = layerRef.colorMapCategoryColors
-                ?? (relabeled && type !== 'raster' ? categoricalSchemeColors(layerRef.colorMapInterpolator) : undefined);
-            if(layerRef.colorMapInterpolator || categoryColors || rasterScale || range) {
+                ?? (relabeled && type !== 'raster' ? categoricalSchemeColors(scheme) : undefined);
+            if(scheme || categoryColors || rasterScale || range) {
                 const domainSpec = buildDomainSpec(layerRef.normalization, effectiveDomain);
                 const colormapConfig: ColorMapConfig = categoryColors
                     ? { type: 'categorical', colors: categoryColors as ColorHEX[], domainSpec }
                     : {
-                        // urban-grammar ColorMapInterpolator values are string-compatible
-                        // with autk-core ColorMapInterpolator at runtime
-                        interpolator: (layerRef.colorMapInterpolator as unknown as ColorMapInterpolator | undefined)
+                        interpolator: scheme
                             ?? map.layerManager.searchByLayerId(layerId)?.layerRenderInfo.colormap.config.interpolator
                             ?? ColorMapInterpolator.SEQ_REDS,
                         domainSpec,

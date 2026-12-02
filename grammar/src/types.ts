@@ -588,7 +588,12 @@ export type MapLayerSpec = {
      * adapter; the deck.gl adapter ignores it.
      */
     legend?: boolean,
-    /** Color scheme used when `isColorMap` is set. */
+    /**
+     * Color scheme used when `isColorMap` is set. Without a scheme or `colorMapCategoryColors`, the Autark adapter
+     * colors a vector layer with a `getFnv` and a `colorMapDomain` in `schemeObservable10`, the default scheme of a
+     * plot's categories, in the domain's order, and other layers in `interpolateReds`. The deck.gl adapter draws a
+     * layer without a scheme in gray.
+     */
     colorMapInterpolator?: ColorMapInterpolator,
     /**
      * The layer's own colors for a categorical value, as `#rrggbb`, one per entry of `colorMapDomain` and in its
@@ -698,7 +703,15 @@ export type MapLayerSpec = {
     getFnv?: string,
     /** `categorical` reads the value as a string for discrete palettes; `quantitative` reads it as a number for continuous scales. Read by the deck.gl adapter; the Autark adapter ignores it. */
     getFnvType?: 'categorical' | 'quantitative',
-    /** Allowed category values; anything else is drawn as the catch-all category. Only used when `getFnvType` is `categorical`. Not with `colorMapRange`. */
+    /**
+     * Categories the layer is colored over, in order: the first takes the first color, and so on. Not with
+     * `colorMapRange`. On a vector layer, the Autark adapter reads the values as categories, numbers too, whatever
+     * `getFnvType` says, and draws a feature whose value the domain does not name as the `catchAllCategory`, or,
+     * without one, in the map's `invalidValueColor`. Without a scheme or `colorMapCategoryColors`, such a layer with a
+     * `getFnv` takes `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a
+     * layer with a scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does
+     * not name in the first category's color.
+     */
     colorMapDomain?: string[],
     catchAllCategory?: string,
     /** Value used for features where `getFnv` resolves to nothing. Read by the deck.gl adapter; the Autark adapter ignores it. */

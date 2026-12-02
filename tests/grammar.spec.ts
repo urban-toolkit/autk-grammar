@@ -1752,6 +1752,34 @@ test('refuses a colorMapRange that is not [low, high] with low below high, with 
     await refused({ colorMapRange: [0, 10], colorMapCenter: -1 }, 'colorMapCenter (-1) must lie within colorMapRange [0, 10].');
 });
 
+/**
+ * The mean x, in pixels, of the pixels the map on #map0 draws in `color`, `#rrggbb`, give or take 8 in each channel,
+ * once it draws `zones` by `v` with the options `layer` gives. readMap reads the canvas in the frame that draws the
+ * map: the poll reads it again until more than 50 pixels show the color.
+ */
+async function xOfColor(page: Page, layer: Partial<MapLayerSpec>, color: string): Promise<number> {
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', ...layer }] },
+    });
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+    let x = NaN;
+    await expect.poll(async () => {
+        const dataUrl = await page.evaluate(() => window.readMap('map0'));
+        const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+        let sum = 0, count = 0;
+        for (let i = 0; i < png.data.length; i += 4) {
+            if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
+                sum += (i / 4) % png.width;
+                count++;
+            }
+        }
+        x = sum / count;
+        return count;
+    }, { message: `${color} with ${JSON.stringify(layer)}` }).toBeGreaterThan(50);
+    return x;
+}
+
 test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain or that a raster layer sets', async ({ page }) => {
     // `zones` is four squares valued 0, 10, 20 and 30: each takes the color its value's place in the domain gives.
     const colors = ['#e15759', '#4e79a7', '#59a14f', '#b07aa1'];
@@ -1774,29 +1802,7 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
     // The domain's order pairs the colors: the first color marks the first entry. The squares run west to east from
     // 0 to 30, so in domain order the first color lies on the westmost square and the last on the eastmost; with the
     // domain reversed, the first color lies where the last one did.
-    const xOf = async (domain: string[], color: string) => {
-        await runSpec(page, {
-            data: [area, zones],
-            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, colorMapCategoryColors: colors }] },
-        });
-        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the color shows.
-        const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
-        let x = NaN;
-        await expect.poll(async () => {
-            const dataUrl = await page.evaluate(() => window.readMap('map0'));
-            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
-            let sum = 0, count = 0;
-            for (let i = 0; i < png.data.length; i += 4) {
-                if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
-                    sum += (i / 4) % png.width;
-                    count++;
-                }
-            }
-            x = sum / count;
-            return count;
-        }, { message: `${color} with the domain ${domain.join(', ')}` }).toBeGreaterThan(50);
-        return x;
-    };
+    const xOf = (domain: string[], color: string) => xOfColor(page, { colorMapDomain: domain, colorMapCategoryColors: colors }, color);
     const westmost = await xOf(['0', '10', '20', '30'], colors[0]);
     const eastmost = await xOf(['0', '10', '20', '30'], colors[3]);
     const reversed = await xOf(['30', '20', '10', '0'], colors[0]);
@@ -1860,6 +1866,27 @@ test('draws the features a catchAllCategory gathers in its color of colorMapCate
     // scheme, autk-map read the labels by the first, '0', as numbers, dropped 'other', and drew the squares valued 20
     // and 30 in invalidValueColor.
     await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'], colorMapInterpolator: scheme('schemeCategory10') }, ['#1f77b4', '#ff7f0e', '#2ca02c']);
+    // With neither a scheme nor colors, the layer takes schemeObservable10, here its first three colors. Without one,
+    // autk-map kept its default ramp, interpolateReds over 0 and 10, read the label 'other' as no number, and drew the
+    // squares valued 20 and 30 in invalidValueColor and none of the three colors.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'] }, ['#4269d0', '#efb118', '#ff725c']);
+});
+
+test("draws the categories of a layer's colorMapDomain in schemeObservable10, in the domain's order, when the layer names neither a scheme nor colors", async ({ page }) => {
+    // `zones` holds the numbers 0, 10, 20 and 30, west to east, and the layer has no catch-all. The scheme's first color
+    // marks the domain's first entry and its fourth the fourth: in domain order, the squares valued 0 and 30. With the
+    // domain reversed, the first color lies where the fourth did. Without a scheme, autk-map kept its default ramp,
+    // interpolateReds over the lowest and highest values, 0 and 30, and drew none of the scheme's colors.
+    const [first, fourth] = ['#4269d0', '#6cc5b0'];
+    const westmost = await xOfColor(page, { colorMapDomain: ['0', '10', '20', '30'] }, first);
+    const eastmost = await xOfColor(page, { colorMapDomain: ['0', '10', '20', '30'] }, fourth);
+    const reversed = await xOfColor(page, { colorMapDomain: ['30', '20', '10', '0'] }, first);
+    expect(eastmost - westmost, 'the squares valued 0 and 30 lie apart').toBeGreaterThan(40);
+    expect(Math.abs(reversed - eastmost), 'reversed, the first color marks the square valued 30').toBeLessThan(4);
+    // autk-map holds the scheme over the domain the layer gives, in its order. Without a scheme, it held
+    // interpolateReds over [0, 30].
+    const { interpolator, domain } = (await layerById(page)).zones;
+    expect({ interpolator, domain }).toEqual({ interpolator: 'schemeObservable10', domain: ['30', '20', '10', '0'] });
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
