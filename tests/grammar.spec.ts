@@ -3994,7 +3994,8 @@ test("raises a terrain in a workspace whose CRS autk-core does not know on the b
     // EPSG:2263: it keeps World Mercator, its default, in meters, which it reads for a raster's terrain only for its
     // meters to its unit, 1. So it raises the band's heights as they are, in the workspace's units, as the grammar's
     // camera reads them, under layers placed in those units too. In a CRS of degrees, such as EPSG:4326, autk-map
-    // refuses a terrain with a message that names no map.
+    // refuses a terrain with a message that names no map. In one autk-core does not know, such as EPSG:4258, ETRS89's
+    // degrees, it would raise the heights as degrees over a raster a fraction of a degree across, a spike.
     const dem: DataSourceSpec = {
         type: 'geotiff', outputTableName: 'dem',
         geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column, row) => 10 * (column + row)),
@@ -4009,6 +4010,13 @@ test("raises a terrain in a workspace whose CRS autk-core does not know on the b
     // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
     await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
         .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS in meters, and EPSG:4326, its CRS, is not projected");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+
+    // In EPSG:4258's degrees, which autk-core does not know, the run measures the workspace's unit through autk-db at
+    // the middle of the raster, about 84 km there, an angle, and refuses the terrain before any layer loads too. It was
+    // taken, and the map raised the band's heights as degrees.
+    await expect(runSpec(page, inWorkspace('EPSG:4258', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS, and EPSG:4258, its CRS, is not projected");
     expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
 
     // In EPSG:2263, New York's state plane in feet, the map is made in World Mercator, and the ground rises to the

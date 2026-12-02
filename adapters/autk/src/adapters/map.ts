@@ -14,7 +14,7 @@ import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
-import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter } from '../camera';
+import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter, transformPoint } from '../camera';
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
 export function layerIdOf(layerRef: MapLayerSpec): string {
@@ -553,7 +553,8 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
  * its validation off, it reads that CRS for a raster's terrain only for its meters to its unit, 1, so it raises the
  * band's heights as they are, in the workspace's units, and places the raster by its bbox around the layers' origin,
  * both in the workspace's units too: the ground rises under the layers as the grammar's camera measures it. Such a
- * terrain is taken, and `crsMetresPerUnit`, whose proj4 throws on such a CRS, is not asked.
+ * terrain is taken in a projected CRS, and `crsMetresPerUnit`, whose proj4 throws on such a CRS, is not asked:
+ * `terrainUnitRefusal` measures the CRS's unit through autk-db and refuses one of angles.
  */
 function terrainCrsRefusal(crs: string): string | undefined {
     if (!isSupportedCrs(crs))
@@ -562,6 +563,56 @@ function terrainCrsRefusal(crs: string): string | undefined {
     if (metresPerUnit !== 1)
         return `terrain needs the map's workspace in a projected CRS in meters, and ${crs}, its CRS, ${metresPerUnit === null ? 'is not projected' : `measures ${metresPerUnit} m to its unit`}: set the workspace's coordinateFormat to a projected CRS in meters, such as EPSG:3395, autk-db's default.`;
     return undefined;
+}
+
+/** The meters between two points of `[longitude, latitude]` in degrees, along a great circle of the mean Earth. */
+function greatCircleMetres([lon1, lat1]: [number, number], [lon2, lat2]: [number, number]): number {
+    const radians = Math.PI / 180;
+    const sinLat = Math.sin((lat2 - lat1) * radians / 2);
+    const sinLon = Math.sin((lon2 - lon1) * radians / 2);
+    const h = sinLat * sinLat + Math.cos(lat1 * radians) * Math.cos(lat2 * radians) * sinLon * sinLon;
+    return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * The meters a unit of the workspace `db` works in, of the CRS `crs`, spans on the ground at the middle of the raster
+ * `terrain` names: two points one unit apart, half a unit west and east of the middle, are put in EPSG:4326 with
+ * autk-db's own transform (`transformPoint`), and the great circle between them is measured. `undefined` when the
+ * table is not a raster, its extent is not finite, or the transform fails or gives no point.
+ */
+async function metresPerUnitAtTerrain(db: AutkDb, terrain: TerrainSpec, crs: string): Promise<number | undefined> {
+    const table = db.getTablesMetadata().find((candidate) => candidate.name === terrain.dataRef);
+    if (table?.type !== 'raster') return undefined;
+    try {
+        const bbox = (await db.getRaster(terrain.dataRef)).bbox ?? [];
+        const [west, south, east, north] = bbox.length === 6 ? [bbox[0], bbox[1], bbox[3], bbox[4]] : [bbox[0], bbox[1], bbox[2], bbox[3]];
+        const [x, y] = [(Number(west) + Number(east)) / 2, (Number(south) + Number(north)) / 2];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+        const from = await transformPoint(db, [x - 0.5, y], crs, 'EPSG:4326');
+        const to = from && await transformPoint(db, [x + 0.5, y], crs, 'EPSG:4326');
+        return from && to ? greatCircleMetres(from, to) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Why a map in a workspace of the CRS `crs`, which autk-core does not know, takes no terrain, or `undefined` when it
+ * takes one. autk-map is made in EPSG:3395 then and raises the band's heights as they are, in the workspace's units (see
+ * `terrainCrsRefusal`): in a CRS of angles, such as EPSG:4258's degrees, heights in meters rise as many degrees over a
+ * raster a fraction of a degree across, a spike. A unit that spans more than 1000 m on the ground at the middle of the
+ * raster (`metresPerUnitAtTerrain`) is an angle: a degree of longitude spans about 111 km at the equator, 84 km at New
+ * York and 19 km at 80 degrees north, and a foot or a meter far less than 1000 m. A terrain whose unit cannot be
+ * measured is not refused here, as one whose dataRef names no raster table, which `loadTerrain` refuses, or one whose
+ * middle the transform gives no point for.
+ */
+async function terrainUnitRefusal(db: AutkDb, terrain: TerrainSpec, crs: string): Promise<string | undefined> {
+    if (isSupportedCrs(crs))
+        return undefined;
+    const metres = await metresPerUnitAtTerrain(db, terrain, crs);
+    if (metres === undefined || metres <= 1000)
+        return undefined;
+    return `terrain needs the map's workspace in a projected CRS, and ${crs}, its CRS, is not projected, its unit spanning about ${Math.round(metres / 1000)} km at the middle of the raster: set the workspace's coordinateFormat to a projected CRS, such as EPSG:3395, autk-db's default.`;
 }
 
 /**
@@ -855,7 +906,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const crs = context.getWorkspaceConfiguration().crs;
                 // Refused before the map is made, so a refused basemap or terrain leaves nothing on the page.
                 checkBasemapCrs(spec, crs, index);
-                const refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
+                const refusedTerrain = spec.terrain && (terrainCrsRefusal(crs) ?? await terrainUnitRefusal(context, spec.terrain, crs));
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
@@ -863,7 +914,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // by longitude and latitude and to reproject a collection handed with a sourceCrs, neither of which the
                 // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
                 // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
-                // draw as in any CRS.
+                // draw as in any CRS, a terrain in a projected one (see terrainUnitRefusal).
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
                 const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 

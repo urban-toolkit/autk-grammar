@@ -35,20 +35,31 @@ export async function resolveCameraCenter(db: AutkDb, map: AutkMap, center: [num
     const [lon, lat] = center;
     const crs = db.getWorkspaceConfiguration().crs;
     const noPoint = `camera.center [${lon}, ${lat}] has no point in ${crs}, the CRS of the map's workspace`;
-    let rows: unknown;
+    let point: [number, number] | undefined;
     try {
-        rows = await db.rawQuery({
-            query: `SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(${lon}, ${lat}), 'EPSG:4326', '${crs.replace(/'/g, "''")}', always_xy := true) AS p)`,
-            output: { type: 'RETURN_OBJECT' },
-        });
+        point = await transformPoint(db, [lon, lat], 'EPSG:4326', crs);
     } catch (error) {
         throw new Error(`${noPoint}: ${error instanceof Error ? error.message : String(error)}`);
     }
+    if (!point) throw new Error(`${noPoint}.`);
+    centers.set(map, { center: [lon, lat], point });
+}
+
+/**
+ * `[x, y]` in the CRS `from`, put in the CRS `to` with autk-db's own transform, through DuckDB, as autk-db puts a
+ * source's coordinates in a workspace, x first in both (`always_xy`): the longitude first in a CRS of degrees. It gives
+ * `undefined` when the transform gives no point, and throws autk-db's error.
+ */
+export async function transformPoint(db: AutkDb, [x, y]: [number, number], from: string, to: string): Promise<[number, number] | undefined> {
+    const quoted = (crs: string) => `'${crs.replace(/'/g, "''")}'`;
+    const rows: unknown = await db.rawQuery({
+        query: `SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(${x}, ${y}), ${quoted(from)}, ${quoted(to)}, always_xy := true) AS p)`,
+        output: { type: 'RETURN_OBJECT' },
+    });
     // A transform PROJ cannot make comes back as an infinite or NULL coordinate, so only two finite numbers are a point.
     const row = Array.isArray(rows) ? rows[0] as { x?: unknown; y?: unknown } | undefined : undefined;
     const point = [row?.x, row?.y].map((value) => (typeof value === 'number' ? value : NaN)) as [number, number];
-    if (!point.every(Number.isFinite)) throw new Error(`${noPoint}.`);
-    centers.set(map, { center: [lon, lat], point });
+    return point.every(Number.isFinite) ? point : undefined;
 }
 
 /**

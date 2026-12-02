@@ -23,8 +23,8 @@ export type WorkspaceSpec = {
      * it as it loads, its maps draw in its units, and so are the lengths given in workspace units, such as a join's
      * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters. autk-db transforms to any EPSG
      * CRS, and autk-map knows fewer: World Mercator, Web Mercator, `'EPSG:4326'`, `'EPSG:4269'`, and the WGS 84 UTM
-     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and takes a `terrain`, whose
-     * heights it reads as they are, in the CRS's units.
+     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and, when the CRS is
+     * projected, takes a `terrain`, whose heights it reads as they are, in the CRS's units.
      * @minLength 1
      */
     coordinateFormat: string,
@@ -773,9 +773,10 @@ export type CameraMotionStep = {
  * height, and keeps the eye's distance above it, and a camera tour turns the view around it. A run refuses it in a
  * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map raises
  * a terrain only in a projected CRS, and turns the heights from meters into its unit, where the camera reads them as
- * they are. In a workspace whose CRS
- * autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground takes the heights as they are, in the
- * CRS's units. Read by the Autark adapter; the deck.gl adapter ignores it.
+ * they are. In a workspace whose CRS autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground
+ * takes the heights as they are, in the CRS's units, and a run refuses a CRS whose unit spans more than 1000 m on the
+ * ground at the middle of the raster, an angle, such as `'EPSG:4258'`'s degrees. Read by the Autark adapter; the
+ * deck.gl adapter ignores it.
  */
 export type TerrainSpec = {
     /**
