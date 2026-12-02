@@ -457,16 +457,24 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
 
 /**
  * Why a map in a workspace of the CRS `crs` takes no terrain, or `undefined` when it takes one. autk-map raises a
- * terrain in the CRS it was made with, which it reads with proj4: the grammar makes it in no CRS autk-core's
- * `isSupportedCrs` refuses, such as EPSG:2263 (see `resolveMap`), and autk-map refuses a terrain in a CRS that is not
- * projected, such as one in degrees. autk-map also turns a raster's heights, in meters, into the CRS's unit, where the
- * grammar's camera keeps them in meters (see camera.ts), so a terrain needs a CRS in meters. The map adapter refuses
- * such a terrain before the map is made. autk-map bundles its own copy of autk-core and proj4, so a name registered
- * with the autk-core package's `registerCrs` does not reach it, and the remedy named is a CRS both copies define.
+ * terrain in the CRS it was made with, which it reads with proj4.
+ *
+ * The grammar makes it in the workspace's CRS when autk-core's `isSupportedCrs` takes it (see `resolveMap`). autk-map
+ * refuses a terrain in such a CRS that is not projected, such as one in degrees, and divides a raster's heights by the
+ * CRS's meters to its unit, where the grammar's camera keeps them as the band gives them (see camera.ts): only a CRS in
+ * meters keeps the two alike. The map adapter refuses another before the map is made. autk-map bundles its own copy of
+ * autk-core and proj4, so a name registered with the autk-core package's `registerCrs` does not reach it, and the
+ * remedy named is a CRS both copies define.
+ *
+ * In a CRS `isSupportedCrs` refuses, such as EPSG:2263, autk-map is made in its default, EPSG:3395, in meters. With
+ * its validation off, it reads that CRS for a raster's terrain only for its meters to its unit, 1, so it raises the
+ * band's heights as they are, in the workspace's units, and places the raster by its bbox around the layers' origin,
+ * both in the workspace's units too: the ground rises under the layers as the grammar's camera measures it. Such a
+ * terrain is taken, and `crsMetresPerUnit`, whose proj4 throws on such a CRS, is not asked.
  */
 function terrainCrsRefusal(crs: string): string | undefined {
     if (!isSupportedCrs(crs))
-        return `terrain needs autk-map to know ${crs}, the CRS of the map's workspace, and it does not: set the workspace's coordinateFormat to a projected CRS autk-map knows, such as EPSG:3395, autk-db's default, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`;
+        return undefined;
     const metresPerUnit = crsMetresPerUnit(crs);
     if (metresPerUnit !== 1)
         return `terrain needs the map's workspace in a projected CRS in meters, and ${crs}, its CRS, ${metresPerUnit === null ? 'is not projected' : `measures ${metresPerUnit} m to its unit`}: set the workspace's coordinateFormat to a projected CRS in meters, such as EPSG:3395, autk-db's default.`;
@@ -747,8 +755,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
                 // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
-                // by longitude and latitude, for tiles, for a terrain and to reproject a collection handed with a
-                // sourceCrs, none of which a map without a terrain asks of it here, so the layers draw as in any CRS.
+                // by longitude and latitude, for tiles and to reproject a collection handed with a sourceCrs, none of
+                // which the grammar asks of it, and for a terrain, whose heights keep the workspace's units in EPSG:3395
+                // (see terrainCrsRefusal), so the layers and a terrain draw as in any CRS.
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
                 const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 
