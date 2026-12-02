@@ -245,7 +245,7 @@ test("hands autk-compute a MultiLineString's lines as one line when an attribute
 });
 
 const box = (i: number) => [[i, 0], [i + 1, 0], [i + 1, 1]];
-const batchedValue ={ v: { fromFeature: { layer: 'm', path: 'properties.v', iterate: 'batched' as const } } };
+const batchedValue = { v: { fromFeature: { layer: 'm', path: 'properties.v', iterate: 'batched' as const } } };
 const batchedBox = { o: { fromFeature: { layer: 'm', path: 'geometry.coordinates.0', iterate: 'batched' as const }, cols: 2 } };
 
 test('batched packs every feature, past the 2000 cap that autk-compute 3 uniform buffers needed', () => {

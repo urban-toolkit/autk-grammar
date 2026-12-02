@@ -762,8 +762,9 @@ export type CameraMotionStep = {
 /**
  * The ground of a map in 3D, raised to the heights a raster band gives. The map's `camera` looks at that ground, at its
  * height, and keeps the eye's distance above it, and a camera tour turns the view around it. A run refuses it in a
- * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map turns
- * the heights from meters into the CRS's unit, where the camera reads them as they are. In a workspace whose CRS
+ * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map raises
+ * a terrain only in a projected CRS, and turns the heights from meters into its unit, where the camera reads them as
+ * they are. In a workspace whose CRS
  * autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground takes the heights as they are, in the
  * CRS's units. Read by the Autark adapter; the deck.gl adapter ignores it.
  */
