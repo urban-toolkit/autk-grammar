@@ -1819,7 +1819,7 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
         .rejects.toThrow('Layer "heatmap": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.');
 });
 
-test('draws the features a catchAllCategory gathers in its color of colorMapCategoryColors, when the values are numbers', async ({ page }) => {
+test('draws the features a catchAllCategory gathers in its color of colorMapCategoryColors or of a categorical scheme, when the values are numbers', async ({ page }) => {
     // `zones` holds the numbers 0, 10, 20 and 30, west to east, and autk-map reads the values by the first, 0, a number
     // the domain names. The squares valued 20 and 30 take the third color, which then covers two squares, about twice
     // the pixels of the square valued 0, while the square valued 10 keeps its own color.
@@ -1856,6 +1856,10 @@ test('draws the features a catchAllCategory gathers in its color of colorMapCate
     // reads it: read at properties.properties.v, every value was missing, and autk-map drew the numbers 20 and 30, which
     // the domain does not name, in invalidValueColor.
     await thirdCoversTwo({ getFnv: 'properties.v', colorMapDomain: ['0', '10', 'other'], colorMapCategoryColors: palette });
+    // A categorical scheme colors them as its own colors do, here d3's first three of schemeCategory10. Handed the
+    // scheme, autk-map read the labels by the first, '0', as numbers, dropped 'other', and drew the squares valued 20
+    // and 30 in invalidValueColor.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'], colorMapInterpolator: scheme('schemeCategory10') }, ['#1f77b4', '#ff7f0e', '#2ca02c']);
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.

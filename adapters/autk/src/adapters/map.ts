@@ -137,6 +137,19 @@ function isCategoricalConfig(config: ColorMapConfig): boolean {
 }
 
 /**
+ * The colors of a categorical scheme, `#rrggbb` in the scheme's order, or `undefined` for no scheme or one that is not
+ * categorical. autk-core colors the categories of a scale alike from a categorical scheme and from colors of a layer's
+ * own: by index, the categories past the last color in the last.
+ */
+function categoricalSchemeColors(scheme: MapLayerSpec['colorMapInterpolator']): ColorHEX[] | undefined {
+    // urban-grammar ColorMapInterpolator values are string-compatible with autk-core ColorMapInterpolator at runtime.
+    const name = scheme as unknown as ColorMapInterpolator | undefined;
+    if (name === undefined || !ColorMap.isCategorical(name)) return undefined;
+    const size = ColorMap.getCategoricalSchemeSize(name);
+    return size ? ColorMap.getColorArray(name, size).map(ColorMap.rgbToHex) : undefined;
+}
+
+/**
  * The domain of a raster's color scale when the layer sets a range, a center or reverse, or `undefined` when it
  * sets none of them, the scheme is categorical, or, without a range, the band has no value. A range is the domain:
  * `[low, high]`, or `[low, center, high]` with a center. Without one, a scale centered on `center` runs from the
@@ -711,8 +724,11 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const { catchAllCategory, colorMapDomain } = layerRef;
             let thematicData = data;
             let effectiveDomain = colorMapDomain;
+            // Whether the catch-all relabels the layer's values, which then reach autk-map as strings.
+            let relabeled = false;
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
+                relabeled = true;
                 const allowed = new Set(colorMapDomain);
                 // The value is read and relabeled where autk-map reads it, in the feature's properties, also from a
                 // getFnv that starts with properties.
@@ -749,8 +765,12 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const range = layerRef.colorMapRange;
             const rasterScale = type === 'raster' && (range != null || layerRef.colorMapCenter != null || layerRef.colorMapReverse === true);
             // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
-            // raster layer is refused them above.
-            const categoryColors = layerRef.colorMapCategoryColors;
+            // raster layer is refused them above. autk-map reads a label that reads as a number, such as '0', as a label
+            // only with colors of the layer's own (see the relabel above): with a categorical scheme, such a first label
+            // sends every value down its number branch, which drops the catch-all's label. So a vector layer the
+            // catch-all relabels hands autk-map its categorical scheme as the scheme's own colors.
+            const categoryColors = layerRef.colorMapCategoryColors
+                ?? (relabeled && type !== 'raster' ? categoricalSchemeColors(layerRef.colorMapInterpolator) : undefined);
             if(layerRef.colorMapInterpolator || categoryColors || rasterScale || range) {
                 const domainSpec = buildDomainSpec(layerRef.normalization, effectiveDomain);
                 const colormapConfig: ColorMapConfig = categoryColors
