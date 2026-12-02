@@ -1,6 +1,6 @@
 import { CsvDataSourceSpec, CustomDataSourceSpec, DataAdapter, DataSourceSpec, DropSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec, JoinSourceSpec, JsonDataSourceSpec, OsmDataSourceSpec, SqlSourceSpec, UpdateSourceSpec, WorkspaceSpec } from '@urban-toolkit/the-urban-grammar';
 import { AutkDb, DEFAULT_WORKSPACE_NAME, isRenderableTable, isVectorTable } from '@urban-toolkit/autk-db';
-import type { LoadGeojsonParams, Table } from '@urban-toolkit/autk-db';
+import type { HeatmapGroupBy, LoadGeojsonParams, Table } from '@urban-toolkit/autk-db';
 import type { FeatureCollection, Geometry } from 'geojson';
 import { Targets, GeoJsonCache, ComputeCache, ComputeLayerTypes } from '../types';
 import { enterWorkspace, noteSourceCrs, tableKey } from '../workspace';
@@ -77,8 +77,8 @@ function toLoadOsmParams(spec: OsmDataSourceSpec) {
         queryArea: queryAreaOf(spec),
         autoLoadLayers: {
             layers: autoLoadLayers?.layers ?? [],
-            ...(autoLoadLayers?.coordinateFormat !== undefined && { coordinateFormat: autoLoadLayers.coordinateFormat }),
         },
+        ...(autoLoadLayers?.coordinateFormat !== undefined && { sourceCrs: autoLoadLayers.coordinateFormat }),
     };
 }
 
@@ -226,6 +226,27 @@ function withoutGrammarFields(spec: DataSourceSpec): DataSourceSpec {
 }
 
 /**
+ * A source with the CRS of its coordinates where autk-db reads it: the spec's `coordinateFormat`, given at the source's
+ * top level or in its `geometryColumns`, becomes autk-db's top-level `sourceCrs`.
+ */
+function withSourceCrs<T extends object>(spec: T): T {
+    const { coordinateFormat, ...rest } = spec as { coordinateFormat?: string; geometryColumns?: unknown };
+    let sourceCrs = coordinateFormat;
+    const columns = rest.geometryColumns;
+    if (columns !== null && typeof columns === 'object' && 'coordinateFormat' in columns) {
+        const { coordinateFormat: columnsCrs, ...geometryColumns } = columns as { coordinateFormat?: string };
+        rest.geometryColumns = geometryColumns;
+        sourceCrs ??= columnsCrs;
+    }
+    return (sourceCrs === undefined ? rest : { ...rest, sourceCrs }) as unknown as T;
+}
+
+/** The CRS a source's coordinates are read in, from the spec's `coordinateFormat` (see {@link withSourceCrs}). */
+function sourceCrsOf(spec: object): string | undefined {
+    return (spec as { sourceCrs?: string }).sourceCrs;
+}
+
+/**
  * The tables a source writes: those it creates or replaces (an OSM source's layer and tag set tables among them, named
  * `<outputTableName>_<layer>` and `<outputTableName>_<name>_<type>`), or the one it changes or drops.
  */
@@ -304,7 +325,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                 // autk-db creates the workspace with this configuration, or sets it on the one that exists while it
                 // holds no table, the default workspace among them.
                 try {
-                    await db.setWorkspace(workspace, { coordinateFormat, precisionGrid });
+                    await db.setWorkspace(workspace, { crs: coordinateFormat, precisionGrid });
                 } catch (err) {
                     throw new Error(`workspaces, ${workspaceLabel(name)}: ${err instanceof Error ? err.message : String(err)}`);
                 }
@@ -323,7 +344,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
             await enterWorkspace(db, workspace);
 
             // autk-db reads each field but `type` and the grammar's own `workspace` and `after`.
-            const {type, ...rest_spec} = withoutGrammarFields(spec);
+            const {type, ...rest_spec} = withSourceCrs(withoutGrammarFields(spec));
 
             switch (type) {
                 case 'osm':
@@ -354,7 +375,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                     if (cache && geojsonData) {
                         cache.set(tableKey(workspace, geojsonSpec.outputTableName), geojsonData);
                         // autk-db reads a GeoJSON source in EPSG:4326 unless it names another CRS.
-                        noteSourceCrs(geojsonData, geojsonSpec.coordinateFormat ?? 'EPSG:4326');
+                        noteSourceCrs(geojsonData, sourceCrsOf(geojsonSpec) ?? 'EPSG:4326');
                     }
 
                     // Pass the fetched object directly so autk-db doesn't need to re-fetch, as autk-db loads it (see
@@ -366,12 +387,12 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                     // Degrees put every y within -90 to 90, so a y outside it shows a layer in another CRS. The
                     // transform makes such a y infinite, and autk-db would refuse the layer with a grid error.
                     // A longitude past 180 is not checked: the transform wraps it.
-                    const readAsDegrees = /^EPSG:4326$/i.test(loadSpec.coordinateFormat ?? 'EPSG:4326');
+                    const readAsDegrees = /^EPSG:4326$/i.test(loadSpec.sourceCrs ?? 'EPSG:4326');
                     const extent = geojsonData && readAsDegrees ? extentOf(geojsonData) : undefined;
                     if (extent && (extent[1] < -90 || extent[3] > 90)) {
                         throw new Error(
                             `GeoJSON layer "${loadSpec.outputTableName}" has y coordinates outside -90 to 90 ` +
-                            `(bbox: [${extent.join(', ')}]), so they cannot be EPSG:4326 degrees. ${crsAdvice(loadSpec.coordinateFormat)}`
+                            `(bbox: [${extent.join(', ')}]), so they cannot be EPSG:4326 degrees. ${crsAdvice(loadSpec.sourceCrs)}`
                         );
                     }
 
@@ -395,8 +416,8 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                             throw new Error(
                                 `Geometry bounding box after transform is invalid for layer "${loadSpec.outputTableName}" ` +
                                 `(bbox: [${bbox.minLon}, ${bbox.minLat}, ${bbox.maxLon}, ${bbox.maxLat}]). ` +
-                                `${crsAdvice(loadSpec.coordinateFormat)} ` +
-                                `The workspace uses ${db.getWorkspaceConfiguration().coordinateFormat}; input is expected in EPSG:4326 by default.`
+                                `${crsAdvice(loadSpec.sourceCrs)} ` +
+                                `The workspace uses ${db.getWorkspaceConfiguration().crs}; input is expected in EPSG:4326 by default.`
                             );
                         }
                     } catch (bboxErr) {
@@ -414,22 +435,23 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                     const hm = rest_spec as HeatmapSourceSpec;
                     // A cell holds one value, so each entry of groupBy needs an aggregate that gives one. The schema refuses
                     // collect in a heatmap, and an entry without aggregateFn, but a spec that was not checked against it
-                    // reaches here. Without aggregateFn, autk-db lists the column's values near each cell, which no band
-                    // reads, so on 4.1.1 its band read 0 in every cell, with no error. A null aggregateFn, which a JSON
-                    // spec can carry, is none, as autk-db reads it.
+                    // reaches here. autk-db refuses both too, with a sentence that lists the aggregates it takes, and
+                    // the grammar's says why. A null aggregateFn, which a JSON spec can carry, is none, as autk-db
+                    // reads it.
                     if (hm.groupBy?.some((group) => (group.aggregateFn as string | undefined) === 'collect'))
                         throw new Error(`Heatmap "${hm.outputTableName}": aggregateFn "collect" lists the rows near a cell, and a cell holds one value; use sum, avg, count, min, max or weighted.`);
                     const unaggregated = hm.groupBy?.find((group) => !group.aggregateFn);
                     if (unaggregated)
                         throw new Error(`Heatmap "${hm.outputTableName}": the groupBy entry for column "${unaggregated.column}" has no aggregateFn to combine the rows near a cell, and a cell holds one value; use sum, avg, count, min, max or weighted.`);
-                    // Without groupBy, one band counts the rows near each cell. autk-db labels that band, but joins the rows
-                    // with no aggregate, so on 4.1.1 every cell read 0: the count is handed to autk-db as an entry of its own.
+                    // Without groupBy, one band counts the rows near each cell, by the entry autk-db takes when it is
+                    // handed none, which the grammar hands it itself.
                     await db.buildHeatmap({
                         tableJoinName: hm.joinDataRef,
                         near: hm.near,
                         outputTableName: hm.outputTableName,
                         grid: hm.grid,
-                        groupBy: hm.groupBy?.length ? hm.groupBy : [{ column: '*', aggregateFn: 'count' }],
+                        // Every entry has an aggregateFn here: one without it was refused above.
+                        groupBy: hm.groupBy?.length ? hm.groupBy as HeatmapGroupBy[] : [{ column: '*', aggregateFn: 'count' }],
                     });
                     print(db, targets);
                     return db;

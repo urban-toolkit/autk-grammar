@@ -12,7 +12,7 @@ A declarative grammar for urban visual analytics, running on [Autark](https://au
 npm install @urban-toolkit/autk-grammar
 ```
 
-It runs on Autark 4.1.1: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute` 4.1.1 or a later 4.x, installed with it.
+This version runs on Autark's main, the coming autk 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`. It is on the grammar's `next` branch, not on npm. Until 5.0.0 is on npm, `package.json` still names 4.1.1, which this version does not build against: it builds with Autark's packages packed at the commit `next` pins and installed in their place, as the repository's README says under [Building](https://github.com/urban-toolkit/autk-grammar/tree/next#building).
 
 ## Usage
 
@@ -83,14 +83,12 @@ await grammar.run({
 
 ### Heatmap bands
 
-- **Without `groupBy`,** a heatmap's one band counts the rows near each cell, as `[{ column: '*', aggregateFn: 'count' }]` does: the grammar hands autk-db that count, where autk-db 4.1.1 left to itself drew 0 in every cell.
-- **An entry of `groupBy` without `aggregateFn` is refused,** as `collect` is, since a cell holds one value: autk-db would list the column's values near each cell, and 4.1.1 drew that band as 0 in every cell, with no error.
-- **`count` and `weighted` bands** are right on every autk-db release.
-- **`avg`, `sum`, `min` and `max` bands read 0 in every cell on autk-db 4.1.1,** for any column. urban-toolkit/autark#132, merged into Autark's main, fixes them.
+- **Without `groupBy`,** a heatmap's one band counts the rows near each cell, as `[{ column: '*', aggregateFn: 'count' }]` does: the grammar hands autk-db that count.
+- **An entry of `groupBy` without `aggregateFn` is refused,** as `collect` is, since a cell holds one value.
 
 ### Heatmap `normalize`
 
-An entry of a heatmap's `groupBy` with `normalize: true` asks for its band's values rescaled from 0 to 1 across the grid's cells, as a join's `normalize` rescales a value across the features. It needs an autk-db with urban-toolkit/autark#132, which also adds `_norm` to the band's label, so a layer names it as `<aggregateFn>.<joinDataRef>_norm`. autk-db 4.1.1 builds the band from the values as they are, under the label it would have without `normalize`. A layer can also name a band by its id, `band_1`, `band_2` and so on, one per entry of `groupBy`, in order.
+An entry of a heatmap's `groupBy` with `normalize: true` asks for its band's values rescaled from 0 to 1 across the grid's cells, as a join's `normalize` rescales a value across the features. autk-db adds `_norm` to the band's label, so a layer names it as `<aggregateFn>.<joinDataRef>_norm`. A layer can also name a band by its id, `band_1`, `band_2` and so on, one per entry of `groupBy`, in order.
 
 ```ts
 { type: 'heatmap', outputTableName: 'heat', joinDataRef: 'noise', near: { distance: 1000 }, grid: { rows: 20, columns: 20 },
@@ -180,6 +178,8 @@ A spec's `workspaces` sets how a workspace stores its tables, one entry per work
 | `precisionGrid` | The grid every stored coordinate is rounded to, in the CRS's units, greater than 0. autk-db's default is 0.01, a centimeter in World Mercator. A geometry the grid collapses is refused as it loads. |
 
 Both fields are required, and a run refuses two entries for one workspace. A workspace without an entry keeps autk-db's defaults. The lengths given in workspace units are in the CRS's units: a `near.distance`, a layer's `width`, a camera's `zoom`. A layer's `pointSize`, in meters, is converted for World Mercator and Web Mercator, and read as planar units in any other CRS.
+
+autk-db transforms tables to any EPSG CRS through DuckDB. autk-map knows fewer: World Mercator (`EPSG:3395`), which autk-core defines, and those proj4 defines, Web Mercator (`EPSG:3857`), the degrees of `EPSG:4326` and `EPSG:4269`, the WGS 84 UTM zones (`EPSG:326xx` and `EPSG:327xx`) and the UPS zones (`EPSG:5041` and `EPSG:5042`). A map in a workspace of another CRS, such as `EPSG:2263`, New York's state plane in feet, draws its layers as autk-db stores them, in that CRS, and takes a [`terrain`](#terrain), whose heights it reads in that CRS's units. autk-map is not handed such a CRS and keeps its default, `EPSG:3395`: the map's own `workspaceCrs` reads `EPSG:3395`, where `grammar.workspaceCrs` gives the CRS autk-db stores the default workspace in, and a host's own calls to autk-map that read the CRS, `setView`, `loadTiles` and `loadCollection` with a `sourceCrs`, work in `EPSG:3395`.
 
 ```ts
 await grammar.run({
@@ -305,7 +305,9 @@ A pass reads such a `fromFeature` table as an earlier pass wrote it; else, when 
 
 A batched entry that reads the geometry, with a path that starts with `geometry.`, packs each polygon as a feature of its own: each polygon of a MultiPolygon, and of a GeometryCollection, with the feature's properties, beside which every other batched value of the feature repeats. autk-db keeps each feature of a `buildings` table in its building model, one GeometryCollection per building with each part's tags in `properties.parts`, so each polygon of a building read as autk-db keeps it also takes its part's tags, over the building's, as autk-core draws the part: a part that sets any of `height`, `building:height`, `levels` and `building:levels` takes none of those four from the building, and a part that sets any of `min_height`, `min_level` and `building:min_level` none of those three. A path such as `geometry.coordinates.0` then reads every polygon's outer ring, from a source's own features and from autk-db's buildings alike, and `num_features` counts the polygons.
 
-When an attribute reads the geometry of the pass's own table, a MultiLineString is handed to autk-compute as one line of its points, in their order: autk-compute packs a matrix attribute row by row, and a MultiLineString's rows are lines. The joined line also runs from each line's last point to the next line's first, segments the road does not have, so a function that reads the segments between consecutive points reads those too. The pass's result keeps each feature's own geometry.
+An attribute mapped to `geometry` hands the function each feature's geometry as autk-compute binds it: the variable is the feature's root node, `<name>_node(index)` reads the nodes of its parts, and `<name>_points` holds their points, each line and ring with its own range (see autk-compute's README). autk-compute refuses an attribute mapped to `geometry.coordinates`, and its error names that binding.
+
+When an attribute reads the geometry of the pass's own table by a path that starts with `geometry.`, such as `geometry.coordinates.0`, a MultiLineString is handed to autk-compute as one line of its points, in their order: autk-compute reads such a path on the feature's own coordinates, and a MultiLineString's rows are lines, not points, so `geometry.coordinates.0` reads the road's first point, as on a LineString. The joined line also runs from each line's last point to the next line's first, segments the road does not have, so a function that reads the segments between consecutive points reads those too. A pass with an attribute mapped to `geometry` is handed its MultiLineStrings as they are, since the binding keeps their lines apart. The pass's result keeps each feature's own geometry.
 
 A render pass renders tables on the GPU from each viewpoint, in several directions, and counts what each frame shows: a visibility or sky-view metric. Its result is a new table: the viewpoints' features, with the metrics in `feature.properties.compute.render`: `sampleCount`, the frames rendered from the feature, and `classes` or `objects`.
 
@@ -504,17 +506,12 @@ A map's `terrain` raises its ground to the heights a raster band gives, through 
 
 | Field | Effect |
 |---|---|
-| `dataRef` | The raster table of heights, in the workspace's units: a `geotiff` source of an elevation model in meters, for example. It is a table of the map's workspace. A cell without a value lies at height 0. |
+| `dataRef` | The raster table of heights, in the workspace's units: a `geotiff` source of an elevation model in meters, for example. It is a table of the map's workspace. The ground takes the band's heights as they are, and a cell without a value lies at height 0: autk-map's validation, which would fill such a cell from its nearest neighbor and rewrite the heights it takes for outliers, is off. |
 | `band` | The band of heights, by its id (`band_1`, ...) or its label, as a raster layer's `getFnv` names one. Defaults to the first band. |
 
-A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several.
+A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several. Before it makes the map, it also refuses a terrain in a workspace whose CRS autk-map knows but is not projected in meters, such as `EPSG:4326`'s degrees: autk-map raises a terrain only in a projected CRS, and turns the band's heights from meters into the CRS's unit, where the camera reads them as the band gives them. In a workspace whose CRS autk-map does not know, such as `EPSG:2263` (see [`workspaces`](#workspaces-1)), the map is made in `EPSG:3395`, and the ground takes the band's heights as they are, in the workspace's units: feet in `EPSG:2263`.
 
 On a map with a terrain, the `camera` looks at the ground: the point it looks at lies at the terrain's height there, and `zoom` sets the eye's distance from that point, so the eye stays above ground high above z = 0. Without `zoom`, the eye keeps the distance of the view that fits the terrain. Each step of a camera tour turns the view around the ground its line of sight meets as the step starts; when it meets none, as with the eye under the ground, around the point the camera looks at. `applyCamera` and `playCameraMotion` measure from the terrain of a map the grammar drew; on a map whose terrain a host raised itself, they measure from z = 0.
-
-autk-map 4.1.1 measures from z = 0 in two places of its own:
-
-- **The ground its layers are draped over:** it finds the part of the terrain its layers' overlay covers with rays to z = 0, so a view close over high ground and tilted far from straight down can draw nothing.
-- **Its fit of the view to the terrain:** it also measures from z = 0, so on a small raster high above z = 0, a map without a `camera` can start with its eye under the ground.
 
 ```ts
 data: [
@@ -625,7 +622,7 @@ map: { layerRefs: [{ dataRef: 'income', getFnv: 'median', legend: true }, { data
 
 A layer's `skippedComps` lists the features it hides, by their positions among those it draws, as `map:picking` events and `highlightOnMap` give them: a filter the map applies as it is drawn. It hides features of every layer of polygons, lines, points or buildings. A run refuses it on a raster layer, and a position that is not a whole number from 0 or is past the last feature the layer draws.
 
-autk-map 4.1.1 can still pick a hidden feature of a points, polygons or buildings layer, and Autark's main a hidden point: its picking pass draws them. The grammar leaves the features the layer hides when the pick is made out of the picks its `map:picking` events report, and out of the selections it hands the plots linked to the layer, so a feature a host shows or hides after the run, with `setSkippedIds` or `clearSkippedIds`, is picked or left out as the map shows it. A host that listens to the map's own events (`map.events`) still hears them.
+autk-map picks no feature a layer hides, but each pick reports every feature the layer holds picked, one picked before the layer hid it among them. The grammar leaves the features the layer hides when the pick is made out of the picks its `map:picking` events report, and out of the selections it hands the plots linked to the layer, so a feature a host shows or hides after the run, with `setSkipped`, is picked or left out as the map shows it. A host that listens to the map's own events (`map.events`) still hears them.
 
 ```ts
 map: { layerRefs: [{ dataRef: 'parcels', skippedComps: [2, 5] }] }
@@ -695,12 +692,14 @@ Besides its table, mark and columns, a plot takes these keys. The Autark adapter
 
 ### `colorMapInterpolator` and `categoricalColorMapInterpolator`
 
-A plot colors its marks by the values of its `color` column: a scatter plot's points, a bar chart's bars, and the lines of parallel coordinates, which a click on an axis's title colors by that axis instead. A heat matrix colors its cells by their values. Line charts and tables color no mark by value. When every value is a number, or a string that reads as one, the marks take the scheme of numbers; otherwise the values are categories, and take the scheme of categories.
+A plot colors its marks by the values of its `color` column: a scatter plot's points, a bar chart's bars, and the lines of parallel coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. A heat matrix colors its cells by their values. Line charts and tables color no mark by value. When every value is a number, or a string that reads as one, the marks take the scheme of numbers; otherwise the values are categories, and take the scheme of categories.
+
+Parallel coordinates with `events` color categories in autk-plot's own scheme of categories, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`: autk-plot keeps one scheme for every axis a click colors the lines by, and would read a scheme of categories as one category per value of an axis of numbers, so the lines are handed the scheme of numbers alone. autk-plot listens for that click only on a plot with `events`, so parallel coordinates without them take the scheme of their values' kind, as every other mark does.
 
 | Key | Effect |
 |---|---|
 | `colorMapInterpolator` | The scheme of numbers: a sequential or diverging `interpolate*` scheme, `interpolateReds` by default. The scale's low end takes its first color and its high end its last: the lowest and highest values, unless `colorMapRange` or `normalization` sets them. |
-| `categoricalColorMapInterpolator` | The scheme of categories: a `scheme*` scheme, `schemeObservable10` by default. The categories take its colors in the order they first appear, or in `colorMapDomain`'s order, and those past its last color take that one. |
+| `categoricalColorMapInterpolator` | The scheme of categories: a `scheme*` scheme, `schemeObservable10` by default. The categories take its colors in the order they first appear, or in `colorMapDomain`'s order, and those past its last color take that one. Parallel coordinates with `events` do not read it. |
 
 A run refuses a `scheme*` name as `colorMapInterpolator`, and an `interpolate*` name as `categoricalColorMapInterpolator`.
 
@@ -727,7 +726,7 @@ plot: { dataRef: 'tracts', mark: 'scatter', axis: ['area', 'income'], color: 'in
 
 ### `tickFormats`
 
-The d3-format specifiers of the tick labels of a plot's axes, `[x, y]`, such as `~s`, `,d`, `.2f` or `.0%`. Without it, `['~s', '~s']`.
+The d3-format specifiers of the tick labels of a plot's axes, `[x, y]`, such as `~s`, `,d`, `.2f` or `.0%`. Without it, autk-plot writes a tick with an SI prefix from one up, `1.5k`, and as a decimal under one, `0.5` where `~s` writes `500m`.
 
 | Mark | Reads |
 |---|---|
@@ -807,7 +806,7 @@ grammar.clearHighlightOnMap('buildings', 0);           // the first map
 
 ### `selection`
 
-A plot's `selection` lists the rows selected as it is drawn, by their feature ids, as `plot:selection` events and `setPlotSelection` give them. The run applies it once the plots and their links exist, as `setPlotSelection` does: the plot draws the rows in its highlight color (a binned plot, the bins that hold them), and the layers it is linked to, by `mapRef` or `links`, highlight the same rows. No `plot:selection` event reports it. A run refuses a feature id that is not a whole number from 0, or one past the plot's last row.
+A plot's `selection` lists the rows selected as it is drawn, by their feature ids, as `plot:selection` events and `setPlotSelection` give them. The run applies it once the plots and their links exist, as `setPlotSelection` does: the plot draws the rows in its highlight color (a binned plot, the part of each bin they make up), and the layers it is linked to, by `mapRef` or `links`, highlight the same rows. No `plot:selection` event reports it. A run refuses a feature id that is not a whole number from 0, or one past the plot's last row.
 
 ```ts
 plot: { id: 'sizes', dataRef: 'parcels', mark: 'scatter', axis: ['area', 'perimeter'], mapRef: 'parcels', selection: [0, 4] }
@@ -817,7 +816,7 @@ plot: { id: 'sizes', dataRef: 'parcels', mark: 'scatter', axis: ['area', 'perime
 
 A layer's `pickedComps` lists the features drawn as picked as the map is drawn, in the map's highlight color, as if the user had picked them: their positions among those the layer draws, as `map:picking` events and `highlightOnMap` give them. The run applies it once the plots and their links exist, as `highlightOnMap` does for that one layer: the layer highlights the features, and the plots linked to it select the same rows. No `map:picking` event reports it.
 
-autk-map draws picked features only on the layer of a map that picks, and lets one layer of a map pick: the last that sets `isPick`, unless a link or a plot's `mapRef` makes another layer pick. So a layer with `pickedComps` sets `isPick: true`, and a run refuses `pickedComps` on a layer without it, or on a layer a later layer of its map, a link or a plot's `mapRef` takes picking from. A run also refuses it on a raster layer, on a layer linked to a plot that sets `selection`, and a position that is not a whole number from 0 or is past the last feature the layer draws.
+Only the layer of a map that picks takes picks: a click there changes them, and its `map:picking` events report them. autk-map lets one layer of a map pick: the last that sets `isPick`, unless a link or a plot's `mapRef` makes another layer pick. So a layer with `pickedComps` sets `isPick: true`, and a run refuses `pickedComps` on a layer without it, or on a layer a later layer of its map, a link or a plot's `mapRef` takes picking from. A run also refuses it on a raster layer, on a layer linked to a plot that sets `selection`, and a position that is not a whole number from 0 or is past the last feature the layer draws.
 
 ```ts
 map: { layerRefs: [{ dataRef: 'parcels', isPick: true, pickedComps: [0, 4] }] }
@@ -865,7 +864,7 @@ if (!validate(spec)) console.error(validate.errors);
 
 ## Compute helpers
 
-`runCompute(block, layers, run)` runs one `compute` entry against named FeatureCollections with a GPU runner you pass in, for example `params => new AutkComputeEngine().gpgpuPipeline(params)`. It joins a `wgslFunction` written as an array of lines, resolves `fromFeature` uniforms, and drives `iterate: 'all'` (one dispatch per feature, outputs summed) and `iterate: 'batched'` (one dispatch over packed uniform arrays, each polygon a feature of its own when an entry reads the geometry). autk-compute 4 reads each packed array from a read-only storage buffer of its own, so a batched pass packs as many features as its largest array fits in 128 MiB, the storage buffer binding every WebGPU device supports: 4,194,304 with a matrix entry (a bounding box of eight floats per feature), and `maxBatchedFeatures` gives the count for a pass. `resolveComputeParams(block, layers, iterateIndex?)` returns the parameters of a single dispatch without running anything; when an attribute reads the geometry, the table it hands autk-compute holds each MultiLineString as one line of its points, and `runCompute` gives the result each feature's own geometry back.
+`runCompute(block, layers, run)` runs one `compute` entry against named FeatureCollections with a GPU runner you pass in, for example `params => new AutkComputeEngine().gpgpuPipeline(params)`. It joins a `wgslFunction` written as an array of lines, resolves `fromFeature` uniforms, and drives `iterate: 'all'` (one dispatch per feature, outputs summed) and `iterate: 'batched'` (one dispatch over packed uniform arrays, each polygon a feature of its own when an entry reads the geometry). autk-compute 4 reads each packed array from a read-only storage buffer of its own, so a batched pass packs as many features as its largest array fits in 128 MiB, the storage buffer binding every WebGPU device supports: 4,194,304 with a matrix entry (a bounding box of eight floats per feature), and `maxBatchedFeatures` gives the count for a pass. `resolveComputeParams(block, layers, iterateIndex?)` returns the parameters of a single dispatch without running anything; when an attribute reads the geometry by a path that starts with `geometry.`, and none maps to `geometry`, the table it hands autk-compute holds each MultiLineString as one line of its points, and `runCompute` gives the result each feature's own geometry back.
 
 ## For hosts
 

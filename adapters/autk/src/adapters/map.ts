@@ -7,7 +7,7 @@ import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
@@ -315,7 +315,7 @@ function checkPositions(positions: unknown, key: string, layerId: string): void 
  * The positions of the features `layer` hides now, as autk-map's own getters give them: a vector layer's `skippedIds`,
  * and on a points layer, which keeps no such list, each feature whose first point instance its `skippedVertices` hides,
  * its components holding their instances up to a running count, `nPoints`. So the calls that hide and show features,
- * autk-map's `setSkippedIds` and `clearSkippedIds` and the layer's own, a host's after the run included, count.
+ * autk-map's `setSkipped` and the layer's own, a host's after the run included, count.
  */
 function hiddenNow(layer: unknown): ReadonlySet<number> {
     const { skippedIds, skippedVertices, components } = (layer ?? {}) as { skippedIds?: unknown; skippedVertices?: unknown; components?: unknown };
@@ -333,9 +333,9 @@ function hiddenNow(layer: unknown): ReadonlySet<number> {
 
 /**
  * The positions of `selection`, picked on the layer `layerId` of `map`, that the layer shows as the pick arrives.
- * autk-map 4.1.1's picking passes draw the hidden features of a points, polygons or buildings layer too, so a pick can
- * find a feature the layer hides: the grammar leaves it out of the picks it forwards and of what it hands the plots
- * linked to the layer.
+ * autk-map picks no hidden feature, but a pick reports every feature the layer holds picked, one picked before the
+ * layer hid it too: the grammar leaves it out of the picks it forwards and of what it hands the plots linked to the
+ * layer.
  */
 export function shownPicks(map: AutkMap, layerId: string, selection: number[]): number[] {
     if (selection.length === 0) return selection;
@@ -353,8 +353,9 @@ function checkDrawnPositions(positions: readonly number[], key: string, layerId:
 }
 
 /**
- * Refuses a layer's `pickedComps` when the layer does not set `isPick`, or when a later layer of its map sets it: autk-map
- * draws picked features only on the layer that picks, and lets one layer of a map pick, the last that asks.
+ * Refuses a layer's `pickedComps` when the layer does not set `isPick`, or when a later layer of its map sets it: only
+ * the layer that picks takes picks, which a click there changes, and autk-map lets one layer of a map pick, the last
+ * that asks.
  */
 function checkPickedComps(spec: MapSpec): void {
     spec.layerRefs.forEach((layerRef, at) => {
@@ -362,7 +363,7 @@ function checkPickedComps(spec: MapSpec): void {
         const layerId = layerIdOf(layerRef);
         checkPositions(layerRef.pickedComps, 'pickedComps', layerId);
         if (layerRef.isPick !== true)
-            throw new Error(`Layer "${layerId}": pickedComps draws features as picked, which autk-map does only on the layer that picks: set isPick: true.`);
+            throw new Error(`Layer "${layerId}": pickedComps draws features as picked, and only the layer that picks takes picks: set isPick: true.`);
         const later = spec.layerRefs.slice(at + 1).find((other) => other.isPick === true);
         if (later)
             throw new Error(`Layer "${layerId}": pickedComps draws features as picked on the layer that picks, but layer "${layerIdOf(later)}", after it, picks too: autk-map lets one layer of a map pick, the last.`);
@@ -455,11 +456,42 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
 }
 
 /**
- * Raises the map's ground to the heights of a raster band, through autk-map's `enableTerrainMode`, once its layers are
+ * Why a map in a workspace of the CRS `crs` takes no terrain, or `undefined` when it takes one. autk-map raises a
+ * terrain in the CRS it was made with, which it reads with proj4.
+ *
+ * The grammar makes it in the workspace's CRS when autk-core's `isSupportedCrs` takes it (see `resolveMap`). autk-map
+ * refuses a terrain in such a CRS that is not projected, such as one in degrees, and divides a raster's heights by the
+ * CRS's meters to its unit, where the grammar's camera keeps them as the band gives them (see camera.ts): only a CRS in
+ * meters keeps the two alike. The map adapter refuses another before the map is made. autk-map bundles its own copy of
+ * autk-core and proj4, so a name registered with the autk-core package's `registerCrs` does not reach it, and the
+ * remedy named is a CRS both copies define.
+ *
+ * In a CRS `isSupportedCrs` refuses, such as EPSG:2263, autk-map is made in its default, EPSG:3395, in meters. With
+ * its validation off, it reads that CRS for a raster's terrain only for its meters to its unit, 1, so it raises the
+ * band's heights as they are, in the workspace's units, and places the raster by its bbox around the layers' origin,
+ * both in the workspace's units too: the ground rises under the layers as the grammar's camera measures it. Such a
+ * terrain is taken, and `crsMetresPerUnit`, whose proj4 throws on such a CRS, is not asked.
+ */
+function terrainCrsRefusal(crs: string): string | undefined {
+    if (!isSupportedCrs(crs))
+        return undefined;
+    const metresPerUnit = crsMetresPerUnit(crs);
+    if (metresPerUnit !== 1)
+        return `terrain needs the map's workspace in a projected CRS in meters, and ${crs}, its CRS, ${metresPerUnit === null ? 'is not projected' : `measures ${metresPerUnit} m to its unit`}: set the workspace's coordinateFormat to a projected CRS in meters, such as EPSG:3395, autk-db's default.`;
+    return undefined;
+}
+
+/**
+ * Raises the map's ground to the heights of a raster band, through autk-map's `loadTerrain`, once its layers are
  * loaded. autk-map drapes the flat layers over the ground the raster covers, and the view is fitted to that ground with
  * autk-map's `resetCamera`, which in terrain mode frames the heights: autk-map 4.1.1 also frames them as it enables the
  * terrain, while Autark's main keeps the view the map's layers set. It refuses a `dataRef` that names no raster table of
  * the map's workspace, and a `band` that names none of several bands.
+ *
+ * The heights are the band's own, a cell without a value at 0, as the grammar's ground, which its camera and tours are
+ * measured from (`keepTerrainGround`), holds them: autk-map is handed `validation: false`. Its validation, on by
+ * default, would fill a cell without a value from the nearest cell with one, and rewrite the heights it takes for
+ * outliers.
  */
 async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, index: number): Promise<void> {
     const refuse = (message: string) => new Error(`Map ${index}: terrain ${message}`);
@@ -471,7 +503,7 @@ async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, 
     const collection = await context.getRaster(terrain.dataRef) as unknown as FeatureCollection;
     const band = rasterBand(collection, terrain.band, (message) => refuse(`band ${message}`));
     try {
-        map.enableTerrainMode(collection, band);
+        map.loadTerrain({ source: { collection, property: band }, validation: false });
         map.resetCamera();
     } catch (error) {
         throw refuse(`"${terrain.dataRef}": ${error instanceof Error ? error.message : String(error)}`);
@@ -499,10 +531,9 @@ function drawnRowKeys(map: AutkMap, layerId: string, keys: readonly string[], ke
  * Puts the origin of a map whose first layer is a raster at the middle of the raster, before autk-map loads it, so a
  * map that draws a raster alone, such as a heatmap, draws it. autk-map draws every layer of a map from one origin, the
  * middle of the geometries of the first collection it loads. A raster's one feature has no geometry, so autk-map
- * before urban-toolkit/autark#125 (`resolveCollectionBounds`, on autark's main since 11-11, not released) put the
- * origin at [0, 0], thousands of kilometres from the raster, and drew an empty canvas. The raster's `bbox` is handed to
- * autk-map as a polygon, whose middle any autk-map takes as the origin, as #125 takes the raster's own. This can go
- * once the grammar's autk-map has #125.
+ * before urban-toolkit/autark#125 put the origin at [0, 0], thousands of kilometres from the raster, and drew an empty
+ * canvas. The autk-map that `next` pins has #125 (`resolveCollectionBounds`), which reads a raster by its `bbox`, so
+ * there this call sets the origin and bounds autk-map would set itself. It can go once package.json names autk 5.0.0.
  */
 function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
     if(map.layerManager.hasOrigin) return;
@@ -585,7 +616,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             // pointSize is in meters on the ground, and autk-map's in planar units, which Mercator stretches away
             // from the equator: the layer's points are sized at the middle of its extent.
-            const crs = context.getWorkspaceConfiguration().coordinateFormat;
+            const crs = context.getWorkspaceConfiguration().crs;
             const pointSize = planarPointSize(layerRef.pointSize, type, crs, () => extentOf(data));
             if(pointSize !== undefined)
                 map.updateRenderInfo(layerId, { pointSize });
@@ -597,7 +628,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 map.updateRenderInfo(layerId, { isColorMap: true });
 
             if(layerRef.isPick)
-                map.updateRenderInfo(layerId, { isPick: true });
+                map.updateRenderInfo(layerId, { isClick: true });
 
             if(layerRef.isSkip)
                 map.updateRenderInfo(layerId, { isSkip: true });
@@ -672,9 +703,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 checkDrawnPositions(layerRef.pickedComps, 'pickedComps', layerId, type, drawnRows.length);
             if(layerRef.skippedComps) {
                 checkDrawnPositions(layerRef.skippedComps, 'skippedComps', layerId, type, drawnRows.length);
-                // AutkMap.setSkippedIds passes over a points layer, which hides features of its own: the layer's own call
-                // hides them on every type of layer.
-                map.layerManager.searchByLayerId(layerId)?.setSkippedIds(layerRef.skippedComps);
+                // The layer's own call, which AutkMap.setSkipped makes for a vector or points layer only, hides them on
+                // every type of layer.
+                map.layerManager.searchByLayerId(layerId)?.setSkipped(layerRef.skippedComps);
             }
             drawn.push({ rows: drawnRows, collection: data });
         }
@@ -715,8 +746,20 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(!(canvas instanceof HTMLCanvasElement))
                     throw new Error("Target for map is not a canvas: "+targets.map);
 
+                // The map draws its layers in the CRS of its workspace, which autk-map takes only as the map is made.
+                await enterWorkspace(context, spec.workspace);
+                const crs = context.getWorkspaceConfiguration().crs;
+                // Refused before the map is made, so a refused terrain leaves nothing on the page.
+                const refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
+                if(refusedTerrain)
+                    throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
+                // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
+                // by longitude and latitude, for tiles and to reproject a collection handed with a sourceCrs, none of
+                // which the grammar asks of it, and for a terrain, whose heights keep the workspace's units in EPSG:3395
+                // (see terrainCrsRefusal), so the layers and a terrain draw as in any CRS.
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
-                const map = spec.showUi === false ? new AutkMap(canvas, false) : new AutkMap(canvas);
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.
@@ -725,7 +768,6 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     applyMapColors(map, spec);
 
                     await map.init();
-                    await enterWorkspace(context, spec.workspace);
                     drawn = await loadLayers(map, context, spec);
                     if(spec.terrain)
                         await loadTerrain(map, context, spec.terrain, index);

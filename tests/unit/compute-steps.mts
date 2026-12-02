@@ -36,7 +36,7 @@ function fakeDb(tables: FakeTable[], layers: Record<string, FeatureCollection> =
     const db = {
         getCurrentWorkspace: () => workspace,
         setWorkspace: async (name: string, ...rest: unknown[]) => { calls.push(['setWorkspace', name, ...rest]); workspace = name; },
-        getWorkspaceConfiguration: () => ({ coordinateFormat: 'EPSG:3395' }),
+        getWorkspaceConfiguration: () => ({ crs: 'EPSG:3395' }),
         getTablesMetadata: () => held.map((table) => ({ columns: [], ...table })),
         getLayer: async (name: string) => { calls.push(['getLayer', name]); return layers[name] ?? { type: 'FeatureCollection', features: [] }; },
         loadCsv: async (params: unknown) => { calls.push(['loadCsv', params]); },
@@ -80,7 +80,7 @@ test("runs each step on the host's database and returns it: workspaces, a source
     assert.equal(await steps.resolveSource(db, { type: 'sql', outputTableName: 'sizes', query: 'SELECT 1 AS n', after: 'compute' }), db);
     // Every call reached the host's database, in the order of the steps: no step made a database of its own.
     assert.deepEqual(calls.map(([method]) => method), ['setWorkspace', 'loadCsv', 'getLayer', 'updateTable', 'rawQuery', 'rawQuery']);
-    assert.deepEqual(calls[0], ['setWorkspace', DEFAULT_WORKSPACE_NAME, { coordinateFormat: 'EPSG:3857', precisionGrid: 1 }]);
+    assert.deepEqual(calls[0], ['setWorkspace', DEFAULT_WORKSPACE_NAME, { crs: 'EPSG:3857', precisionGrid: 1 }]);
     assert.deepEqual(calls[1], ['loadCsv', { outputTableName: 'sales', csvFileUrl: 'sales.csv' }]);
     // The pass kept in autk-db, in place, the very collection computed gives.
     const written = calls[3][1] as { data: FeatureCollection };

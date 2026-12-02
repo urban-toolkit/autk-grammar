@@ -134,7 +134,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
         // Only the pass's own table must load; a `fromFeature` table that cannot
         // falls back to the directive's `default`.
         const layers: Record<string, FeatureCollection | undefined> = {};
-        const workspaceCrs = db.getWorkspaceConfiguration().coordinateFormat;
+        const workspaceCrs = db.getWorkspaceConfiguration().crs;
         for (const name of computeLayerNames(spec)) {
             const key = tableKey(spec.workspace, name);
             // A `fromFeature` table a GeoJSON source loaded is read as the source gave it, each feature with its own

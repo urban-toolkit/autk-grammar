@@ -101,6 +101,18 @@ npm install
 make build
 ```
 
+On `next`, `package.json` still names autk 4.1.1, which `next` does not build against, until autk 5.0.0 is on npm. Autark's main is packed at the commit `AUTARK_SHA` names in [`.github/workflows/next.yml`](.github/workflows/next.yml), and its packages are installed in place of npm's. Autark builds with the Node version its `.nvmrc` names, 26.11.1 at that commit, and npm 12.2.0 or later, as its `engines` require: run the commands that install, build and pack it with them. The CI job builds Autark so, and the grammar with Node 22. With Autark cloned beside this repository:
+
+```sh
+git -C ../autark checkout <AUTARK_SHA>
+npm --prefix ../autark ci
+make -C ../autark build
+npm --prefix ../autark run pack:packages
+npm install
+npm install --no-save ../autark/.cache/npm-release/urban-toolkit-autk-{core,db,map,plot,compute}-*.tgz
+make build
+```
+
 ### Validate the gallery against the schema
 
 ```sh

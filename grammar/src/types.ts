@@ -21,7 +21,10 @@ export type WorkspaceSpec = {
     /**
      * CRS the workspace stores its tables in, as an EPSG string such as `'EPSG:3857'`. Each source is transformed to
      * it as it loads, its maps draw in its units, and so are the lengths given in workspace units, such as a join's
-     * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters.
+     * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters. autk-db transforms to any EPSG
+     * CRS, and autk-map knows fewer: World Mercator, Web Mercator, `'EPSG:4326'`, `'EPSG:4269'`, and the WGS 84 UTM
+     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and takes a `terrain`, whose
+     * heights it reads as they are, in the CRS's units.
      * @minLength 1
      */
     coordinateFormat: string,
@@ -105,9 +108,7 @@ type HeatmapGroupByEntry = {
      */
     aggregateFn?: HeatmapAggregateFunction;
     /**
-     * Rescale the band's values from 0 to 1 across the grid's cells. It needs an autk-db with
-     * urban-toolkit/autark#132, which also adds `_norm` to the band's label; autk-db 4.1.1 builds the band from the
-     * values as they are.
+     * Rescale the band's values from 0 to 1 across the grid's cells. autk-db adds `_norm` to the band's label.
      */
     normalize?: boolean;
 };
@@ -622,17 +623,18 @@ export type MapLayerSpec = {
     colorMapLabels?: string[],
     /**
      * Features drawn as picked from the start, in the map's highlight color, as if the user had picked them: their
-     * positions among the features the layer draws, as `map:picking` events give them. autk-map draws picked features
-     * only on the layer of a map that picks, so the layer sets `isPick: true`, and no later layer of its map sets it, nor
-     * does a link or a plot's `mapRef` make another layer of its map pick. The plots linked to the layer select the same
+     * positions among the features the layer draws, as `map:picking` events give them. Only the layer of a map that
+     * picks takes picks, which a click there changes and its `map:picking` events report, so the layer sets
+     * `isPick: true`, and no later layer of its map sets it, nor does a link or a plot's `mapRef` make another layer of
+     * its map pick. The plots linked to the layer select the same
      * rows. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     pickedComps?: RowPosition[],
     /**
-     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. autk-map
-     * 4.1.1 can still pick a hidden feature of a points, polygons or buildings layer: the Autark adapter leaves the
-     * features the layer hides when the pick is made out of the `map:picking` events it reports and of what it hands the
-     * plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. A
+     * pick of autk-map reports every feature the layer holds picked, one picked before the layer hid it too: the Autark
+     * adapter leaves the features the layer hides when the pick is made out of the `map:picking` events it reports and of
+     * what it hands the plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     skippedComps?: RowPosition[],
     /** How values are rescaled before coloring. */
@@ -759,8 +761,12 @@ export type CameraMotionStep = {
 
 /**
  * The ground of a map in 3D, raised to the heights a raster band gives. The map's `camera` looks at that ground, at its
- * height, and keeps the eye's distance above it, and a camera tour turns the view around it. Read by the Autark adapter;
- * the deck.gl adapter ignores it.
+ * height, and keeps the eye's distance above it, and a camera tour turns the view around it. A run refuses it in a
+ * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map raises
+ * a terrain only in a projected CRS, and turns the heights from meters into its unit, where the camera reads them as
+ * they are. In a workspace whose CRS
+ * autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground takes the heights as they are, in the
+ * CRS's units. Read by the Autark adapter; the deck.gl adapter ignores it.
  */
 export type TerrainSpec = {
     /**
@@ -886,10 +892,12 @@ export interface PlotBase {
     axis: string[],
     /**
      * Column whose values color the marks: a scatter plot's points, a bar chart's bars, and the lines of parallel
-     * coordinates, which a click on an axis's title colors by that axis instead. When every value is a number, or a
-     * string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the values are categories,
-     * and take `categoricalColorMapInterpolator`'s. A heat matrix colors its cells by their values, which `@transform`
-     * names. Line charts and tables color no mark by value.
+     * coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. When every
+     * value is a number, or a string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the
+     * values are categories, and take `categoricalColorMapInterpolator`'s. Parallel coordinates with `events` color
+     * categories in autk-plot's own scheme, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`:
+     * autk-plot keeps one scheme for every axis a click colors the lines by. A heat matrix colors its cells by their
+     * values, which `@transform` names. Line charts and tables color no mark by value.
      */
     color?: string,
     /**
@@ -902,8 +910,8 @@ export interface PlotBase {
     /**
      * Color scheme of marks colored by categories: a categorical `scheme*` scheme, `schemeObservable10` by default.
      * The categories take the scheme's colors in the order they first appear, or in `colorMapDomain`'s order, and those
-     * past the scheme's last color take that one. A sequential or diverging `interpolate*` name is refused. Read by the
-     * Autark adapter; the deck.gl adapter ignores it.
+     * past the scheme's last color take that one. A sequential or diverging `interpolate*` name is refused. Parallel
+     * coordinates with `events` do not read it. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     categoricalColorMapInterpolator?: CategoricalColorMapInterpolator,
     /**
@@ -944,8 +952,9 @@ export interface PlotBase {
     /**
      * d3-format specifiers of the tick labels of the plot's axes, `[x, y]`: a scatter plot's x and y axes; a bar or line
      * chart's x axis, for labels that read as numbers, and its y axis; and every axis of numbers of parallel coordinates,
-     * which read only the first. Heat matrices and tables ignore it. Without it, `['~s', '~s']`. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * which read only the first. Heat matrices and tables ignore it. Without it, autk-plot writes a tick with an SI
+     * prefix from one up, `1.5k`, and as a decimal under one, `0.5`. Read by the Autark adapter; the deck.gl adapter
+     * ignores it.
      */
     tickFormats?: [x: TickFormat, y: TickFormat],
     /**
@@ -975,10 +984,10 @@ export interface PlotBase {
     mapRef?: string,
     /**
      * Rows selected when the plot is drawn, by their positions among the rows it draws, as `plot:selection` events and
-     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the bins that hold them),
-     * and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after `setPlotSelection`.
-     * No `plot:selection` event reports it. A run refuses a position past the plot's last row. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the part of each bin
+     * they make up), and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after
+     * `setPlotSelection`. No `plot:selection` event reports it. A run refuses a position past the plot's last row.
+     * Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     selection?: RowPosition[],
     /**
@@ -1089,7 +1098,10 @@ type GpgpuComputeBase = {
     workspace?: WorkspaceName,
     /** Name of the table the shader runs over, one invocation per feature. */
     dataRef: string,
-    /** Maps WGSL variable names to feature property paths. */
+    /**
+     * Maps WGSL variable names to feature property paths, or to `geometry`, each feature's geometry as autk-compute
+     * binds it.
+     */
     attributes: Record<string, string>,
     attributeArrays?: Record<string, number>,
     attributeMatrices?: Record<string, { rows: number | 'auto'; cols: number }>,
