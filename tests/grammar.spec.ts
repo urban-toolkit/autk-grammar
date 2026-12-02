@@ -1824,16 +1824,17 @@ test('draws the features a catchAllCategory gathers in its color of colorMapCate
     // the domain names. The squares valued 20 and 30 take the third color, which then covers two squares, about twice
     // the pixels of the square valued 0, while the square valued 10 keeps its own color.
     const palette = ['#e15759', '#4e79a7', '#59a14f'];
-    const thirdCoversTwo = async (domain: string[]) => {
+    // `layer` gives the layer's options over a catch-all 'other' on `v`; `colors` are the first three the layer draws in.
+    const thirdCoversTwo = async (layer: Partial<MapLayerSpec>, colors = palette) => {
         await runSpec(page, {
             data: [area, zones],
-            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, catchAllCategory: 'other', colorMapCategoryColors: palette }] },
+            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', catchAllCategory: 'other', ...layer }] },
         });
         // readMap reads the canvas in the frame that draws the map: the poll reads it again until the colors show.
         await expect.poll(async () => {
             const dataUrl = await page.evaluate(() => window.readMap('map0'));
             const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
-            const [first, second, third] = palette.map((color) => {
+            const [first, second, third] = colors.map((color) => {
                 const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
                 let count = 0;
                 for (let i = 0; i < png.data.length; i += 4) {
@@ -1843,14 +1844,18 @@ test('draws the features a catchAllCategory gathers in its color of colorMapCate
                 return count;
             });
             return first > 50 && second > 50 ? third / first : 0;
-        }, { message: `${palette[2]} on the squares valued 20 and 30, with the domain ${domain.join(', ')}` }).toBeGreaterThan(1.5);
+        }, { message: `${colors[2]} on the squares valued 20 and 30, with ${JSON.stringify(layer)}` }).toBeGreaterThan(1.5);
     };
     // Named in colorMapDomain, the catch-all takes its entry's color, the third: the squares valued 20 and 30 both fall
     // to it.
-    await thirdCoversTwo(['0', '10', 'other']);
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'], colorMapCategoryColors: palette });
     // Not named, it takes the last color, which also marks the domain's last entry: the square valued 20 by its value,
     // the square valued 30 by the catch-all.
-    await thirdCoversTwo(['0', '10', '20']);
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', '20'], colorMapCategoryColors: palette });
+    // A getFnv that starts with properties. names the same value, which the catch-all reads and relabels where autk-map
+    // reads it: read at properties.properties.v, every value was missing, and autk-map drew the numbers 20 and 30, which
+    // the domain does not name, in invalidValueColor.
+    await thirdCoversTwo({ getFnv: 'properties.v', colorMapDomain: ['0', '10', 'other'], colorMapCategoryColors: palette });
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.

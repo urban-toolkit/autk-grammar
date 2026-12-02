@@ -259,6 +259,14 @@ function checkWidthBy(layerRef: MapLayerSpec, layerId: string): void {
 }
 
 /**
+ * A layer's path to a feature property, as `getFnv` and `widthBy` give it, relative to the feature's `properties`: a
+ * path that starts with `properties.` names the property the rest of it names, as autk-map reads `getFnv`.
+ */
+function propertyPath(path: string): string {
+    return path.startsWith('properties.') ? path.slice('properties.'.length) : path;
+}
+
+/**
  * Sets the width of each line of a roads layer from the property `widthBy` names, as autk-map's widths by feature
  * (`polylinesWidthByComponent`): a line without a positive number there keeps the width autk-map gave its kind of road.
  * autk-map gives every polylines layer one width, which wins over widths by feature and which a layer cannot clear, so
@@ -272,7 +280,7 @@ function applyWidthBy(map: AutkMap, layerId: string, path: string, type: LayerTy
     const components = layer?.components ?? [];
     const widths = new Float32Array(components.length);
     widths.set(layer?.layerRenderInfo.polylinesWidthByComponent?.subarray(0, components.length) ?? []);
-    const relative = path.startsWith('properties.') ? path.slice('properties.'.length) : path;
+    const relative = propertyPath(path);
     let given = 0;
     components.forEach((component, position) => {
         const feature = data.features[component.featureIndex ?? position];
@@ -706,6 +714,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
                 const allowed = new Set(colorMapDomain);
+                // The value is read and relabeled where autk-map reads it, in the feature's properties, also from a
+                // getFnv that starts with properties.
+                const path = propertyPath(getFnv);
                 // Each feature is handed its label as a string, as colorMapDomain writes it. autk-map reads a color map
                 // of the layer's own colors by label only when the first value it samples is a string: from a number,
                 // it reads every value as a number, and the catch-all's label is none.
@@ -713,9 +724,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     ...data,
                     features: data.features.map((f: any) => {
                         const props = f.properties as Record<string, unknown>;
-                        const val = valueAtPath(props, getFnv);
+                        const val = valueAtPath(props, path);
                         const label = val === undefined || val === null || !allowed.has(String(val)) ? catchAllCategory : String(val);
-                        return { ...f, properties: setValueAtPath(props, getFnv, label) };
+                        return { ...f, properties: setValueAtPath(props, path, label) };
                     }),
                 };
                 effectiveDomain = allowed.has(catchAllCategory)
