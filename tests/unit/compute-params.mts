@@ -194,6 +194,56 @@ test("batched gives each polygon of a building the height and levels its part dr
     });
 });
 
+test("hands autk-compute a MultiLineString's lines as one line when an attribute reads its geometry by a path, and gives it back its own", async () => {
+    const roads: FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+            { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[0, 0], [1, 0], [2, 0]] } },
+            { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: [[[5, 5], [6, 5]], [[7, 5], [8, 6]]] } },
+        ],
+    };
+    // Each road's first point. A MultiLineString's geometry.coordinates.0 is its first line, which autk-compute packs as
+    // zeros, not a point.
+    const spec: ComputeSpec = {
+        dataRef: 'roads', attributes: { p: 'geometry.coordinates.0' }, attributeArrays: { p: 2 },
+        outputColumnName: 'out', wgslFunction: 'return p[0];',
+    };
+    const handed: FeatureCollection[] = [];
+    const fakeRun = async (p: { collection: FeatureCollection }) => {
+        handed.push(p.collection);
+        // As autk-compute does: a copy of each feature it was handed, its result under compute.
+        return { ...p.collection, features: p.collection.features.map((f) => ({ ...f, properties: { ...f.properties, compute: { out: 1 } } })) };
+    };
+    const out = await runCompute(spec, { roads }, fakeRun);
+    // A LineString is handed as it is; a MultiLineString as one line of its points, in their order, whose
+    // geometry.coordinates.0 is the road's first point.
+    assert.deepEqual(handed[0].features.map((f) => f.geometry), [
+        roads.features[0].geometry,
+        { type: 'LineString', coordinates: [[5, 5], [6, 5], [7, 5], [8, 6]] },
+    ]);
+    // The result holds each road's own geometry, and the input is not changed.
+    assert.deepEqual(out.features.map((f) => f.geometry), roads.features.map((f) => f.geometry));
+    assert.equal(roads.features[1].geometry.type, 'MultiLineString');
+    // With iterate 'all' too, one dispatch per feature of the iterated table.
+    const sun = fc([{ w: 1 }, { w: 2 }]);
+    handed.length = 0;
+    const each = await runCompute(
+        { ...spec, uniforms: { w: { fromFeature: { layer: 'sun', path: 'properties.w', iterate: 'all' } } } }, { roads, sun }, fakeRun,
+    );
+    assert.equal(handed.length, 2);
+    for (const collection of handed) assert.equal(collection.features[1].geometry.type, 'LineString');
+    assert.deepEqual(each.features.map((f) => f.geometry), roads.features.map((f) => f.geometry));
+
+    // A pass that also maps an attribute to geometry hands the table as it is: autk-compute's binding of the geometry
+    // keeps the lines of a MultiLineString apart.
+    handed.length = 0;
+    const bound = await runCompute({ ...spec, attributes: { p: 'geometry.coordinates.0', seg: 'geometry' } }, { roads }, fakeRun);
+    assert.equal(handed[0], roads);
+    assert.equal(handed[0].features[1].geometry.type, 'MultiLineString');
+    assert.deepEqual(bound.features.map((f) => f.geometry), roads.features.map((f) => f.geometry));
+    assert.equal(resolveComputeParams({ ...spec, attributes: { seg: 'geometry' } }, { roads }).collection, roads);
+});
+
 const box = (i: number) => [[i, 0], [i + 1, 0], [i + 1, 1]];
 const batchedValue = { v: { fromFeature: { layer: 'm', path: 'properties.v', iterate: 'batched' as const } } };
 const batchedBox = { o: { fromFeature: { layer: 'm', path: 'geometry.coordinates.0', iterate: 'batched' as const }, cols: 2 } };

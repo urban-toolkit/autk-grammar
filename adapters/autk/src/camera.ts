@@ -65,9 +65,10 @@ export function centerOnMap(map: AutkMap, center: [number, number]): [number, nu
 }
 
 /**
- * The ground of a map's terrain as autk-map raises it from a raster band (autk-core's `heightfieldFromRaster`): the band's
- * heights on a grid of `width` by `height` points from the raster's south-west corner, in the map's world, `cellSizeX` and
- * `cellSizeY` apart, a height that is not a finite number lying at 0. `lowest` is the lowest of them.
+ * The ground of a map's terrain as autk-map raises it from a raster band without its validation, as the map adapter
+ * asks (autk-core's `heightfieldFromRaster`): the band's own heights on a grid of `width` by `height` points from the
+ * raster's south-west corner, in the map's world, `cellSizeX` and `cellSizeY` apart, a height that is not a finite number
+ * lying at 0. `lowest` is the lowest of them.
  */
 type Ground = {
     values: ArrayLike<number>; width: number; height: number; originX: number; originY: number; cellSizeX: number; cellSizeY: number;
@@ -102,9 +103,9 @@ export function keepTerrainGround(map: AutkMap, raster: FeatureCollection, band:
 }
 
 /**
- * The height of `ground` at `[x, y]` of its map's world, as autk-map 4.1.1's terrain draws it (`terrainHeight` in its
- * terrain.vert.wgsl): between the four points of the grid around it, the point held within the grid up to its last cell
- * but one.
+ * The height of `ground` at `[x, y]` of its map's world, as autk-map's terrain draws it (`terrainHeight` in its
+ * height-lookup.wgsl, whose twin on the CPU is `heightAt` in its height-source.ts): a raster's heights are one level of
+ * them, read between the four points of the grid around it, the point held within the grid up to its last cell but one.
  */
 function heightOn(ground: Ground, x: number, y: number): number {
     const { values, width, height } = ground;
@@ -365,7 +366,7 @@ export function playCameraMotion(map: AutkMap, motion: CameraMotionStep[]): Came
     let view: Camera | undefined = map.camera;
     const steps = new CameraMotion();
     for (const step of motion) queueStep(steps, step);
-    // autk-core 4.1.1's CameraMotion asks for another frame at each frame of a step while the step's progress, its time so
+    // autk-core's CameraMotion asks for another frame at each frame of a step while the step's progress, its time so
     // far over its `durationMs`, which it reads at each frame, is below 1. A stopped tour gives each step a `durationMs` of
     // NaN, so the frame the playing step already asked for ends it, and the next step, which finds no camera as it starts,
     // ends the tour: a stopped tour asks for no more frames.

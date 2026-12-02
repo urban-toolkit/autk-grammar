@@ -8,7 +8,7 @@ import { AutkMap } from '@urban-toolkit/autk-map';
 import { TILE_SOURCES } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
@@ -508,11 +508,42 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
 }
 
 /**
+ * Why a map in a workspace of the CRS `crs` takes no terrain, or `undefined` when it takes one. autk-map raises a
+ * terrain in the CRS it was made with, which it reads with proj4.
+ *
+ * The grammar makes it in the workspace's CRS when autk-core's `isSupportedCrs` takes it (see `resolveMap`). autk-map
+ * refuses a terrain in such a CRS that is not projected, such as one in degrees, and divides a raster's heights by the
+ * CRS's meters to its unit, where the grammar's camera keeps them as the band gives them (see camera.ts): only a CRS in
+ * meters keeps the two alike. The map adapter refuses another before the map is made. autk-map bundles its own copy of
+ * autk-core and proj4, so a name registered with the autk-core package's `registerCrs` does not reach it, and the
+ * remedy named is a CRS both copies define.
+ *
+ * In a CRS `isSupportedCrs` refuses, such as EPSG:2263, autk-map is made in its default, EPSG:3395, in meters. With
+ * its validation off, it reads that CRS for a raster's terrain only for its meters to its unit, 1, so it raises the
+ * band's heights as they are, in the workspace's units, and places the raster by its bbox around the layers' origin,
+ * both in the workspace's units too: the ground rises under the layers as the grammar's camera measures it. Such a
+ * terrain is taken, and `crsMetresPerUnit`, whose proj4 throws on such a CRS, is not asked.
+ */
+function terrainCrsRefusal(crs: string): string | undefined {
+    if (!isSupportedCrs(crs))
+        return undefined;
+    const metresPerUnit = crsMetresPerUnit(crs);
+    if (metresPerUnit !== 1)
+        return `terrain needs the map's workspace in a projected CRS in meters, and ${crs}, its CRS, ${metresPerUnit === null ? 'is not projected' : `measures ${metresPerUnit} m to its unit`}: set the workspace's coordinateFormat to a projected CRS in meters, such as EPSG:3395, autk-db's default.`;
+    return undefined;
+}
+
+/**
  * Raises the map's ground to the heights of a raster band, through autk-map's `loadTerrain`, once its layers are
  * loaded. autk-map drapes the flat layers over the ground the raster covers, and the view is fitted to that ground with
  * autk-map's `resetCamera`, which in terrain mode frames the heights: autk-map 4.1.1 also frames them as it enables the
  * terrain, while Autark's main keeps the view the map's layers set. It refuses a `dataRef` that names no raster table of
  * the map's workspace, and a `band` that names none of several bands.
+ *
+ * The heights are the band's own, a cell without a value at 0, as the grammar's ground, which its camera and tours are
+ * measured from (`keepTerrainGround`), holds them: autk-map is handed `validation: false`. Its validation, on by
+ * default, would fill a cell without a value from the nearest cell with one, and rewrite the heights it takes for
+ * outliers.
  */
 async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, index: number): Promise<void> {
     const refuse = (message: string) => new Error(`Map ${index}: terrain ${message}`);
@@ -524,7 +555,7 @@ async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, 
     const collection = await context.getRaster(terrain.dataRef) as unknown as FeatureCollection;
     const band = rasterBand(collection, terrain.band, (message) => refuse(`band ${message}`));
     try {
-        map.loadTerrain({ source: { collection, property: band } });
+        map.loadTerrain({ source: { collection, property: band }, validation: false });
         map.resetCamera();
     } catch (error) {
         throw refuse(`"${terrain.dataRef}": ${error instanceof Error ? error.message : String(error)}`);
@@ -552,10 +583,9 @@ function drawnRowKeys(map: AutkMap, layerId: string, keys: readonly string[], ke
  * Puts the origin of a map whose first layer is a raster at the middle of the raster, before autk-map loads it, so a
  * map that draws a raster alone, such as a heatmap, draws it. autk-map draws every layer of a map from one origin, the
  * middle of the geometries of the first collection it loads. A raster's one feature has no geometry, so autk-map
- * before urban-toolkit/autark#125 (`resolveCollectionBounds`, on autark's main since 11-11, not released) put the
- * origin at [0, 0], thousands of kilometres from the raster, and drew an empty canvas. The raster's `bbox` is handed to
- * autk-map as a polygon, whose middle any autk-map takes as the origin, as #125 takes the raster's own. This can go
- * once the grammar's autk-map has #125.
+ * before urban-toolkit/autark#125 put the origin at [0, 0], thousands of kilometres from the raster, and drew an empty
+ * canvas. The autk-map that `next` pins has #125 (`resolveCollectionBounds`), which reads a raster by its `bbox`, so
+ * there this call sets the origin and bounds autk-map would set itself. It can go once package.json names autk 5.0.0.
  */
 function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
     if(map.layerManager.hasOrigin) return;
@@ -768,12 +798,22 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(!(canvas instanceof HTMLCanvasElement))
                     throw new Error("Target for map is not a canvas: "+targets.map);
 
-                // The map draws in the CRS of its workspace, which autk-map takes only as the map is made.
+                // The map draws its layers in the CRS of its workspace, which autk-map takes only as the map is made.
                 await enterWorkspace(context, spec.workspace);
-                // Refused before the map is made, as the camera is.
-                checkBasemapCrs(spec, context.getWorkspaceConfiguration().crs, index);
+                const crs = context.getWorkspaceConfiguration().crs;
+                // Refused before the map is made, so a refused basemap or terrain leaves nothing on the page.
+                checkBasemapCrs(spec, crs, index);
+                const refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
+                if(refusedTerrain)
+                    throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
+                // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
+                // by longitude and latitude and to reproject a collection handed with a sourceCrs, neither of which the
+                // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
+                // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
+                // draw as in any CRS.
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
-                const map = new AutkMap(canvas, { crs: context.getWorkspaceConfiguration().crs, showUi: spec.showUi !== false });
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.

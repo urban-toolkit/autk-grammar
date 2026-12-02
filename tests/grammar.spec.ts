@@ -1569,8 +1569,9 @@ function pickAt(page: Page, plotId: string, [lon, lat]: [number, number]) {
 const spotAt = (id: number): [number, number] => [-73.984 + (id % 3) * 0.004, 40.751 + Math.floor(id / 3) * 0.004];
 
 test('drops a hidden point a double click picks from map:picking and from the plot linked to its layer', async ({ page }) => {
-    // autk-map's picking pass draws every point of a points layer, the hidden ones too, so a double click where hidden
-    // spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its row.
+    // autk-map 4.1.1's picking pass drew every point of a points layer, the hidden ones too, so a double click where
+    // hidden spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its
+    // row, until the grammar dropped it. On Autark's main the picking pass skips hidden points.
     await runSpec(page, {
         data: [area, spots],
         map: { layerRefs: [{ dataRef: 'spots', title: 'Spots', isPick: true, skippedComps: [0] }] },
@@ -1581,8 +1582,9 @@ test('drops a hidden point a double click picks from map:picking and from the pl
 
     // A shown spot is picked, and its row selected.
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
-    // The hidden spot is not. autk-map 4.1.1 picked nothing there and kept the spots picked before, which the pick
-    // reported; Autark's main passes over a hidden point, so the double click lands on no feature and clears the pick.
+    // The hidden spot is not. autk-map 4.1.1 picked it, and the grammar dropped it, so the pick reported the spots
+    // picked before; on Autark's main the picking pass skips hidden points, so the double click lands on no feature
+    // and clears the pick.
     expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [], plotted: [] });
 });
 
@@ -1614,6 +1616,14 @@ test('drops the picks of the features a layer hides when the pick is made, thoug
     expect((await layerById(page)).Spots.skippedIds).toEqual([4]);
     // Hidden, spot 4 is not picked: the double click lands on no feature and clears the pick (see above).
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [], plotted: [] });
+
+    // Spot 4 picked while shown, then hidden: autk-map keeps it picked, so the next pick, of spot 1, reports both, and
+    // the grammar drops spot 4 from map:picking and from the plot.
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([]));
+    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([4]));
+    expect((await layerById(page)).Spots).toMatchObject({ skippedIds: [4], highlightedIds: [4] });
+    expect(await pickAt(page, 'p', spotAt(1))).toEqual({ reported: [1], plotted: [1] });
 });
 
 test('draws each line of a roads layer as wide as widthBy says, and a line without a width as wide as its kind of road', async ({ page }) => {
@@ -3549,10 +3559,12 @@ test('raises a map on the heights of the raster band its terrain names, and refu
     await runSpec(page, withTerrain());
     expect(await terrainOf()).toBeNull();
 
-    // The first band by default: the ground's heights run over that band's values.
+    // The first band by default: the ground's heights run over that band's values. autk-map is handed validation: false,
+    // so they are the band's own, as the grammar's camera reads them: its validation, on by default, fills a cell without
+    // a value from its nearest valid cell and rewrites the heights it takes for outliers.
     await runSpec(page, withTerrain({ dataRef: 'lst' }));
     const first = await terrainOf();
-    expect(first).toMatchObject({ band: 'band_1', width: 22, height: 15 });
+    expect(first).toMatchObject({ band: 'band_1', validation: false, width: 22, height: 15 });
     expect(first!.minHeight).toBeCloseTo(first!.bandMin, 4);
     expect(first!.maxHeight).toBeCloseTo(first!.bandMax, 4);
     // autk-map fits the view to the ground: it looks at the middle of the raster.
@@ -3834,6 +3846,73 @@ test('stores the tables of each workspace in the CRS and on the grid its workspa
         expect(Math.abs(origin[0] - x), `${name} origin x`).toBeLessThan(2);
         expect(Math.abs(origin[1] - y), `${name} origin y`).toBeLessThan(2);
     }
+    // Each map is made in the CRS of its workspace, which autk-core knows here.
+    expect(await page.evaluate(() => window.grammar.maps.map((map) => map.workspaceCrs))).toEqual(['EPSG:3857', 'EPSG:3857', 'EPSG:3395']);
+});
+
+test('draws the layers of a map in a workspace whose CRS autk-core does not know, EPSG:2263, as autk-db stores them', async ({ page }) => {
+    // autk-map throws on a CRS autk-core's proj4 does not know, and the grammar handed it every workspace's CRS, so a map
+    // in EPSG:2263, New York's state plane in US survey feet, which autk-db transforms tables to through DuckDB, was
+    // refused. autk-map is handed none such: it keeps its default, which a map without a terrain does not read.
+    await runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', color: '#d62728' }] },
+    });
+    // autk-db stores the zones in feet of the state plane, from about 987,000 to 991,200 east and 212,500 to 213,600
+    // north: far from the meters of World Mercator, about -8,236,000 east and 4,975,000 north.
+    const extents = await page.evaluate(() => window.featureExtents('zones'));
+    expect(extents).toHaveLength(4);
+    for (const [west, south, east, north] of extents) {
+        expect(west, 'west, in feet').toBeGreaterThan(985_000);
+        expect(east, 'east, in feet').toBeLessThan(993_000);
+        expect(south, 'south, in feet').toBeGreaterThan(211_000);
+        expect(north, 'north, in feet').toBeLessThan(215_000);
+    }
+    // The map draws them as they are stored: its origin is the middle of the zones' extent, and they show in red.
+    const side = (i: number, pick: (...values: number[]) => number) => pick(...extents.map((extent) => extent[i]));
+    const [x, y] = [(side(0, Math.min) + side(2, Math.max)) / 2, (side(1, Math.min) + side(3, Math.max)) / 2];
+    const origin = await page.evaluate(() => window.mapOrigin('map0'));
+    expect(Math.abs(origin[0] - x), 'origin x, in feet').toBeLessThan(2);
+    expect(Math.abs(origin[1] - y), 'origin y, in feet').toBeLessThan(2);
+    expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe('EPSG:3395');
+    expect(await pixelsIn(page, '#d62728', 'zones in EPSG:2263')).toBeGreaterThan(400);
+});
+
+test("raises a terrain in a workspace whose CRS autk-core does not know on the band's own heights, and refuses one whose CRS is not projected, naming the map, before the map is made", async ({ page }) => {
+    // autk-map raises a terrain in the CRS it was made with, and is made in no CRS autk-core does not know, such as
+    // EPSG:2263: it keeps World Mercator, its default, in meters, which it reads for a raster's terrain only for its
+    // meters to its unit, 1. So it raises the band's heights as they are, in the workspace's units, as the grammar's
+    // camera reads them, under layers placed in those units too. In a CRS of degrees, such as EPSG:4326, autk-map
+    // refuses a terrain with a message that names no map.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem',
+        geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column, row) => 10 * (column + row)),
+    };
+    const inWorkspace = (coordinateFormat: string, precisionGrid: number, spec: UrbanSpec): UrbanSpec =>
+        ({ workspaces: [{ coordinateFormat, precisionGrid }], ...spec });
+    const underZones: UrbanSpec = { data: [area, zones, dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'zones' }] } };
+    const leftOnPage = () => page.evaluate(() => ({
+        maps: window.grammar.maps.length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi, #stage #autkMapSubMenu, #stage #autkMapLegend').length,
+    }));
+    // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
+    await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS in meters, and EPSG:4326, its CRS, is not projected");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+
+    // In EPSG:2263, New York's state plane in feet, the map is made in World Mercator, and the ground rises to the
+    // band's own heights, 0 to 60, read in feet.
+    await runSpec(page, inWorkspace('EPSG:2263', 0.01, underZones));
+    const inFeet = await page.evaluate(() => window.terrain('map0'));
+    expect(inFeet).toMatchObject({ band: 'band_1', bandMin: 0, bandMax: 60, validation: false, width: 4, height: 4 });
+    expect(inFeet!.minHeight).toBeCloseTo(inFeet!.bandMin, 4);
+    expect(inFeet!.maxHeight).toBeCloseTo(inFeet!.bandMax, 4);
+    expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe('EPSG:3395');
+
+    // The same terrain in World Mercator, autk-db's default, raises the ground.
+    await runSpec(page, inWorkspace('EPSG:3395', 0.01, underZones));
+    expect(await page.evaluate(() => window.terrain('map0'))).toMatchObject({ band: 'band_1', width: 4, height: 4 });
 });
 
 test("gives in workspaceCrs the CRS of the last run's default workspace, the one the spec's workspaces set for it", async ({ page }) => {
