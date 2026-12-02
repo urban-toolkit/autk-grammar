@@ -5,7 +5,8 @@ import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
 import { DrawnLayers, LayerExports, exportKey, exportOf, exportOptions, mapIdOf, osmElementsOf } from '../drawn';
 import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
-import type { LayerRenderInfo, MapStyleShape } from '@urban-toolkit/autk-map';
+import { TILE_SOURCES } from '@urban-toolkit/autk-map';
+import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
 import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
@@ -29,6 +30,57 @@ function checkLayerIds(spec: MapSpec, index: number): void {
             throw new Error(`Map ${index} draws two layers with the id "${id}". A layer's id is its title, else its dataRef: give each layer of a map its own title.`);
         ids.add(id);
     }
+}
+
+const DEFAULT_BASEMAP_TITLE = 'Basemap';
+
+/** The title a basemap has in the layer list, which no layer of the map may share. */
+function basemapTitleOf(spec: MapSpec): string {
+    return spec.basemap?.title ?? DEFAULT_BASEMAP_TITLE;
+}
+
+/**
+ * The tile source of a map's basemap: a preset by name, or the source the spec gives. Refuses a name that is not a
+ * preset, and a title another layer of the map has.
+ */
+function basemapSource(spec: MapSpec, index: number): TileSource {
+    const basemap = spec.basemap!;
+    const title = basemapTitleOf(spec);
+    if (spec.layerRefs.some((layerRef) => layerIdOf(layerRef) === title))
+        throw new Error(`Map ${index}: the basemap's title "${title}" is also a layer's. Give the basemap a title of its own.`);
+    if (typeof basemap.source !== 'string') return basemap.source as TileSource;
+    const preset = (TILE_SOURCES as Record<string, TileSource>)[basemap.source];
+    if (!preset)
+        throw new Error(`Map ${index}: "${basemap.source}" is not a basemap preset (${Object.keys(TILE_SOURCES).join(', ')}).`);
+    return preset;
+}
+
+/**
+ * Refuses a basemap on a map whose workspace is in a CRS autk-core does not know (`isSupportedCrs`). autk-map places the
+ * tiles in the map's CRS, which is the workspace's only when autk-core knows it: proj4's own codes, such as EPSG:4326,
+ * EPSG:3857 and the UTM zones, and EPSG:3395. autk-map bundles its own copy of autk-core and proj4, so a name registered
+ * with the autk-core package's `registerCrs` does not reach it, and the remedy named is a CRS both copies define.
+ */
+function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
+    const known: boolean = isSupportedCrs(crs);
+    if (spec.basemap && !known)
+        throw new Error(`Map ${index}: autk-core does not know ${crs}, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`);
+}
+
+/**
+ * Draws a map's basemap with autk-map's `loadTiles`, once the map's layers and terrain are loaded. autk-map places the
+ * tiles from the map's origin, which the first layer it loads sets, else the terrain. It loads no tiles on a map without
+ * one, nor from a source it refuses, such as a `urlTemplate` without `{y}`: it logs why on the console and goes on. So a
+ * basemap on a map that draws neither is refused, and so is one autk-map did not load.
+ */
+function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
+    const title = basemapTitleOf(spec);
+    const source = basemapSource(spec, index);
+    if (!map.layerManager.hasOrigin)
+        throw new Error(`Map ${index}: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.`);
+    map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
+    if (!map.getTileStats(title))
+        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.`);
 }
 
 function hexColor(value: string, key: string, layerId: string): ColorRGB {
@@ -749,15 +801,17 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // The map draws its layers in the CRS of its workspace, which autk-map takes only as the map is made.
                 await enterWorkspace(context, spec.workspace);
                 const crs = context.getWorkspaceConfiguration().crs;
-                // Refused before the map is made, so a refused terrain leaves nothing on the page.
+                // Refused before the map is made, so a refused basemap or terrain leaves nothing on the page.
+                checkBasemapCrs(spec, crs, index);
                 const refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
                 // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
-                // by longitude and latitude, for tiles and to reproject a collection handed with a sourceCrs, none of
-                // which the grammar asks of it, and for a terrain, whose heights keep the workspace's units in EPSG:3395
-                // (see terrainCrsRefusal), so the layers and a terrain draw as in any CRS.
+                // by longitude and latitude and to reproject a collection handed with a sourceCrs, neither of which the
+                // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
+                // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
+                // draw as in any CRS.
                 // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
                 const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
 
@@ -771,6 +825,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     drawn = await loadLayers(map, context, spec);
                     if(spec.terrain)
                         await loadTerrain(map, context, spec.terrain, index);
+                    // The tiles need the map origin, which the first layer of a table sets, else the terrain.
+                    if(spec.basemap)
+                        loadBasemap(map, spec, index);
                     showLegendOf(map, spec);
                     // The point the camera looks at, in the CRS of the map's workspace, which is current here.
                     if(spec.camera?.center)

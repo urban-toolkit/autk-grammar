@@ -722,6 +722,171 @@ test('refuses two layers with one id in a map, and takes one title in two maps',
     expect((await mapLayers(page, 'map1')).map((layer) => layer.id)).toEqual(['Same']);
 });
 
+test('draws a basemap of web map tiles under the layers, from a preset or a source of its own, and refuses a name that is not a preset or a title a layer has', async ({ page }) => {
+    // The tiles come from a route, not the network: one 256-pixel PNG for every tile asked for.
+    const tile = new PNG({ width: 256, height: 256 });
+    tile.data.fill(200);
+    const tileBody = PNG.sync.write(tile);
+    const asked: string[] = [];
+    await page.route(/^https:\/\/(tile\.openstreetmap\.org|tiles\.example\.test)\//, (route) => {
+        asked.push(new URL(route.request().url()).host);
+        return route.fulfill({ status: 200, contentType: 'image/png', body: tileBody });
+    });
+
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'openStreetMap', title: 'Streets', opacity: 0.5 } },
+    });
+    const preset = await mapLayers(page);
+    expect(preset.map((layer) => [layer.id, layer.type])).toContainEqual(['Streets', 'tiles']);
+    expect(preset.map((layer) => layer.id)).toContain('zones');
+    await expect.poll(() => asked.includes('tile.openstreetmap.org')).toBe(true);
+
+    // Without a title the basemap is "Basemap" in the layer list.
+    await runSpec(page, {
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
+        },
+    });
+    expect((await mapLayers(page)).map((layer) => [layer.id, layer.type])).toContainEqual(['Basemap', 'tiles']);
+    await expect.poll(() => asked.includes('tiles.example.test')).toBe(true);
+
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'cartoLight' as 'openStreetMap' } },
+    })).rejects.toThrow('Map 0: "cartoLight" is not a basemap preset (esriWorldImagery, openStreetMap, osmLight, osmDark).');
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'openStreetMap', title: 'zones' } },
+    })).rejects.toThrow('Map 0: the basemap\'s title "zones" is also a layer\'s.');
+});
+
+/** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
+function tileOf([r, g, b]: readonly number[]): Buffer {
+    const tile = new PNG({ width: 256, height: 256 });
+    for (let i = 0; i < tile.data.length; i += 4) tile.data.set([r, g, b, 255], i);
+    return PNG.sync.write(tile);
+}
+
+/** The tile of zoom `z` of the web map tile grid that holds a point given in degrees, as `[z, x, y]`. */
+function tileAt(lon: number, lat: number, z: number): number[] {
+    const n = 2 ** z;
+    const phi = (lat * Math.PI) / 180;
+    return [z, Math.floor(((lon + 180) / 360) * n), Math.floor(((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * n)];
+}
+
+/**
+ * The share of the pixels of the map on #map0, or on #canvasId, drawn in `[r, g, b]`, give or take 8 in each channel, read
+ * in the animation frame that draws the map (window.readMap).
+ */
+async function shareIn(page: Page, [r, g, b]: readonly number[], canvasId = 'map0'): Promise<number> {
+    const dataUrl = await page.evaluate((id) => window.readMap(id), canvasId);
+    const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+    let count = 0;
+    for (let i = 0; i < png.data.length; i += 4) {
+        if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) count++;
+    }
+    return count / (png.width * png.height);
+}
+
+test('draws a basemap in the CRS of its workspace, Web Mercator or a UTM zone, its tiles where its layers are', async ({ page }) => {
+    // Every tile is one opaque color that neither the map's background nor its layer has, from a route, not the network.
+    // Each run's tiles have a path of their own, so a tile the run before asked for late is not counted. autk-map fetches
+    // tiles in CORS mode.
+    const magenta = [255, 0, 255];
+    const tile = tileOf(magenta);
+    const asked = new Map<string, number[][]>();
+    await page.route('https://tiles.example.test/**', (route) => {
+        const [run, ...zxy] = new URL(route.request().url()).pathname.slice(1).replace(/\.png$/, '').split('/');
+        asked.set(run, [...(asked.get(run) ?? []), zxy.map(Number)]);
+        return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile });
+    });
+
+    for (const [crs, run] of [['EPSG:3857', 'web'], ['EPSG:32618', 'utm']]) {
+        await runSpec(page, {
+            workspaces: [{ coordinateFormat: crs, precisionGrid: 0.01 }],
+            data: [area, zones],
+            map: {
+                layerRefs: [{ dataRef: 'zones' }],
+                basemap: { source: { urlTemplate: `https://tiles.example.test/${run}/{z}/{x}/{y}.png`, attribution: 'Example tiles' } },
+            },
+        });
+        // autk-map draws the map, and its tile layer, in the workspace's CRS.
+        expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe(crs);
+        // Every tile in view is drawn from its own image, none from a coarser tile's while it loads: none is missing.
+        await expect.poll(() => page.evaluate(() => {
+            const stats = window.grammar.maps[0].getTileStats('Basemap');
+            return stats && stats.selectedTiles > 0 ? stats.selectedTiles - stats.readyTiles : null;
+        }), `${crs}: the tiles in view not loaded yet`).toBe(0);
+        // The tiles of the finest zoom asked for are those the camera looks at, around the middle of the zones: the tile
+        // that holds that middle is one of them. Tiles placed in another CRS would lie tens of kilometers away.
+        const tiles = asked.get(run) ?? [];
+        const finest = Math.max(...tiles.map(([z]) => z));
+        expect(tiles, `${crs}: the tiles asked for`).toContainEqual(tileAt(-73.9825, 40.7515, finest));
+        // The tiles cover the map but for the zones drawn over them.
+        await expect.poll(() => shareIn(page, magenta), `${crs}: the share of the map in the tiles' color`).toBeGreaterThan(0.5);
+    }
+});
+
+test('refuses a basemap on a map that draws no layer and no terrain, and drapes one over a terrain without a layer', async ({ page }) => {
+    // The tiles come from a route, not the network. autk-map fetches tiles in CORS mode.
+    const tile = tileOf([255, 0, 255]);
+    await page.route('https://tiles.example.test/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+
+    // autk-map places the tiles from the map's origin, which a map that draws no layer and no terrain does not have: it
+    // logged that it loads no tiles, and the run drew the map without them.
+    await expect(runSpec(page, { data: [area], map: { layerRefs: [], basemap } }))
+        .rejects.toThrow('Map 0: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.');
+
+    // A terrain sets the origin of a map without a layer, and the tiles are draped over it.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem', geotiffFileUrl: geotiffUrl(9, 9, [-73.99, 40.75, -73.97, 40.765], (column, row) => 10 + column + row),
+    };
+    await runSpec(page, { data: [dem], map: { layerRefs: [], terrain: { dataRef: 'dem' }, basemap } });
+    expect((await mapLayers(page)).map((layer) => [layer.id, layer.type])).toEqual([['Basemap', 'tiles']]);
+    expect(await page.evaluate(() => window.terrain('map0'))).not.toBeNull();
+    await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTileStats('Basemap')?.readyTiles ?? 0), 'tiles loaded over the terrain')
+        .toBeGreaterThan(0);
+});
+
+test('refuses a basemap autk-map does not load, from a source whose urlTemplate has no {y}', async ({ page }) => {
+    // autk-map refuses the source and asks for no tile; were one asked for, a route would answer it, not the network.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    const errors: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error') errors.push(message.text());
+    });
+
+    // autk-map logged why it loaded no tiles, and the run drew the map without them.
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow('Map 0: autk-map did not load the basemap "Basemap": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.');
+    await expect.poll(() => errors.join('\n')).toContain('Layer "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
+});
+
+test("refuses a basemap on a map whose workspace is in a CRS autk-core does not know, New York's State Plane", async ({ page }) => {
+    // Refused before the map is made, so no tile is asked for; were one asked for, a route would answer it, not the
+    // network. autk-db stores the tables in EPSG:2263, which its PROJ knows, and autk-core's proj4 does not: autk-map
+    // could not draw the tiles in it.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    await expect(runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.");
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],
