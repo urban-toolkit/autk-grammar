@@ -654,15 +654,16 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
                 const allowed = new Set(colorMapDomain);
+                // Each feature is handed its label as a string, as colorMapDomain writes it. autk-map reads a color map
+                // of the layer's own colors by label only when the first value it samples is a string: from a number,
+                // it reads every value as a number, and the catch-all's label is none.
                 thematicData = {
                     ...data,
                     features: data.features.map((f: any) => {
                         const props = f.properties as Record<string, unknown>;
                         const val = valueAtPath(props, getFnv);
-                        if(val === undefined || val === null || !allowed.has(String(val))) {
-                            return { ...f, properties: setValueAtPath(props, getFnv, catchAllCategory) };
-                        }
-                        return f;
+                        const label = val === undefined || val === null || !allowed.has(String(val)) ? catchAllCategory : String(val);
+                        return { ...f, properties: setValueAtPath(props, getFnv, label) };
                     }),
                 };
                 effectiveDomain = allowed.has(catchAllCategory)

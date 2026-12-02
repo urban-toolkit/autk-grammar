@@ -1654,6 +1654,40 @@ test('draws each category of a layer in the colorMapCategoryColors it gives, and
         .rejects.toThrow('Layer "heatmap": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.');
 });
 
+test('draws the features a catchAllCategory gathers in its color of colorMapCategoryColors, when the values are numbers', async ({ page }) => {
+    // `zones` holds the numbers 0, 10, 20 and 30, west to east, and autk-map reads the values by the first, 0, a number
+    // the domain names. The squares valued 20 and 30 take the third color, which then covers two squares, about twice
+    // the pixels of the square valued 0, while the square valued 10 keeps its own color.
+    const palette = ['#e15759', '#4e79a7', '#59a14f'];
+    const thirdCoversTwo = async (domain: string[]) => {
+        await runSpec(page, {
+            data: [area, zones],
+            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, catchAllCategory: 'other', colorMapCategoryColors: palette }] },
+        });
+        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the colors show.
+        await expect.poll(async () => {
+            const dataUrl = await page.evaluate(() => window.readMap('map0'));
+            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+            const [first, second, third] = palette.map((color) => {
+                const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+                let count = 0;
+                for (let i = 0; i < png.data.length; i += 4) {
+                    if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8)
+                        count++;
+                }
+                return count;
+            });
+            return first > 50 && second > 50 ? third / first : 0;
+        }, { message: `${palette[2]} on the squares valued 20 and 30, with the domain ${domain.join(', ')}` }).toBeGreaterThan(1.5);
+    };
+    // Named in colorMapDomain, the catch-all takes its entry's color, the third: the squares valued 20 and 30 both fall
+    // to it.
+    await thirdCoversTwo(['0', '10', 'other']);
+    // Not named, it takes the last color, which also marks the domain's last entry: the square valued 20 by its value,
+    // the square valued 30 by the catch-all.
+    await thirdCoversTwo(['0', '10', '20']);
+});
+
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
 const scheme = (name: string) => name as unknown as ColorMapInterpolator;
 function heatmapWith(options: Partial<MapLayerSpec>): UrbanSpec {
