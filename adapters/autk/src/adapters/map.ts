@@ -13,7 +13,7 @@ import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } 
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
-import { HEX_COLOR, buildDomainSpec, colorMapRangeRefusal } from '../color-keys';
+import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter } from '../camera';
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
@@ -114,7 +114,7 @@ function colorsByValue(layerRef: MapLayerSpec, type: LayerType): boolean {
         return layerRef.colorMapInterpolator != null || layerRef.colorMapRange != null || layerRef.colorMapCenter != null
             || layerRef.colorMapReverse === true || layerRef.legend === true;
     if (layerRef.color != null) return false;
-    return layerRef.colorMapInterpolator != null || layerRef.getFnv != null;
+    return layerRef.colorMapInterpolator != null || layerRef.colorMapCategoryColors != null || layerRef.getFnv != null;
 }
 
 /** A raster band's values, as autk-map reads them. */
@@ -195,6 +195,16 @@ function checkColorMapRange(layerRef: MapLayerSpec): void {
     const center = layerRef.colorMapCenter;
     if (center != null && (center < low || center > high))
         throw refuse(`colorMapCenter (${center}) must lie within colorMapRange [${low}, ${high}].`);
+}
+
+/**
+ * Refuses `colorMapCategoryColors` that are not `#rrggbb`, that do not pair one to one with `colorMapDomain`, or that
+ * come with a `colorMapInterpolator`, as `categoryColorsRefusal` reads them.
+ */
+function checkCategoryColors(layerRef: MapLayerSpec): void {
+    const refusal = categoryColorsRefusal(layerRef.colorMapCategoryColors, layerRef.colorMapDomain, layerRef.colorMapInterpolator);
+    if (refusal)
+        throw new Error(`Layer "${layerIdOf(layerRef)}": ${refusal}`);
 }
 
 /** The colors a style of the spec's own gives, all of which autk-map's `setCustomStyle` takes. */
@@ -629,6 +639,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const elements = layerRef.osmElements === true && computeCache?.has(key) ? await osmElementsOf(context, name, key, exports) : undefined;
             const type     = drawnType(layerRef, ((elements ? undefined : computeTypes?.get(key)) ?? tableToTypeMap[name]) as LayerType | undefined, layerId);
             const getFnv   = layerRef.getFnv;
+            // A layer's own colors color the categories of a vector layer; a raster is colored by a scheme.
+            if(type === 'raster' && layerRef.colorMapCategoryColors !== undefined)
+                throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
 
             const rawData = elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection
@@ -693,15 +706,16 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
                 const allowed = new Set(colorMapDomain);
+                // Each feature is handed its label as a string, as colorMapDomain writes it. autk-map reads a color map
+                // of the layer's own colors by label only when the first value it samples is a string: from a number,
+                // it reads every value as a number, and the catch-all's label is none.
                 thematicData = {
                     ...data,
                     features: data.features.map((f: any) => {
                         const props = f.properties as Record<string, unknown>;
                         const val = valueAtPath(props, getFnv);
-                        if(val === undefined || val === null || !allowed.has(String(val))) {
-                            return { ...f, properties: setValueAtPath(props, getFnv, catchAllCategory) };
-                        }
-                        return f;
+                        const label = val === undefined || val === null || !allowed.has(String(val)) ? catchAllCategory : String(val);
+                        return { ...f, properties: setValueAtPath(props, getFnv, label) };
                     }),
                 };
                 effectiveDomain = allowed.has(catchAllCategory)
@@ -723,15 +737,21 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // in its config, where the updateThematic below reads it.
             const range = layerRef.colorMapRange;
             const rasterScale = type === 'raster' && (range != null || layerRef.colorMapCenter != null || layerRef.colorMapReverse === true);
-            if(layerRef.colorMapInterpolator || rasterScale || range) {
-                const colormapConfig: ColorMapConfig = {
-                    // urban-grammar ColorMapInterpolator values are string-compatible
-                    // with autk-core ColorMapInterpolator at runtime
-                    interpolator: (layerRef.colorMapInterpolator as unknown as ColorMapConfig['interpolator'] | undefined)
-                        ?? map.layerManager.searchByLayerId(layerId)?.layerRenderInfo.colormap.config.interpolator
-                        ?? ColorMapInterpolator.SEQ_REDS,
-                    domainSpec: buildDomainSpec(layerRef.normalization, effectiveDomain),
-                };
+            // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
+            // raster layer is refused them above.
+            const categoryColors = layerRef.colorMapCategoryColors;
+            if(layerRef.colorMapInterpolator || categoryColors || rasterScale || range) {
+                const domainSpec = buildDomainSpec(layerRef.normalization, effectiveDomain);
+                const colormapConfig: ColorMapConfig = categoryColors
+                    ? { type: 'categorical', colors: categoryColors as ColorHEX[], domainSpec }
+                    : {
+                        // urban-grammar ColorMapInterpolator values are string-compatible
+                        // with autk-core ColorMapInterpolator at runtime
+                        interpolator: (layerRef.colorMapInterpolator as unknown as ColorMapInterpolator | undefined)
+                            ?? map.layerManager.searchByLayerId(layerId)?.layerRenderInfo.colormap.config.interpolator
+                            ?? ColorMapInterpolator.SEQ_REDS,
+                        domainSpec,
+                    };
                 let domain: number[] | undefined;
                 if(rasterScale)
                     domain = rasterScaleDomain(bandValues(data, band), colormapConfig, layerRef.colorMapCenter, layerRef.colorMapReverse, range);
@@ -771,6 +791,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 checkLayerIds(spec, index);
                 for(const layerRef of spec.layerRefs) {
                     checkColorMapRange(layerRef);
+                    checkCategoryColors(layerRef);
                     checkPointSize(layerRef.pointSize, layerIdOf(layerRef));
                     if(layerRef.skippedComps !== undefined)
                         checkPositions(layerRef.skippedComps, 'skippedComps', layerIdOf(layerRef));

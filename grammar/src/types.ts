@@ -530,7 +530,7 @@ export type RasterTransferFunction = {
 /**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -590,6 +590,15 @@ export type MapLayerSpec = {
     legend?: boolean,
     /** Color scheme used when `isColorMap` is set. */
     colorMapInterpolator?: ColorMapInterpolator,
+    /**
+     * The layer's own colors for a categorical value, as `#rrggbb`, one per entry of `colorMapDomain` and in its
+     * order: the first color marks the first category. They take the place of a scheme, in the map and in its legend,
+     * so a map can color a layer by `getFnv` in a fixed palette, for example one color per land-use class.
+     * It needs `colorMapDomain` with as many entries, and it cannot be set with `colorMapInterpolator`. Read by the
+     * Autark adapter for vector layers: a run refuses it on a raster layer. The deck.gl adapter ignores it.
+     * @minItems 1
+     */
+    colorMapCategoryColors?: HexColor[],
     /**
      * Ends of the layer's color scale, as `[low, high]` with low less than high. The layer is colored over this
      * range instead of its own lowest and highest values, so layers that set the same range color the same value

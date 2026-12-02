@@ -1752,6 +1752,107 @@ test('refuses a colorMapRange that is not [low, high] with low below high, with 
     await refused({ colorMapRange: [0, 10], colorMapCenter: -1 }, 'colorMapCenter (-1) must lie within colorMapRange [0, 10].');
 });
 
+test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain or that a raster layer sets', async ({ page }) => {
+    // `zones` is four squares valued 0, 10, 20 and 30: each takes the color its value's place in the domain gives.
+    const colors = ['#e15759', '#4e79a7', '#59a14f', '#b07aa1'];
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: ['0', '10', '20', '30'], colorMapCategoryColors: colors }] },
+    });
+    // autk-map holds the colors, with no scheme, over the domain the layer gives.
+    const config = await page.evaluate(() => {
+        const layer = window.grammar.mapLayer('zones');
+        const { colormap, isColorMap } = layer!.map.layerManager.searchByLayerId(layer!.layerId)!.layerRenderInfo;
+        const held = colormap.config as unknown as { type?: string; colors?: string[]; interpolator?: string };
+        return { type: held.type, colors: held.colors, interpolator: held.interpolator, isColorMap };
+    });
+    expect(config).toEqual({ type: 'categorical', colors, interpolator: undefined, isColorMap: true });
+    expect((await layerById(page)).zones.domain).toEqual(['0', '10', '20', '30']);
+    for (const color of colors)
+        expect(await pixelsIn(page, color, `zones in ${color}`), color).toBeGreaterThan(50);
+
+    // The domain's order pairs the colors: the first color marks the first entry. The squares run west to east from
+    // 0 to 30, so in domain order the first color lies on the westmost square and the last on the eastmost; with the
+    // domain reversed, the first color lies where the last one did.
+    const xOf = async (domain: string[], color: string) => {
+        await runSpec(page, {
+            data: [area, zones],
+            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, colorMapCategoryColors: colors }] },
+        });
+        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the color shows.
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+        let x = NaN;
+        await expect.poll(async () => {
+            const dataUrl = await page.evaluate(() => window.readMap('map0'));
+            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+            let sum = 0, count = 0;
+            for (let i = 0; i < png.data.length; i += 4) {
+                if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
+                    sum += (i / 4) % png.width;
+                    count++;
+                }
+            }
+            x = sum / count;
+            return count;
+        }, { message: `${color} with the domain ${domain.join(', ')}` }).toBeGreaterThan(50);
+        return x;
+    };
+    const westmost = await xOf(['0', '10', '20', '30'], colors[0]);
+    const eastmost = await xOf(['0', '10', '20', '30'], colors[3]);
+    const reversed = await xOf(['30', '20', '10', '0'], colors[0]);
+    expect(eastmost - westmost, 'the squares valued 0 and 30 lie apart').toBeGreaterThan(40);
+    expect(Math.abs(reversed - eastmost), 'reversed, the first color marks the square valued 30').toBeLessThan(4);
+
+    const refused = (options: Record<string, unknown>, message: string) => expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', title: 'Zones', getFnv: 'v', ...options } as MapLayerSpec] },
+    })).rejects.toThrow(`Layer "Zones": ${message}`);
+    const domain = ['0', '10', '20', '30'];
+    await refused({ colorMapCategoryColors: colors }, 'colorMapCategoryColors needs colorMapDomain, which names the category each color marks.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: colors.slice(0, 3) },
+        'colorMapCategoryColors has 3 colors for 4 colorMapDomain entries; they pair one to one.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: ['red', 'green', 'blue', 'gray'] }, 'colorMapCategoryColors must be a list of #rrggbb colors.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: colors, colorMapInterpolator: 'schemeCategory10' },
+        'set colorMapInterpolator or colorMapCategoryColors, not both.');
+    // A raster layer is refused colors that pair one to one with its colorMapDomain: a scheme colors its cells.
+    await expect(runSpec(page, heatmapWith({ colorMapDomain: ['0', '1'], colorMapCategoryColors: colors.slice(0, 2) })))
+        .rejects.toThrow('Layer "heatmap": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.');
+});
+
+test('draws the features a catchAllCategory gathers in its color of colorMapCategoryColors, when the values are numbers', async ({ page }) => {
+    // `zones` holds the numbers 0, 10, 20 and 30, west to east, and autk-map reads the values by the first, 0, a number
+    // the domain names. The squares valued 20 and 30 take the third color, which then covers two squares, about twice
+    // the pixels of the square valued 0, while the square valued 10 keeps its own color.
+    const palette = ['#e15759', '#4e79a7', '#59a14f'];
+    const thirdCoversTwo = async (domain: string[]) => {
+        await runSpec(page, {
+            data: [area, zones],
+            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: domain, catchAllCategory: 'other', colorMapCategoryColors: palette }] },
+        });
+        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the colors show.
+        await expect.poll(async () => {
+            const dataUrl = await page.evaluate(() => window.readMap('map0'));
+            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+            const [first, second, third] = palette.map((color) => {
+                const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+                let count = 0;
+                for (let i = 0; i < png.data.length; i += 4) {
+                    if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8)
+                        count++;
+                }
+                return count;
+            });
+            return first > 50 && second > 50 ? third / first : 0;
+        }, { message: `${palette[2]} on the squares valued 20 and 30, with the domain ${domain.join(', ')}` }).toBeGreaterThan(1.5);
+    };
+    // Named in colorMapDomain, the catch-all takes its entry's color, the third: the squares valued 20 and 30 both fall
+    // to it.
+    await thirdCoversTwo(['0', '10', 'other']);
+    // Not named, it takes the last color, which also marks the domain's last entry: the square valued 20 by its value,
+    // the square valued 30 by the catch-all.
+    await thirdCoversTwo(['0', '10', '20']);
+});
+
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
 const scheme = (name: string) => name as unknown as ColorMapInterpolator;
 function heatmapWith(options: Partial<MapLayerSpec>): UrbanSpec {
