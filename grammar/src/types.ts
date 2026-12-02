@@ -590,9 +590,9 @@ export type MapLayerSpec = {
     legend?: boolean,
     /**
      * Color scheme used when `isColorMap` is set. Without a scheme or `colorMapCategoryColors`, the Autark adapter
-     * colors a vector layer with a `getFnv` and a `colorMapDomain` in `schemeObservable10`, the default scheme of a
-     * plot's categories, in the domain's order, and other layers in `interpolateReds`. The deck.gl adapter draws a
-     * layer without a scheme in gray.
+     * colors a vector layer with a `getFnv` and a `colorMapDomain`, and a raster layer with a `colorMapDomain`, in
+     * `schemeObservable10`, the default scheme of a plot's categories, in the domain's order, and other layers in
+     * `interpolateReds`. The deck.gl adapter draws a layer without a scheme in gray.
      */
     colorMapInterpolator?: ColorMapInterpolator,
     /**
@@ -629,8 +629,9 @@ export type MapLayerSpec = {
     colorMapReverse?: boolean,
     /**
      * How opaque a raster layer's cells are by value, as autk-map's transfer function: for example
-     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. Read by the Autark adapter for
-     * raster layers; other layers and the deck.gl adapter ignore it.
+     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. A raster drawn by codes, with a
+     * categorical scheme or with a `colorMapDomain` and no scheme, ignores it: each cell it draws is opaque. Read by
+     * the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     transferFunction?: RasterTransferFunction,
     /** Legend labels. Neither adapter reads it. */
@@ -707,10 +708,12 @@ export type MapLayerSpec = {
      * Categories the layer is colored over, in order: the first takes the first color, and so on. Not with
      * `colorMapRange`. On a vector layer, the Autark adapter reads the values as categories, numbers too, whatever
      * `getFnvType` says, and draws a feature whose value the domain does not name as the `catchAllCategory`, or,
-     * without one, in the map's `invalidValueColor`. Without a scheme or `colorMapCategoryColors`, such a layer with a
-     * `getFnv` takes `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a
-     * layer with a scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does
-     * not name in the first category's color.
+     * without one, in the map's `invalidValueColor`. On a raster layer with a categorical scheme, it reads each cell's
+     * value as a code: a cell whose code an entry names, as `'3'` names 3, takes that entry's color, and the other cells
+     * are not drawn. Without a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv`, and a raster layer,
+     * take `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a layer
+     * with a scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does not
+     * name in the first category's color.
      */
     colorMapDomain?: string[],
     catchAllCategory?: string,

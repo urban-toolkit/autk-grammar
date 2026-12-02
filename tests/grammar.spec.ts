@@ -1753,30 +1753,39 @@ test('refuses a colorMapRange that is not [low, high] with low below high, with 
 });
 
 /**
- * The mean x, in pixels, of the pixels the map on #map0 draws in `color`, `#rrggbb`, give or take 8 in each channel,
- * once it draws `zones` by `v` with the options `layer` gives. readMap reads the canvas in the frame that draws the
- * map: the poll reads it again until more than 50 pixels show the color.
+ * The mean x, in pixels, of the pixels the map on #map0 draws in each of `colors`, `#rrggbb`, give or take 8 in each
+ * channel. readMap reads the canvas in the frame that draws the map: the poll reads it again until more than 50 pixels
+ * show each color.
  */
+async function meanXOf(page: Page, colors: readonly string[], message: string): Promise<number[]> {
+    const channels = colors.map((color) => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)));
+    let xs: number[] = [];
+    await expect.poll(async () => {
+        const dataUrl = await page.evaluate(() => window.readMap('map0'));
+        const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+        const sums = channels.map(() => 0);
+        const counts = channels.map(() => 0);
+        for (let i = 0; i < png.data.length; i += 4) {
+            channels.forEach(([r, g, b], k) => {
+                if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
+                    sums[k] += (i / 4) % png.width;
+                    counts[k]++;
+                }
+            });
+        }
+        xs = sums.map((sum, k) => sum / counts[k]);
+        return Math.min(...counts);
+    }, { message }).toBeGreaterThan(50);
+    return xs;
+}
+
+/** The mean x, in pixels, of the pixels the map on #map0 draws in `color` (see meanXOf), once it draws `zones` by `v` with the options `layer` gives. */
 async function xOfColor(page: Page, layer: Partial<MapLayerSpec>, color: string): Promise<number> {
     await runSpec(page, {
         data: [area, zones],
         map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', ...layer }] },
     });
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
-    let x = NaN;
-    await expect.poll(async () => {
-        const dataUrl = await page.evaluate(() => window.readMap('map0'));
-        const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
-        let sum = 0, count = 0;
-        for (let i = 0; i < png.data.length; i += 4) {
-            if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
-                sum += (i / 4) % png.width;
-                count++;
-            }
-        }
-        x = sum / count;
-        return count;
-    }, { message: `${color} with ${JSON.stringify(layer)}` }).toBeGreaterThan(50);
+    const [x] = await meanXOf(page, [color], `${color} with ${JSON.stringify(layer)}`);
     return x;
 }
 
@@ -1887,6 +1896,48 @@ test("draws the categories of a layer's colorMapDomain in schemeObservable10, in
     // interpolateReds over [0, 30].
     const { interpolator, domain } = (await layerById(page)).zones;
     expect({ interpolator, domain }).toEqual({ interpolator: 'schemeObservable10', domain: ['30', '20', '10', '0'] });
+});
+
+// A raster of codes, as a raster of land cover holds them: four columns over `area`, whose cells hold the codes 1, 2, 3
+// and 7 from west to east, in a GeoTIFF the test makes.
+const codes: DataSourceSpec = {
+    type: 'geotiff', outputTableName: 'codes',
+    geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column) => [1, 2, 3, 7][column]),
+};
+function codesWith(layer: Partial<MapLayerSpec>): UrbanSpec {
+    return { data: [codes], map: { layerRefs: [{ dataRef: 'codes', ...layer }] } };
+}
+
+test("draws the cells of a raster whose codes its colorMapDomain names in schemeObservable10, in the domain's order, when the layer names no scheme", async ({ page }) => {
+    // A raster that names schemeObservable10 draws each cell whose code an entry of colorMapDomain names, as '3' names
+    // 3, in the scheme's color for that entry, and leaves the cells of code 7 out. Without a scheme, the layer takes the
+    // same scheme, by the same path. Without one, the adapter handed autk-map no color map: it kept interpolateReds over
+    // the lowest and highest codes, 1 and 7, read neither the domain nor its order, drew every cell, none in the scheme's
+    // colors, and showed no legend.
+    const domain = ['1', '2', '3'];
+    const colors = ['#4269d0', '#efb118', '#ff725c'];
+    await runSpec(page, codesWith({ colorMapDomain: domain, colorMapInterpolator: scheme('schemeObservable10') }));
+    const named = await page.evaluate(() => window.rasterCells('map0', 'codes'));
+    await runSpec(page, codesWith({ colorMapDomain: domain }));
+    const cells = await page.evaluate(() => window.rasterCells('map0', 'codes'));
+    expect(cells.rgba, 'the cells as the layer that names schemeObservable10 draws them').toEqual(named.rgba);
+    // autk-map holds the scheme over the domain, and shows it in the legend, as for a layer that names it.
+    expect((await layerById(page)).codes).toMatchObject({ isColorMap: true, interpolator: 'schemeObservable10', domain, labels: domain });
+    // Each cell of code 1, 2 or 3 takes the scheme's first, second or third color, opaque; a cell of code 7 is not drawn.
+    // autk-db lays out the band from the south, row by row, so the codes run 1, 2, 3, 7 in each row.
+    const rgba: Record<number, number[]> = { 1: [0x42, 0x69, 0xd0, 255], 2: [0xef, 0xb1, 0x18, 255], 3: [0xff, 0x72, 0x5c, 255], 7: [0, 0, 0, 0] };
+    expect(cells.values.map((code, i) => [code, ...cells.rgba.slice(i * 4, i * 4 + 4)]))
+        .toEqual(Array.from({ length: 16 }, (_, i) => [[1, 2, 3, 7][i % 4], ...rgba[[1, 2, 3, 7][i % 4]]]));
+    // On the canvas, the three colors lie on the columns of codes 1, 2 and 3, west to east. With the domain reversed, the
+    // first color lies where the third did, and the third where the first did.
+    const [first, second, third] = await meanXOf(page, colors, `${colors.join(', ')} with the domain ${domain.join(', ')}`);
+    expect(second - first, 'the columns of codes 1 and 2 lie apart').toBeGreaterThan(40);
+    expect(third - second, 'the columns of codes 2 and 3 lie apart').toBeGreaterThan(40);
+    await runSpec(page, codesWith({ colorMapDomain: ['3', '2', '1'] }));
+    expect((await layerById(page)).codes.domain).toEqual(['3', '2', '1']);
+    const [reversedFirst, , reversedThird] = await meanXOf(page, colors, `${colors.join(', ')} with the domain 3, 2, 1`);
+    expect(Math.abs(reversedFirst - third), 'reversed, the first color marks the cells of code 3').toBeLessThan(4);
+    expect(Math.abs(reversedThird - first), 'reversed, the third color marks the cells of code 1').toBeLessThan(4);
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.

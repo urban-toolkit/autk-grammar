@@ -105,14 +105,15 @@ function styleRenderInfo(layerRef: MapLayerSpec, layerId: string): Partial<Layer
 
 /**
  * Whether the layer is colored by value. An explicit `isColorMap` decides. A raster layer is colored by value
- * either way, and this only shows or hides its legend, which a scale of its own or `legend` shows. Otherwise a layer
- * with a `color` is drawn in it, and a layer with a scheme or a `getFnv` value is colored by value.
+ * either way, and this only shows or hides its legend, which a scale of its own, categories of `colorMapDomain` too,
+ * or `legend` shows. Otherwise a layer with a `color` is drawn in it, and a layer with a scheme or a `getFnv` value is
+ * colored by value.
  */
 function colorsByValue(layerRef: MapLayerSpec, type: LayerType): boolean {
     if (layerRef.isColorMap != null) return layerRef.isColorMap;
     if (type === 'raster')
         return layerRef.colorMapInterpolator != null || layerRef.colorMapRange != null || layerRef.colorMapCenter != null
-            || layerRef.colorMapReverse === true || layerRef.legend === true;
+            || layerRef.colorMapReverse === true || (layerRef.colorMapDomain?.length ?? 0) > 0 || layerRef.legend === true;
     if (layerRef.color != null) return false;
     return layerRef.colorMapInterpolator != null || layerRef.colorMapCategoryColors != null || layerRef.getFnv != null;
 }
@@ -814,12 +815,15 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // in its config, where the updateThematic below reads it.
             const range = layerRef.colorMapRange;
             const rasterScale = type === 'raster' && (range != null || layerRef.colorMapCenter != null || layerRef.colorMapReverse === true);
-            // A vector layer colored by the categories of its colorMapDomain, with neither a scheme nor colors of its
-            // own, takes schemeObservable10, the scheme a plot's categories take by default: autk-map's default ramp,
-            // interpolateReds over the lowest and highest values, reads neither the domain nor its order. urban-grammar
-            // ColorMapInterpolator values are string-compatible with autk-core ColorMapInterpolator at runtime.
+            // A layer colored by the categories of its colorMapDomain, with neither a scheme nor colors of its own, takes
+            // schemeObservable10, the scheme a plot's categories take by default: autk-map's default ramp,
+            // interpolateReds over the lowest and highest values, reads neither the domain nor its order. A vector layer
+            // is colored by the value its getFnv reads, and a raster by its band's cells, which autk-map reads as codes
+            // with a categorical scheme: each cell whose code an entry names, as '3' names 3, takes that entry's color,
+            // and the others are not drawn. urban-grammar ColorMapInterpolator values are string-compatible with
+            // autk-core ColorMapInterpolator at runtime.
             const scheme = (layerRef.colorMapInterpolator as unknown as ColorMapInterpolator | undefined)
-                ?? (type !== 'raster' && getFnv && colorMapDomain?.length && layerRef.colorMapCategoryColors === undefined
+                ?? ((type === 'raster' || getFnv) && colorMapDomain?.length && layerRef.colorMapCategoryColors === undefined
                     ? ColorMapInterpolator.CAT_OBSERVABLE10
                     : undefined);
             // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
