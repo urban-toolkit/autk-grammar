@@ -618,13 +618,16 @@ export type MapLayerSpec = {
      * Value at the middle of a raster layer's color scale, so a diverging scheme's middle color marks it. With
      * `colorMapRange`, the scale runs from the range's low through this value to its high (a sequential scheme keeps
      * only the ends); without it, from this value less the farthest value's distance to it, to this value plus that
-     * distance. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
+     * distance. A categorical scheme ignores it, and a run refuses it on a raster layer with `colorMapDomain`, whose
+     * categories have no middle. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter
+     * ignore it.
      */
     colorMapCenter?: number,
     /**
      * Run a raster layer's color scale from its highest value to its lowest, so the scheme's first color marks the
-     * highest value; with `colorMapRange`, from the range's high to its low. Read by the Autark adapter for raster
-     * layers; other layers and the deck.gl adapter ignore it.
+     * highest value; with `colorMapRange`, from the range's high to its low. A categorical scheme ignores it, and a run
+     * refuses it on a raster layer with `colorMapDomain`, whose order is the order of the colors: reverse the domain
+     * instead. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     colorMapReverse?: boolean,
     /**
@@ -706,14 +709,14 @@ export type MapLayerSpec = {
     getFnvType?: 'categorical' | 'quantitative',
     /**
      * Categories the layer is colored over, in order: the first takes the first color, and so on. Not with
-     * `colorMapRange`. On a vector layer, the Autark adapter reads the values as categories, numbers too, whatever
-     * `getFnvType` says, and draws a feature whose value the domain does not name as the `catchAllCategory`, or,
-     * without one, in the map's `invalidValueColor`. On a raster layer with a categorical scheme, it reads each cell's
-     * value as a code: a cell whose code an entry names, as `'3'` names 3, takes that entry's color, and the other cells
-     * are not drawn. Without a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv`, and a raster layer,
-     * take `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a layer
-     * with a scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does not
-     * name in the first category's color.
+     * `colorMapRange`, nor, on a raster layer, with `colorMapCenter` or `colorMapReverse: true`. On a vector layer, the
+     * Autark adapter reads the values as categories, numbers too, whatever `getFnvType` says, and draws a feature whose
+     * value the domain does not name as the `catchAllCategory`, or, without one, in the map's `invalidValueColor`. On a
+     * raster layer with a categorical scheme, it reads each cell's value as a code: a cell whose code an entry names, as
+     * `'3'` names 3, takes that entry's color, and the other cells are not drawn. Without a scheme or
+     * `colorMapCategoryColors`, a vector layer with a `getFnv`, and a raster layer, take `schemeObservable10`, the
+     * default scheme of a plot's categories. The deck.gl adapter reads it on a layer with a scheme, when `getFnvType` is
+     * `categorical` or the scheme is categorical, and draws a value it does not name in the first category's color.
      */
     colorMapDomain?: string[],
     catchAllCategory?: string,

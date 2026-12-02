@@ -219,6 +219,20 @@ function checkCategoryColors(layerRef: MapLayerSpec): void {
         throw new Error(`Layer "${layerIdOf(layerRef)}": ${refusal}`);
 }
 
+/**
+ * Refuses `colorMapCenter`, and `colorMapReverse: true`, with `colorMapDomain` on a raster layer, as `checkColorMapRange`
+ * refuses `colorMapRange` with it. A raster colored by the categories of its domain draws each cell by its code, in the
+ * domain's order, and has no scale of numbers to center or reverse: with a categorical scheme, `rasterScaleDomain` left
+ * both out, and with another, the scale of numbers they shaped took the domain's place. A vector layer ignores both.
+ */
+function checkRasterDomain(layerRef: MapLayerSpec, layerId: string): void {
+    if (layerRef.colorMapDomain === undefined) return;
+    if (layerRef.colorMapCenter != null)
+        throw new Error(`Layer "${layerId}": set colorMapCenter or colorMapDomain, not both.`);
+    if (layerRef.colorMapReverse === true)
+        throw new Error(`Layer "${layerId}": set colorMapReverse or colorMapDomain, not both: reverse colorMapDomain's order instead.`);
+}
+
 /** The colors a style of the spec's own gives, all of which autk-map's `setCustomStyle` takes. */
 const STYLE_COLORS = ['background', 'surface', 'parks', 'water', 'roads', 'buildings', 'points', 'polylines', 'polygons'] as const;
 
@@ -713,6 +727,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // A layer's own colors color the categories of a vector layer; a raster is colored by a scheme.
             if(type === 'raster' && layerRef.colorMapCategoryColors !== undefined)
                 throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
+            if(type === 'raster')
+                checkRasterDomain(layerRef, layerId);
 
             const rawData = elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection

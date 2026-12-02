@@ -1940,6 +1940,22 @@ test("draws the cells of a raster whose codes its colorMapDomain names in scheme
     expect(Math.abs(reversedThird - first), 'reversed, the third color marks the cells of code 1').toBeLessThan(4);
 });
 
+test('refuses colorMapCenter and colorMapReverse with colorMapDomain on a raster layer, whatever its scheme', async ({ page }) => {
+    // A raster colored by the categories of its colorMapDomain draws each cell by its code, in the domain's order, and
+    // has no scale of numbers to center or reverse. Taken, both did nothing with a categorical scheme, named or the
+    // default: the cells kept the domain's order. With another scheme, every cell, of code 7 too, was drawn on a scale
+    // of numbers, and the domain was read as no categories.
+    const refused = (layer: Partial<MapLayerSpec>, message: string) =>
+        expect(runSpec(page, codesWith(layer))).rejects.toThrow(`Layer "codes": ${message}`);
+    const center = 'set colorMapCenter or colorMapDomain, not both.';
+    const reverse = "set colorMapReverse or colorMapDomain, not both: reverse colorMapDomain's order instead.";
+    for (const colorMapInterpolator of [undefined, scheme('schemeObservable10'), scheme('interpolateViridis')]) {
+        const categories: Partial<MapLayerSpec> = { colorMapDomain: ['1', '2', '3'], ...(colorMapInterpolator && { colorMapInterpolator }) };
+        await refused({ ...categories, colorMapCenter: 2 }, center);
+        await refused({ ...categories, colorMapReverse: true }, reverse);
+    }
+});
+
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
 const scheme = (name: string) => name as unknown as ColorMapInterpolator;
 function heatmapWith(options: Partial<MapLayerSpec>): UrbanSpec {
