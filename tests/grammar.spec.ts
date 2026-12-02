@@ -1986,7 +1986,7 @@ test('refuses colorMapCenter and colorMapReverse with colorMapDomain on a raster
     const refused = (layer: Partial<MapLayerSpec>, message: string) =>
         expect(runSpec(page, codesWith(layer))).rejects.toThrow(`Layer "codes": ${message}`);
     const center = 'set colorMapCenter or colorMapDomain, not both.';
-    const reverse = "set colorMapReverse or colorMapDomain, not both: reverse colorMapDomain's order instead.";
+    const reverse = "set colorMapReverse or colorMapDomain, not both: with a categorical scheme, reverse colorMapDomain's order instead.";
     for (const colorMapInterpolator of [undefined, scheme('schemeObservable10'), scheme('interpolateViridis')]) {
         const categories: Partial<MapLayerSpec> = { colorMapDomain: ['1', '2', '3'], ...(colorMapInterpolator && { colorMapInterpolator }) };
         await refused({ ...categories, colorMapCenter: 2 }, center);

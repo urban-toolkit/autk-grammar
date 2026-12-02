@@ -230,7 +230,7 @@ function checkRasterDomain(layerRef: MapLayerSpec, layerId: string): void {
     if (layerRef.colorMapCenter != null)
         throw new Error(`Layer "${layerId}": set colorMapCenter or colorMapDomain, not both.`);
     if (layerRef.colorMapReverse === true)
-        throw new Error(`Layer "${layerId}": set colorMapReverse or colorMapDomain, not both: reverse colorMapDomain's order instead.`);
+        throw new Error(`Layer "${layerId}": set colorMapReverse or colorMapDomain, not both: with a categorical scheme, reverse colorMapDomain's order instead.`);
 }
 
 /** The colors a style of the spec's own gives, all of which autk-map's `setCustomStyle` takes. */
