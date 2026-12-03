@@ -11,7 +11,7 @@ import { createPlotAdapter, linkPlotToLayer, setPlotColors } from "./adapters/pl
 import { checkPlotKeys, plotColorsOf, plotKey } from "./plot-options";
 import type { PlotColors } from "./plot-options";
 import { layerIdOf, shownPicks } from "./adapters/map";
-import { enterWorkspace } from "./workspace";
+import { enterWorkspace, layerOf } from "./workspace";
 import { wiredAdapters } from "./compute-steps";
 import { tourOf } from "./camera";
 import type { CameraTour } from "./camera";
@@ -284,7 +284,7 @@ export class AutkGrammar {
             Object.defineProperty(dataObj, table.name, {
                 get: () => {
                     const computed = this._computeCache.get(table.name);
-                    return computed ? Promise.resolve(computed) : db.getLayer(table.name);
+                    return computed ? Promise.resolve(computed) : layerOf(db, table.name);
                 },
                 enumerable: true,
                 configurable: true,

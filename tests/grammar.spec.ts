@@ -856,20 +856,14 @@ test('refuses a basemap on a map that draws no layer and no terrain, and drapes 
 test('refuses a basemap autk-map does not load, from a source whose urlTemplate has no {y}', async ({ page }) => {
     // autk-map refuses the source and asks for no tile; were one asked for, a route would answer it, not the network.
     await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
-    const errors: string[] = [];
-    page.on('console', (message) => {
-        if (message.type() === 'error') errors.push(message.text());
-    });
-
-    // autk-map logged why it loaded no tiles, and the run drew the map without them.
+    // autk-map 5 throws why it loads no tiles, which the run's refusal names; 4.1.1 logged it on the console.
     await expect(runSpec(page, {
         data: [area, zones],
         map: {
             layerRefs: [{ dataRef: 'zones' }],
             basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}.png', attribution: 'Example tiles' } },
         },
-    })).rejects.toThrow('Map 0: autk-map did not load the basemap "Basemap": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.');
-    await expect.poll(() => errors.join('\n')).toContain('Layer "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
+    })).rejects.toThrow('Map 0: autk-map did not load the basemap "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
 });
 
 test("refuses a basemap on a map whose workspace is in a CRS autk-core does not know, New York's State Plane", async ({ page }) => {
@@ -3996,12 +3990,12 @@ test('destroys a map whose layers fail to load, so none of its controls stay on 
     })).rejects.toThrow('nowhere');
     expect(await page.evaluate(() => ({
         maps: window.grammar.maps.length,
-        controls: document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi, #stage #autkMapSubMenu, #stage #autkMapLegend').length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
     }))).toEqual({ maps: 0, controls: 0 });
 
     // The same map with its layers loaded leaves its controls in place.
     await runSpec(page, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
-    expect(await page.evaluate(() => document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi').length)).toBe(2);
+    expect(await page.evaluate(() => document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"]').length)).toBe(2);
 });
 
 test('keeps two areas in two workspaces, each with its own extent and its own map', async ({ page }) => {
@@ -4137,7 +4131,7 @@ test("raises a terrain in a workspace whose CRS autk-core does not know on the b
     const underZones: UrbanSpec = { data: [area, zones, dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'zones' }] } };
     const leftOnPage = () => page.evaluate(() => ({
         maps: window.grammar.maps.length,
-        controls: document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi, #stage #autkMapSubMenu, #stage #autkMapLegend').length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
     }));
     // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
     await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))

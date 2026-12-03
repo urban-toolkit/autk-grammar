@@ -1,5 +1,5 @@
 import { PlotAdapter, PlotSpec, PlotMark } from '@urban-toolkit/the-urban-grammar';
-import { enterWorkspace, tableKey } from '../workspace';
+import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
@@ -82,7 +82,7 @@ async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerE
         // A feature without a geometry, which GeoJSON allows and the plot does not read.
         return { type: 'FeatureCollection', features: rows.map((properties) => ({ type: 'Feature', geometry: null, properties })) } as unknown as FeatureCollection;
     }
-    return exportOf(exports, exportKey(key, osmElements), () => db.getLayer(name, exportOptions(osmElements)));
+    return exportOf(exports, exportKey(key, osmElements), () => layerOf(db, name, exportOptions(osmElements)));
 }
 
 /**
