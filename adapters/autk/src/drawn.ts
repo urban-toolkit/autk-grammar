@@ -3,6 +3,7 @@ import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { AutkMap } from '@urban-toolkit/autk-map';
 import type { FeatureCollection } from 'geojson';
 import type { MapId } from './types';
+import { layerOf } from './workspace';
 
 /** A layer a map of the last run draws, as the map adapter registers it once the map's layers are loaded. */
 export interface DrawnLayer {
@@ -72,7 +73,7 @@ export function exportOf(exports: LayerExports | undefined, key: string, load: (
  */
 export async function osmElementsOf(db: AutkDb, name: string, key: string, exports?: LayerExports): Promise<FeatureCollection | undefined> {
     if (db.getTablesMetadata().find((table) => table.name === name)?.source !== 'osm') return undefined;
-    const collection = await exportOf(exports, exportKey(key, true), () => db.getLayer(name, exportOptions(true)));
+    const collection = await exportOf(exports, exportKey(key, true), () => layerOf(db, name, exportOptions(true)));
     return holdsOsmElements(collection) ? collection : undefined;
 }
 

@@ -1,6 +1,6 @@
 import type { PlotSpec } from '@urban-toolkit/the-urban-grammar';
 import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } from '@urban-toolkit/autk-core';
-import type { ColorMapDomainSpec } from '@urban-toolkit/autk-core';
+import type { ColorMapDomainSpec, ColorMapOptions } from '@urban-toolkit/autk-core';
 import type { PlotConfig } from '@urban-toolkit/autk-plot';
 import type { Feature } from 'geojson';
 import { HEX_COLOR, buildDomainSpec, colorMapRangeRefusal } from './color-keys';
@@ -16,14 +16,14 @@ export function plotKey(spec: PlotSpec): string {
 }
 
 /** What a plot spec sets of autk-plot's config, beside the plot's type, rows, columns, events and size. */
-export type PlotOptions = Pick<PlotConfig, 'labels' | 'colorMapInterpolator' | 'categoricalColorMapInterpolator' | 'domainSpec' | 'tickFormats'>;
+export type PlotOptions = Pick<PlotConfig, 'labels' | 'style' | 'ticks'>;
 
 const SCHEMES = new Set<string>(Object.values(ColorMapInterpolator));
 
 /**
  * Why a plot refuses the scheme `key` names, or `undefined` when it takes it. `categorical` says which kind the key
- * takes: autk-plot colors numbers by `colorMapInterpolator` and categories by `categoricalColorMapInterpolator`, and a
- * scheme of the other kind would color numbers as categories in the other key's scheme.
+ * takes. autk-plot takes one scheme, which `plotOptions` picks from the two keys: it reads a categorical scheme handed
+ * for numbers as one category per value, and colors categories handed a scheme of numbers in its own categorical scheme.
  */
 function schemeRefusal(key: 'colorMapInterpolator' | 'categoricalColorMapInterpolator', scheme: unknown, categorical: boolean): string | undefined {
     if (scheme === undefined) return undefined;
@@ -189,14 +189,37 @@ function axisTitles(spec: PlotSpec): string[] {
  */
 export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | undefined)[]): PlotOptions {
     const domainSpec = domainSpecOf(spec, rows);
+    // autk-plot takes one scheme, and colors by categories as colorsByCategories finds: the spec's scheme for that kind
+    // is the one handed over. Parallel coordinates with events are handed the scheme of numbers alone: autk-plot keeps
+    // the one scheme for every axis a click on its title colors the lines by, and would read a scheme of categories as
+    // one category per value of an axis of numbers. They color categories in autk-plot's own categorical scheme.
+    // autk-plot listens for that click only on a plot with events, so parallel coordinates without them keep their
+    // color column, and take the scheme of its kind, as every other mark does. The grammar's scheme names are
+    // autk-core's, as strings.
+    const recolorsByAxis = spec.mark === 'parallel-coordinates' && (spec.events ?? []).length > 0;
+    const scheme = !recolorsByAxis && colorsByCategories(spec.color, rows)
+        ? spec.categoricalColorMapInterpolator
+        : spec.colorMapInterpolator;
+    const interpolator = scheme as unknown as ColorMapInterpolator | undefined;
+    const colorMap: ColorMapOptions | undefined = interpolator !== undefined || domainSpec
+        ? { ...(interpolator !== undefined && { interpolator }), ...(domainSpec && { domainSpec }) } as ColorMapOptions
+        : undefined;
     return {
         labels: { axis: axisTitles(spec), title: spec.title },
-        // The grammar's scheme names are autk-core's, as strings.
-        ...(spec.colorMapInterpolator !== undefined && { colorMapInterpolator: spec.colorMapInterpolator as unknown as ColorMapInterpolator }),
-        ...(spec.categoricalColorMapInterpolator !== undefined && {
-            categoricalColorMapInterpolator: spec.categoricalColorMapInterpolator as unknown as ColorMapInterpolator,
-        }),
-        ...(domainSpec && { domainSpec }),
-        ...(spec.tickFormats !== undefined && { tickFormats: [...spec.tickFormats] }),
+        ...(colorMap && { style: { colorMap } }),
+        ...(spec.tickFormats !== undefined && { ticks: ticksOf(spec, spec.tickFormats) }),
+    };
+}
+
+/**
+ * autk-plot's tick options for `tickFormats`: the first formats the x axis of numbers and a bar or line chart's
+ * categories that read as numbers, and every axis of parallel coordinates, which autk-plot reads by field, leaving
+ * those of categories alone. The second formats the y axis.
+ */
+function ticksOf(spec: PlotSpec, [x, y]: readonly [string, string]): NonNullable<PlotConfig['ticks']> {
+    return {
+        x: { format: x },
+        y: { format: y },
+        dimensions: Object.fromEntries(spec.axis.map((column) => [column, { format: x }])),
     };
 }

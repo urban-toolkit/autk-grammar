@@ -21,7 +21,10 @@ export type WorkspaceSpec = {
     /**
      * CRS the workspace stores its tables in, as an EPSG string such as `'EPSG:3857'`. Each source is transformed to
      * it as it loads, its maps draw in its units, and so are the lengths given in workspace units, such as a join's
-     * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters.
+     * `near.distance`. autk-db's default is `'EPSG:3395'`, World Mercator, in meters. autk-db transforms to any EPSG
+     * CRS, and autk-map knows fewer: World Mercator, Web Mercator, `'EPSG:4326'`, `'EPSG:4269'`, and the WGS 84 UTM
+     * and UPS zones. A map in another CRS, such as `'EPSG:2263'`, draws its layers in it, and, when the CRS is
+     * projected, takes a `terrain`, whose heights it reads as they are, in the CRS's units.
      * @minLength 1
      */
     coordinateFormat: string,
@@ -105,9 +108,7 @@ type HeatmapGroupByEntry = {
      */
     aggregateFn?: HeatmapAggregateFunction;
     /**
-     * Rescale the band's values from 0 to 1 across the grid's cells. It needs an autk-db with
-     * urban-toolkit/autark#132, which also adds `_norm` to the band's label; autk-db 4.1.1 builds the band from the
-     * values as they are.
+     * Rescale the band's values from 0 to 1 across the grid's cells. autk-db adds `_norm` to the band's label.
      */
     normalize?: boolean;
 };
@@ -529,7 +530,7 @@ export type RasterTransferFunction = {
 /**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -587,8 +588,27 @@ export type MapLayerSpec = {
      * adapter; the deck.gl adapter ignores it.
      */
     legend?: boolean,
-    /** Color scheme used when `isColorMap` is set. */
+    /**
+     * Color scheme used when `isColorMap` is set. On a vector layer, the Autark adapter colors the categories of a
+     * categorical scheme in the scheme's colors, in `colorMapDomain`'s order, and a feature without the value in the
+     * map's `invalidValueColor`, or as the `catchAllCategory` that gathers it. Codes written with leading zeros match as
+     * written, unless the layer has no `catchAllCategory` and its first value is a number. A scheme that is not
+     * categorical reads a layer whose first value reads as a number as numbers, a feature without the value as 0.
+     * Without a scheme or `colorMapCategoryColors`, it
+     * colors a vector layer with a `getFnv` and a `colorMapDomain`, and a raster layer with a `colorMapDomain`, in
+     * `schemeObservable10`, the default scheme of a plot's categories, in the domain's order, and other layers in
+     * `interpolateReds`. The deck.gl adapter draws a layer without a scheme in gray.
+     */
     colorMapInterpolator?: ColorMapInterpolator,
+    /**
+     * The layer's own colors for a categorical value, as `#rrggbb`, one per entry of `colorMapDomain` and in its
+     * order: the first color marks the first category. They take the place of a scheme, in the map and in its legend,
+     * so a map can color a layer by `getFnv` in a fixed palette, for example one color per land-use class.
+     * It needs `colorMapDomain` with as many entries, and it cannot be set with `colorMapInterpolator`. Read by the
+     * Autark adapter for vector layers: a run refuses it on a raster layer. The deck.gl adapter ignores it.
+     * @minItems 1
+     */
+    colorMapCategoryColors?: HexColor[],
     /**
      * Ends of the layer's color scale, as `[low, high]` with low less than high. The layer is colored over this
      * range instead of its own lowest and highest values, so layers that set the same range color the same value
@@ -603,36 +623,41 @@ export type MapLayerSpec = {
      * Value at the middle of a raster layer's color scale, so a diverging scheme's middle color marks it. With
      * `colorMapRange`, the scale runs from the range's low through this value to its high (a sequential scheme keeps
      * only the ends); without it, from this value less the farthest value's distance to it, to this value plus that
-     * distance. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
+     * distance. A categorical scheme ignores it, and a run refuses it on a raster layer with `colorMapDomain`, whose
+     * categories have no middle. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter
+     * ignore it.
      */
     colorMapCenter?: number,
     /**
      * Run a raster layer's color scale from its highest value to its lowest, so the scheme's first color marks the
-     * highest value; with `colorMapRange`, from the range's high to its low. Read by the Autark adapter for raster
-     * layers; other layers and the deck.gl adapter ignore it.
+     * highest value; with `colorMapRange`, from the range's high to its low. A categorical scheme ignores it, and a run
+     * refuses it on a raster layer with `colorMapDomain`, whose order is the order of the colors: reverse the domain
+     * instead. Read by the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     colorMapReverse?: boolean,
     /**
      * How opaque a raster layer's cells are by value, as autk-map's transfer function: for example
-     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. Read by the Autark adapter for
-     * raster layers; other layers and the deck.gl adapter ignore it.
+     * `{ opacityMin: 1, opacityMax: 1 }` draws every cell with a value fully opaque. A raster drawn by codes, with a
+     * categorical scheme or with a `colorMapDomain` and no scheme, ignores it: each cell it draws is opaque. Read by
+     * the Autark adapter for raster layers; other layers and the deck.gl adapter ignore it.
      */
     transferFunction?: RasterTransferFunction,
     /** Legend labels. Neither adapter reads it. */
     colorMapLabels?: string[],
     /**
      * Features drawn as picked from the start, in the map's highlight color, as if the user had picked them: their
-     * positions among the features the layer draws, as `map:picking` events give them. autk-map draws picked features
-     * only on the layer of a map that picks, so the layer sets `isPick: true`, and no later layer of its map sets it, nor
-     * does a link or a plot's `mapRef` make another layer of its map pick. The plots linked to the layer select the same
+     * positions among the features the layer draws, as `map:picking` events give them. Only the layer of a map that
+     * picks takes picks, which a click there changes and its `map:picking` events report, so the layer sets
+     * `isPick: true`, and no later layer of its map sets it, nor does a link or a plot's `mapRef` make another layer of
+     * its map pick. The plots linked to the layer select the same
      * rows. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     pickedComps?: RowPosition[],
     /**
-     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. autk-map
-     * 4.1.1 can still pick a hidden feature of a points, polygons or buildings layer: the Autark adapter leaves the
-     * features the layer hides when the pick is made out of the `map:picking` events it reports and of what it hands the
-     * plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * Features the layer hides, by their positions among the features it draws, as `map:picking` events give them. A
+     * pick of autk-map reports every feature the layer holds picked, one picked before the layer hid it too: the Autark
+     * adapter leaves the features the layer hides when the pick is made out of the `map:picking` events it reports and of
+     * what it hands the plots linked to the layer. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     skippedComps?: RowPosition[],
     /** How values are rescaled before coloring. */
@@ -687,7 +712,21 @@ export type MapLayerSpec = {
     getFnv?: string,
     /** `categorical` reads the value as a string for discrete palettes; `quantitative` reads it as a number for continuous scales. Read by the deck.gl adapter; the Autark adapter ignores it. */
     getFnvType?: 'categorical' | 'quantitative',
-    /** Allowed category values; anything else is drawn as the catch-all category. Only used when `getFnvType` is `categorical`. Not with `colorMapRange`. */
+    /**
+     * Categories the layer is colored over, in order: the first takes the first color, and so on. Not with
+     * `colorMapRange`, nor, on a raster layer, with `colorMapCenter` or `colorMapReverse: true`. On a vector layer
+     * colored by a categorical scheme or `colorMapCategoryColors`, the Autark adapter reads the values as categories,
+     * numbers too, whatever `getFnvType` says, and matches them as written, codes with leading zeros such as `'02139'`
+     * too, unless the layer has no `catchAllCategory` and its first value is a number, which makes autk-map read every
+     * value as a number. A feature without the value, or with one the domain does not name, is drawn as the
+     * `catchAllCategory`, or, without one, in the map's `invalidValueColor`. A scheme that is not categorical reads a
+     * layer whose first value reads as a number as numbers, and a feature without the value as 0. On a raster layer with a categorical scheme, it reads each cell's value as a code: a cell
+     * whose code an entry names, as `'3'` names 3, takes that entry's color, and the other cells are not drawn. Without
+     * a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv`, and a raster layer, take
+     * `schemeObservable10`, the default scheme of a plot's categories. The deck.gl adapter reads it on a layer with a
+     * scheme, when `getFnvType` is `categorical` or the scheme is categorical, and draws a value it does not name in the
+     * first category's color.
+     */
     colorMapDomain?: string[],
     catchAllCategory?: string,
     /** Value used for features where `getFnv` resolves to nothing. Read by the deck.gl adapter; the Autark adapter ignores it. */
@@ -759,8 +798,13 @@ export type CameraMotionStep = {
 
 /**
  * The ground of a map in 3D, raised to the heights a raster band gives. The map's `camera` looks at that ground, at its
- * height, and keeps the eye's distance above it, and a camera tour turns the view around it. Read by the Autark adapter;
- * the deck.gl adapter ignores it.
+ * height, and keeps the eye's distance above it, and a camera tour turns the view around it. A run refuses it in a
+ * workspace whose CRS autk-map knows but is not projected in meters, such as `'EPSG:4326'`'s degrees: autk-map raises
+ * a terrain only in a projected CRS, and turns the heights from meters into its unit, where the camera reads them as
+ * they are. In a workspace whose CRS autk-map does not know, such as `'EPSG:2263'` (see `WorkspaceSpec`), the ground
+ * takes the heights as they are, in the CRS's units, and a run refuses a CRS whose unit spans more than 1000 m on the
+ * ground at the middle of the raster, an angle, such as `'EPSG:4258'`'s degrees. Read by the Autark adapter; the
+ * deck.gl adapter ignores it.
  */
 export type TerrainSpec = {
     /**
@@ -802,6 +846,54 @@ export type MapStyleColors = {
     polylines: HexColor,
     /** Polygons layers. */
     polygons: HexColor,
+}
+
+/** Ready-made tile sources of a basemap. */
+export type BasemapPreset = 'esriWorldImagery' | 'openStreetMap' | 'osmLight' | 'osmDark';
+
+/** A web map tile source of a basemap that is not a preset. */
+export type BasemapSource = {
+    /**
+     * URL with `{z}`, `{x}` and `{y}` placeholders (`{reverseY}` for a source that counts rows from the south), and
+     * `{s}` for a subdomain.
+     * @minLength 1
+     */
+    urlTemplate: string,
+    /** Credit the provider asks for. It is shown on the map. */
+    attribution: string,
+    /** Smallest zoom level the source serves. Defaults to 0. */
+    minZoom?: number,
+    /** Largest zoom level the source serves. Defaults to 19. */
+    maxZoom?: number,
+    /** Tile edge in pixels. Defaults to 256. */
+    tileSize?: number,
+    /** Subdomains substituted for `{s}`, one letter each (for example `abcd`). Needed when the template uses `{s}`. */
+    subdomains?: string,
+}
+
+/**
+ * Web map tiles drawn under a map's layers, fetched as the camera moves.
+ */
+export type BasemapSpec = {
+    /**
+     * Where the tiles come from: a preset (`esriWorldImagery` for satellite and aerial imagery, `openStreetMap`, and
+     * `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark) or a source of your own. Each provider sets its own terms of use, and the attribution stays
+     * visible on the map. The Autark adapter refuses a source autk-map does not load, such as a `urlTemplate` without
+     * `{z}`, `{x}` and `{y}`.
+     */
+    source: BasemapPreset | BasemapSource,
+    /**
+     * Name of the basemap in the map's layer list, where it can be hidden and shown. It cannot be another layer's
+     * title or `dataRef` in that map. Defaults to `Basemap`.
+     * @minLength 1
+     */
+    title?: string,
+    /**
+     * Opacity from 0 to 1. Defaults to 1.
+     * @minimum 0
+     * @maximum 1
+     */
+    opacity?: number,
 }
 
 /**
@@ -849,6 +941,14 @@ export type MapSpec = {
      * Autark adapter; the deck.gl adapter ignores it.
      */
     terrain?: TerrainSpec,
+    /**
+     * Web map tiles drawn under the layers. autk-map places them from the map's origin, which the first layer of a table
+     * sets, else the terrain, so a run refuses a basemap on a map that draws neither. autk-map draws them in the CRS of
+     * the map's workspace, as it draws the layers, each tile projected into it, so a run also refuses a basemap on a map
+     * whose workspace is in a CRS autk-core does not know, such as `EPSG:2263`. Read by the Autark adapter; the deck.gl
+     * adapter ignores it.
+     */
+    basemap?: BasemapSpec,
     /** Layers to draw, bottom first. Each names a table with `dataRef`. */
     layerRefs: MapLayerSpec[]
 }
@@ -886,10 +986,12 @@ export interface PlotBase {
     axis: string[],
     /**
      * Column whose values color the marks: a scatter plot's points, a bar chart's bars, and the lines of parallel
-     * coordinates, which a click on an axis's title colors by that axis instead. When every value is a number, or a
-     * string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the values are categories,
-     * and take `categoricalColorMapInterpolator`'s. A heat matrix colors its cells by their values, which `@transform`
-     * names. Line charts and tables color no mark by value.
+     * coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. When every
+     * value is a number, or a string that reads as one, the marks take `colorMapInterpolator`'s scheme; otherwise the
+     * values are categories, and take `categoricalColorMapInterpolator`'s. Parallel coordinates with `events` color
+     * categories in autk-plot's own scheme, `schemeObservable10`, and do not read `categoricalColorMapInterpolator`:
+     * autk-plot keeps one scheme for every axis a click colors the lines by. A heat matrix colors its cells by their
+     * values, which `@transform` names. Line charts and tables color no mark by value.
      */
     color?: string,
     /**
@@ -902,8 +1004,8 @@ export interface PlotBase {
     /**
      * Color scheme of marks colored by categories: a categorical `scheme*` scheme, `schemeObservable10` by default.
      * The categories take the scheme's colors in the order they first appear, or in `colorMapDomain`'s order, and those
-     * past the scheme's last color take that one. A sequential or diverging `interpolate*` name is refused. Read by the
-     * Autark adapter; the deck.gl adapter ignores it.
+     * past the scheme's last color take that one. A sequential or diverging `interpolate*` name is refused. Parallel
+     * coordinates with `events` do not read it. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     categoricalColorMapInterpolator?: CategoricalColorMapInterpolator,
     /**
@@ -944,8 +1046,9 @@ export interface PlotBase {
     /**
      * d3-format specifiers of the tick labels of the plot's axes, `[x, y]`: a scatter plot's x and y axes; a bar or line
      * chart's x axis, for labels that read as numbers, and its y axis; and every axis of numbers of parallel coordinates,
-     * which read only the first. Heat matrices and tables ignore it. Without it, `['~s', '~s']`. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * which read only the first. Heat matrices and tables ignore it. Without it, autk-plot writes a tick with an SI
+     * prefix from one up, `1.5k`, and as a decimal under one, `0.5`. Read by the Autark adapter; the deck.gl adapter
+     * ignores it.
      */
     tickFormats?: [x: TickFormat, y: TickFormat],
     /**
@@ -975,10 +1078,10 @@ export interface PlotBase {
     mapRef?: string,
     /**
      * Rows selected when the plot is drawn, by their positions among the rows it draws, as `plot:selection` events and
-     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the bins that hold them),
-     * and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after `setPlotSelection`.
-     * No `plot:selection` event reports it. A run refuses a position past the plot's last row. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * `setPlotSelection` name them. The plot draws them in its highlight color (a binned plot, the part of each bin
+     * they make up), and the map layers it is linked to, by `mapRef` or `links`, highlight the same rows, as after
+     * `setPlotSelection`. No `plot:selection` event reports it. A run refuses a position past the plot's last row.
+     * Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     selection?: RowPosition[],
     /**
@@ -1089,7 +1192,10 @@ type GpgpuComputeBase = {
     workspace?: WorkspaceName,
     /** Name of the table the shader runs over, one invocation per feature. */
     dataRef: string,
-    /** Maps WGSL variable names to feature property paths. */
+    /**
+     * Maps WGSL variable names to feature property paths, or to `geometry`, each feature's geometry as autk-compute
+     * binds it.
+     */
     attributes: Record<string, string>,
     attributeArrays?: Record<string, number>,
     attributeMatrices?: Record<string, { rows: number | 'auto'; cols: number }>,

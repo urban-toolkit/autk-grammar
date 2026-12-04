@@ -51,3 +51,22 @@ export function buildDomainSpec(
     }
     return { type: ColorMapDomainStrategy.MIN_MAX };
 }
+
+/**
+ * Why a layer refuses its `colorMapCategoryColors`, or `undefined` when it takes them: colors that are not a list of
+ * `#rrggbb`, no `colorMapDomain` to pair them with, a domain of another length, or a `colorMapInterpolator` beside
+ * them, since autk-core colors a scale by a scheme or by colors of its own, not both. The schema refuses the shapes,
+ * the missing domain and the interpolator, but JSON Schema cannot compare the lengths of two lists.
+ */
+export function categoryColorsRefusal(colors: unknown, colorMapDomain: unknown, interpolator: unknown): string | undefined {
+    if (colors === undefined) return undefined;
+    if (!Array.isArray(colors) || colors.length === 0 || !colors.every((color) => typeof color === 'string' && HEX_COLOR.test(color)))
+        return 'colorMapCategoryColors must be a list of #rrggbb colors.';
+    if (!Array.isArray(colorMapDomain) || colorMapDomain.length === 0)
+        return 'colorMapCategoryColors needs colorMapDomain, which names the category each color marks.';
+    if (colorMapDomain.length !== colors.length)
+        return `colorMapCategoryColors has ${colors.length} colors for ${colorMapDomain.length} colorMapDomain entries; they pair one to one.`;
+    if (interpolator !== undefined)
+        return 'set colorMapInterpolator or colorMapCategoryColors, not both.';
+    return undefined;
+}

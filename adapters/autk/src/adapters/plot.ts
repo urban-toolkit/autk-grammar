@@ -1,5 +1,5 @@
 import { PlotAdapter, PlotSpec, PlotMark } from '@urban-toolkit/the-urban-grammar';
-import { enterWorkspace, tableKey } from '../workspace';
+import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
@@ -55,16 +55,16 @@ export function setPlotColors(colors: PlotColors): void {
  */
 export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): void {
     const { map, layerId } = layer;
-    map.updateRenderInfo(layerId, { isPick: true });
+    map.updateRenderInfo(layerId, { isClick: true });
 
     // A pick names the layer it was made on, so a pick on another layer of the map leaves the plot alone.
-    map.events.on(MapEvent.PICKING, ({ layerId: picked, selection }: MapEventData) => {
+    map.events.on(MapEvent.CLICK, ({ layerId: picked, selection }: MapEventData) => {
         if (picked === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
     });
 
     for(const event of events) {
         plot.events.on(event, ({ selection }: PlotEventData) => {
-            map.setHighlightedIds(layerId, translateIds(selection, rows, layer.rows));
+            map.setSelection(layerId, translateIds(selection, rows, layer.rows));
         });
     }
 }
@@ -82,7 +82,7 @@ async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerE
         // A feature without a geometry, which GeoJSON allows and the plot does not read.
         return { type: 'FeatureCollection', features: rows.map((properties) => ({ type: 'Feature', geometry: null, properties })) } as unknown as FeatureCollection;
     }
-    return exportOf(exports, exportKey(key, osmElements), () => db.getLayer(name, exportOptions(osmElements)));
+    return exportOf(exports, exportKey(key, osmElements), () => layerOf(db, name, exportOptions(osmElements)));
 }
 
 /**

@@ -6,7 +6,7 @@ import { FeatureCollection } from 'geojson';
 import { ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { computeLayerNames, runCompute } from '../compute-params';
 import { clustersTable, windowsTable } from '../compute-tables';
-import { enterWorkspace, inWorkspaceCrs, tableKey } from '../workspace';
+import { enterWorkspace, inWorkspaceCrs, tableKey, layerOf } from '../workspace';
 import { writeBack } from '../write-back';
 import { rowKeys } from '../rows';
 
@@ -55,7 +55,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
 
     /** Reads a table, from the cache when an earlier pass wrote it there. */
     async function read(db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> {
-        return cache?.get(tableKey(workspace, name)) ?? await db.getLayer(name);
+        return cache?.get(tableKey(workspace, name)) ?? await layerOf(db, name);
     }
 
     /**
@@ -134,7 +134,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
         // Only the pass's own table must load; a `fromFeature` table that cannot
         // falls back to the directive's `default`.
         const layers: Record<string, FeatureCollection | undefined> = {};
-        const workspaceCrs = db.getWorkspaceConfiguration().coordinateFormat;
+        const workspaceCrs = db.getWorkspaceConfiguration().crs;
         for (const name of computeLayerNames(spec)) {
             const key = tableKey(spec.workspace, name);
             // A `fromFeature` table a GeoJSON source loaded is read as the source gave it, each feature with its own
@@ -145,9 +145,9 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
             // so its result holds the rows the map draws.
             const cached = cache?.get(key);
             if (cached) layers[name] = cached;
-            else if (name === spec.dataRef) layers[name] = await db.getLayer(name);
+            else if (name === spec.dataRef) layers[name] = await layerOf(db, name);
             else {
-                try { layers[name] = sourceRowsKept(await db.getLayer(name), inWorkspaceCrs(sources?.get(key), workspaceCrs)); }
+                try { layers[name] = sourceRowsKept(await layerOf(db, name), inWorkspaceCrs(sources?.get(key), workspaceCrs)); }
                 catch { layers[name] = undefined; }
             }
         }

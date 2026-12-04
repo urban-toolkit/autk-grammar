@@ -1,8 +1,8 @@
 import { test, expect, type Page, type Request, type Response } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
-    CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec, MapLayerSpec,
-    MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec,
+    MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, LayerState, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
@@ -722,6 +722,165 @@ test('refuses two layers with one id in a map, and takes one title in two maps',
     expect((await mapLayers(page, 'map1')).map((layer) => layer.id)).toEqual(['Same']);
 });
 
+test('draws a basemap of web map tiles under the layers, from a preset or a source of its own, and refuses a name that is not a preset or a title a layer has', async ({ page }) => {
+    // The tiles come from a route, not the network: one 256-pixel PNG for every tile asked for.
+    const tile = new PNG({ width: 256, height: 256 });
+    tile.data.fill(200);
+    const tileBody = PNG.sync.write(tile);
+    const asked: string[] = [];
+    await page.route(/^https:\/\/(tile\.openstreetmap\.org|tiles\.example\.test)\//, (route) => {
+        asked.push(new URL(route.request().url()).host);
+        return route.fulfill({ status: 200, contentType: 'image/png', body: tileBody });
+    });
+
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'openStreetMap', title: 'Streets', opacity: 0.5 } },
+    });
+    const preset = await mapLayers(page);
+    expect(preset.map((layer) => [layer.id, layer.type])).toContainEqual(['Streets', 'tiles']);
+    expect(preset.map((layer) => layer.id)).toContain('zones');
+    await expect.poll(() => asked.includes('tile.openstreetmap.org')).toBe(true);
+
+    // Without a title the basemap is "Basemap" in the layer list.
+    await runSpec(page, {
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
+        },
+    });
+    expect((await mapLayers(page)).map((layer) => [layer.id, layer.type])).toContainEqual(['Basemap', 'tiles']);
+    await expect.poll(() => asked.includes('tiles.example.test')).toBe(true);
+
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'cartoLight' as 'openStreetMap' } },
+    })).rejects.toThrow('Map 0: "cartoLight" is not a basemap preset (esriWorldImagery, openStreetMap, osmLight, osmDark).');
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'openStreetMap', title: 'zones' } },
+    })).rejects.toThrow('Map 0: the basemap\'s title "zones" is also a layer\'s.');
+});
+
+/** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
+function tileOf([r, g, b]: readonly number[]): Buffer {
+    const tile = new PNG({ width: 256, height: 256 });
+    for (let i = 0; i < tile.data.length; i += 4) tile.data.set([r, g, b, 255], i);
+    return PNG.sync.write(tile);
+}
+
+/** The tile of zoom `z` of the web map tile grid that holds a point given in degrees, as `[z, x, y]`. */
+function tileAt(lon: number, lat: number, z: number): number[] {
+    const n = 2 ** z;
+    const phi = (lat * Math.PI) / 180;
+    return [z, Math.floor(((lon + 180) / 360) * n), Math.floor(((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * n)];
+}
+
+/**
+ * The share of the pixels of the map on #map0, or on #canvasId, drawn in `[r, g, b]`, give or take 8 in each channel, read
+ * in the animation frame that draws the map (window.readMap).
+ */
+async function shareIn(page: Page, [r, g, b]: readonly number[], canvasId = 'map0'): Promise<number> {
+    const dataUrl = await page.evaluate((id) => window.readMap(id), canvasId);
+    const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+    let count = 0;
+    for (let i = 0; i < png.data.length; i += 4) {
+        if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) count++;
+    }
+    return count / (png.width * png.height);
+}
+
+test('draws a basemap in the CRS of its workspace, Web Mercator or a UTM zone, its tiles where its layers are', async ({ page }) => {
+    // Every tile is one opaque color that neither the map's background nor its layer has, from a route, not the network.
+    // Each run's tiles have a path of their own, so a tile the run before asked for late is not counted. autk-map fetches
+    // tiles in CORS mode.
+    const magenta = [255, 0, 255];
+    const tile = tileOf(magenta);
+    const asked = new Map<string, number[][]>();
+    await page.route('https://tiles.example.test/**', (route) => {
+        const [run, ...zxy] = new URL(route.request().url()).pathname.slice(1).replace(/\.png$/, '').split('/');
+        asked.set(run, [...(asked.get(run) ?? []), zxy.map(Number)]);
+        return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile });
+    });
+
+    for (const [crs, run] of [['EPSG:3857', 'web'], ['EPSG:32618', 'utm']]) {
+        await runSpec(page, {
+            workspaces: [{ coordinateFormat: crs, precisionGrid: 0.01 }],
+            data: [area, zones],
+            map: {
+                layerRefs: [{ dataRef: 'zones' }],
+                basemap: { source: { urlTemplate: `https://tiles.example.test/${run}/{z}/{x}/{y}.png`, attribution: 'Example tiles' } },
+            },
+        });
+        // autk-map draws the map, and its tile layer, in the workspace's CRS.
+        expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe(crs);
+        // Every tile in view is drawn from its own image, none from a coarser tile's while it loads: none is missing.
+        await expect.poll(() => page.evaluate(() => {
+            const stats = window.grammar.maps[0].getTileStats('Basemap');
+            return stats && stats.selectedTiles > 0 ? stats.selectedTiles - stats.readyTiles : null;
+        }), `${crs}: the tiles in view not loaded yet`).toBe(0);
+        // The tiles of the finest zoom asked for are those the camera looks at, around the middle of the zones: the tile
+        // that holds that middle is one of them. Tiles placed in another CRS would lie tens of kilometers away.
+        const tiles = asked.get(run) ?? [];
+        const finest = Math.max(...tiles.map(([z]) => z));
+        expect(tiles, `${crs}: the tiles asked for`).toContainEqual(tileAt(-73.9825, 40.7515, finest));
+        // The tiles cover the map but for the zones drawn over them.
+        await expect.poll(() => shareIn(page, magenta), `${crs}: the share of the map in the tiles' color`).toBeGreaterThan(0.5);
+    }
+});
+
+test('refuses a basemap on a map that draws no layer and no terrain, and drapes one over a terrain without a layer', async ({ page }) => {
+    // The tiles come from a route, not the network. autk-map fetches tiles in CORS mode.
+    const tile = tileOf([255, 0, 255]);
+    await page.route('https://tiles.example.test/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tile }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+
+    // autk-map places the tiles from the map's origin, which a map that draws no layer and no terrain does not have: it
+    // logged that it loads no tiles, and the run drew the map without them.
+    await expect(runSpec(page, { data: [area], map: { layerRefs: [], basemap } }))
+        .rejects.toThrow('Map 0: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.');
+
+    // A terrain sets the origin of a map without a layer, and the tiles are draped over it.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem', geotiffFileUrl: geotiffUrl(9, 9, [-73.99, 40.75, -73.97, 40.765], (column, row) => 10 + column + row),
+    };
+    await runSpec(page, { data: [dem], map: { layerRefs: [], terrain: { dataRef: 'dem' }, basemap } });
+    expect((await mapLayers(page)).map((layer) => [layer.id, layer.type])).toEqual([['Basemap', 'tiles']]);
+    expect(await page.evaluate(() => window.terrain('map0'))).not.toBeNull();
+    await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTileStats('Basemap')?.readyTiles ?? 0), 'tiles loaded over the terrain')
+        .toBeGreaterThan(0);
+});
+
+test('refuses a basemap autk-map does not load, from a source whose urlTemplate has no {y}', async ({ page }) => {
+    // autk-map refuses the source and asks for no tile; were one asked for, a route would answer it, not the network.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    // autk-map 5 throws why it loads no tiles, which the run's refusal names; 4.1.1 logged it on the console.
+    await expect(runSpec(page, {
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow('Map 0: autk-map did not load the basemap "Basemap": Tile source urlTemplate must contain {y} or {reverseY}.');
+});
+
+test("refuses a basemap on a map whose workspace is in a CRS autk-core does not know, New York's State Plane", async ({ page }) => {
+    // Refused before the map is made, so no tile is asked for; were one asked for, a route would answer it, not the
+    // network. autk-db stores the tables in EPSG:2263, which its PROJ knows, and autk-core's proj4 does not: autk-map
+    // could not draw the tiles in it.
+    await page.route('https://tiles.example.test/**', (route) => route.fulfill({ status: 404 }));
+    await expect(runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: {
+            layerRefs: [{ dataRef: 'zones' }],
+            basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
+        },
+    })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.");
+});
+
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones],
@@ -744,7 +903,7 @@ test('links plots to a map by id: two plots of one table, a named layer, and a p
     expect(await highlighted()).toEqual([3]);
 
     // A pick on the layer selects the features in both linked plots.
-    await page.evaluate(() => window.grammar.maps[0].events.emit('picking' as never, { selection: [2], layerId: 'Zones' } as never));
+    await page.evaluate(() => window.grammar.maps[0].events.emit('click' as never, { selection: [2], layerId: 'Zones' } as never));
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('first').selection])).toEqual([2]);
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('second').selection])).toEqual([2]);
 });
@@ -759,8 +918,8 @@ test('names the picked layer in map:picking by its id, with two layers on one ma
         const events: unknown[] = [];
         window.grammar.interactions.on('map:picking', (event) => { events.push(event); });
         const map = window.grammar.maps[0];
-        map.events.emit('picking' as never, { selection: [2], layerId: 'Zones' } as never);
-        map.events.emit('picking' as never, { selection: [1], layerId: 'blocks' } as never);
+        map.events.emit('click' as never, { selection: [2], layerId: 'Zones' } as never);
+        map.events.emit('click' as never, { selection: [1], layerId: 'blocks' } as never);
         return events;
     });
     expect(reported).toEqual([{ mapId: 0, layerId: 'Zones', selection: [2] }, { mapId: 0, layerId: 'blocks', selection: [1] }]);
@@ -772,7 +931,7 @@ test('forwards the picks of both maps of multi-map, each naming its map by its i
         const events: unknown[] = [];
         window.grammar.interactions.on('map:picking', (event) => { events.push(event); });
         window.grammar.maps.forEach((map, index) =>
-            map.events.emit('picking' as never, { selection: [index + 2], layerId: 'neighborhoods' } as never));
+            map.events.emit('click' as never, { selection: [index + 2], layerId: 'neighborhoods' } as never));
         return events;
     });
     await run(page, 'multi-map');
@@ -801,7 +960,7 @@ test('selects in a linked plot only what is picked on its own layer', async ({ p
     });
     const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection]);
     const pick = (layerId: string, ids: number[]) => page.evaluate(([layer, selected]) =>
-        window.grammar.maps[0].events.emit('picking' as never, { selection: selected, layerId: layer } as never), [layerId, ids] as const);
+        window.grammar.maps[0].events.emit('click' as never, { selection: selected, layerId: layer } as never), [layerId, ids] as const);
     await pick('Zones', [3]);
     expect(await selection()).toEqual([3]);
     // A pick on the other layer of the map leaves the plot as it was.
@@ -969,7 +1128,7 @@ test('highlights every map that draws a table, or the one a map key names, and l
     expect(await lit()).toEqual([[], []]);
 
     // A pick on the first map's layer selects in the plot too.
-    await page.evaluate(() => window.grammar.maps[0].events.emit('picking' as never, { selection: [3], layerId: 'Zones' } as never));
+    await page.evaluate(() => window.grammar.maps[0].events.emit('click' as never, { selection: [3], layerId: 'Zones' } as never));
     expect(await selection()).toEqual([3]);
 
     // A link names its map: the plot's selection lights that map's layer only, though the other map draws the table too.
@@ -1018,7 +1177,7 @@ test('links a plot and a map by the rows each drew, though the map draws nothing
     expect(lit.map((position) => drawn[position]).sort()).toEqual(['d', 'e']);
 
     // A pick on the point d selects the mark of d.
-    await page.evaluate((position) => window.grammar.maps[0].events.emit('picking' as never, { selection: [position], layerId: 'Spots' } as never), drawn.indexOf('d'));
+    await page.evaluate((position) => window.grammar.maps[0].events.emit('click' as never, { selection: [position], layerId: 'Spots' } as never), drawn.indexOf('d'));
     const selection: number[] = await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection]);
     expect((await marks()).filter((mark) => mark.ids.some((id) => selection.includes(id))).map((mark) => mark.name)).toEqual(['d']);
 });
@@ -1357,7 +1516,7 @@ test('hides the features skippedComps names, on a layer of polygons, of lines or
     expect(zonesLeft).toBeGreaterThan(zonesShown * 0.3);
     expect(zonesLeft).toBeLessThan(zonesShown * 0.7);
 
-    // Every line hidden, and every point, which AutkMap.setSkippedIds passes over.
+    // Every line hidden, and every point.
     expect(await drawnIn('paths', { width: 40 }, 'every path')).toBeGreaterThan(100);
     expect(await drawnIn('paths', { width: 40, skippedComps: [0, 1, 2] }, 'no path')).toBe(0);
     expect(await drawnIn('spots', {}, 'every spot')).toBeGreaterThan(100);
@@ -1404,8 +1563,9 @@ function pickAt(page: Page, plotId: string, [lon, lat]: [number, number]) {
 const spotAt = (id: number): [number, number] => [-73.984 + (id % 3) * 0.004, 40.751 + Math.floor(id / 3) * 0.004];
 
 test('drops a hidden point a double click picks from map:picking and from the plot linked to its layer', async ({ page }) => {
-    // autk-map's picking pass draws every point of a points layer, the hidden ones too, so a double click where hidden
-    // spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its row.
+    // autk-map 4.1.1's picking pass drew every point of a points layer, the hidden ones too, so a double click where
+    // hidden spot 0 lies picked it: map:picking reported it, and the plot linked to the layer by mapRef selected its
+    // row, until the grammar dropped it. On Autark's main the picking pass skips hidden points.
     await runSpec(page, {
         data: [area, spots],
         map: { layerRefs: [{ dataRef: 'spots', title: 'Spots', isPick: true, skippedComps: [0] }] },
@@ -1416,37 +1576,48 @@ test('drops a hidden point a double click picks from map:picking and from the pl
 
     // A shown spot is picked, and its row selected.
     expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
-    // The hidden spot is not: the pick reports the spots picked before it, and the plot keeps their rows.
-    expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [4], plotted: [4] });
+    // The hidden spot is not. autk-map 4.1.1 picked it, and the grammar dropped it, so the pick reported the spots
+    // picked before; on Autark's main the picking pass skips hidden points, so the double click lands on no feature
+    // and clears the pick.
+    expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [], plotted: [] });
 });
 
 test('drops the picks of the features a layer hides when the pick is made, though a host shows or hides them after the run', async ({ page }) => {
     // The grammar kept the positions skippedComps hid as the layer loaded: after a host showed a feature again, its pick
     // was dropped, and after a host hid another, its pick was forwarded.
-    // Zone 1, hidden as the layer loads, shown again with autk-map's own clearSkippedIds: its pick is forwarded.
+    // Zone 1, hidden as the layer loads, shown again with autk-map's own setSkipped: its pick is forwarded.
     await runSpec(page, {
         data: [area, zones],
         map: { layerRefs: [{ dataRef: 'zones', title: 'Zones', isPick: true, skippedComps: [1] }] },
         plot: { id: 'z', dataRef: 'zones', mark: 'table', axis: ['id'], mapRef: 'zones', events: ['click'] },
     });
     expect((await layerById(page)).Zones.skippedIds).toEqual([1]);
-    await page.evaluate(() => window.grammar.maps[0].clearSkippedIds('Zones'));
+    await page.evaluate(() => window.grammar.maps[0].setSkipped('Zones', []));
     expect((await layerById(page)).Zones.skippedIds).toEqual([]);
     expect(await pickAt(page, 'z', [-73.9845, 40.7515])).toEqual({ reported: [1], plotted: [1] });
 
-    // On a points layer, which autk-map's setSkippedIds and clearSkippedIds pass over, with the layer's own calls: spot 0
+    // On a points layer, with the layer's own calls: spot 0
     // shown again is picked, and spot 4 hidden after the run is not.
     await runSpec(page, {
         data: [area, spots],
         map: { layerRefs: [{ dataRef: 'spots', title: 'Spots', isPick: true, skippedComps: [0] }] },
         plot: { id: 'p', dataRef: 'spots', mark: 'table', axis: ['id'], mapRef: 'spots', events: ['click'] },
     });
-    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.clearSkippedIds());
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([]));
     expect((await layerById(page)).Spots.skippedIds).toEqual([]);
     expect(await pickAt(page, 'p', spotAt(0))).toEqual({ reported: [0], plotted: [0] });
-    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkippedIds([4]));
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([4]));
     expect((await layerById(page)).Spots.skippedIds).toEqual([4]);
-    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [0], plotted: [0] });
+    // Hidden, spot 4 is not picked: the double click lands on no feature and clears the pick (see above).
+    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [], plotted: [] });
+
+    // Spot 4 picked while shown, then hidden: autk-map keeps it picked, so the next pick, of spot 1, reports both, and
+    // the grammar drops spot 4 from map:picking and from the plot.
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([]));
+    expect(await pickAt(page, 'p', spotAt(4))).toEqual({ reported: [4], plotted: [4] });
+    await page.evaluate(() => window.grammar.maps[0].layerManager.searchByLayerId('Spots')?.setSkipped([4]));
+    expect((await layerById(page)).Spots).toMatchObject({ skippedIds: [4], highlightedIds: [4] });
+    expect(await pickAt(page, 'p', spotAt(1))).toEqual({ reported: [1], plotted: [1] });
 });
 
 test('draws each line of a roads layer as wide as widthBy says, and a line without a width as wide as its kind of road', async ({ page }) => {
@@ -1573,6 +1744,248 @@ test('refuses a colorMapRange that is not [low, high] with low below high, with 
     await refused({ colorMapRange: [0, 10], colorMapDomain: ['0', '10'] }, 'set colorMapRange or colorMapDomain, not both.');
     await refused({ colorMapRange: [0, 10], colorMapCenter: 12 }, 'colorMapCenter (12) must lie within colorMapRange [0, 10].');
     await refused({ colorMapRange: [0, 10], colorMapCenter: -1 }, 'colorMapCenter (-1) must lie within colorMapRange [0, 10].');
+});
+
+/**
+ * The mean x, in pixels, of the pixels the map on #map0 draws in each of `colors`, `#rrggbb`, give or take 8 in each
+ * channel. readMap reads the canvas in the frame that draws the map: the poll reads it again until more than 50 pixels
+ * show each color.
+ */
+async function meanXOf(page: Page, colors: readonly string[], message: string): Promise<number[]> {
+    const channels = colors.map((color) => [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)));
+    let xs: number[] = [];
+    await expect.poll(async () => {
+        const dataUrl = await page.evaluate(() => window.readMap('map0'));
+        const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+        const sums = channels.map(() => 0);
+        const counts = channels.map(() => 0);
+        for (let i = 0; i < png.data.length; i += 4) {
+            channels.forEach(([r, g, b], k) => {
+                if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8) {
+                    sums[k] += (i / 4) % png.width;
+                    counts[k]++;
+                }
+            });
+        }
+        xs = sums.map((sum, k) => sum / counts[k]);
+        return Math.min(...counts);
+    }, { message }).toBeGreaterThan(50);
+    return xs;
+}
+
+/** The mean x, in pixels, of the pixels the map on #map0 draws in `color` (see meanXOf), once it draws `zones` by `v` with the options `layer` gives. */
+async function xOfColor(page: Page, layer: Partial<MapLayerSpec>, color: string): Promise<number> {
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', ...layer }] },
+    });
+    const [x] = await meanXOf(page, [color], `${color} with ${JSON.stringify(layer)}`);
+    return x;
+}
+
+/** d3's schemeObservable10, in its order. */
+const observable10 = ['#4269d0', '#efb118', '#ff725c', '#6cc5b0', '#3ca951', '#ff8ab7', '#a463f2', '#97bbf5', '#9c6b4e', '#9498a0'];
+
+/**
+ * The color map autk-map holds for the layer of the last run that draws `dataRef`: the kind and the colors of a
+ * palette of its own, or a scheme's name, and whether the layer is colored by value.
+ */
+function heldColorMap(page: Page, dataRef: string) {
+    return page.evaluate((name) => {
+        const layer = window.grammar.mapLayer(name);
+        const { colormap, isColorMap } = layer!.map.layerManager.searchByLayerId(layer!.layerId)!.layerRenderInfo;
+        const held = colormap.config as unknown as { type?: string; colors?: string[]; interpolator?: string };
+        return { type: held.type, colors: held.colors, interpolator: held.interpolator, isColorMap };
+    }, dataRef);
+}
+
+test('draws each category of a layer in the colorMapCategoryColors it gives, and refuses colors that do not pair with colorMapDomain or that a raster layer sets', async ({ page }) => {
+    // `zones` is four squares valued 0, 10, 20 and 30: each takes the color its value's place in the domain gives.
+    const colors = ['#e15759', '#4e79a7', '#59a14f', '#b07aa1'];
+    await runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', colorMapDomain: ['0', '10', '20', '30'], colorMapCategoryColors: colors }] },
+    });
+    // autk-map holds the colors, with no scheme, over the domain the layer gives.
+    expect(await heldColorMap(page, 'zones')).toEqual({ type: 'categorical', colors, interpolator: undefined, isColorMap: true });
+    expect((await layerById(page)).zones.domain).toEqual(['0', '10', '20', '30']);
+    for (const color of colors)
+        expect(await pixelsIn(page, color, `zones in ${color}`), color).toBeGreaterThan(50);
+
+    // The domain's order pairs the colors: the first color marks the first entry. The squares run west to east from
+    // 0 to 30, so in domain order the first color lies on the westmost square and the last on the eastmost; with the
+    // domain reversed, the first color lies where the last one did.
+    const xOf = (domain: string[], color: string) => xOfColor(page, { colorMapDomain: domain, colorMapCategoryColors: colors }, color);
+    const westmost = await xOf(['0', '10', '20', '30'], colors[0]);
+    const eastmost = await xOf(['0', '10', '20', '30'], colors[3]);
+    const reversed = await xOf(['30', '20', '10', '0'], colors[0]);
+    expect(eastmost - westmost, 'the squares valued 0 and 30 lie apart').toBeGreaterThan(40);
+    expect(Math.abs(reversed - eastmost), 'reversed, the first color marks the square valued 30').toBeLessThan(4);
+
+    const refused = (options: Record<string, unknown>, message: string) => expect(runSpec(page, {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', title: 'Zones', getFnv: 'v', ...options } as MapLayerSpec] },
+    })).rejects.toThrow(`Layer "Zones": ${message}`);
+    const domain = ['0', '10', '20', '30'];
+    await refused({ colorMapCategoryColors: colors }, 'colorMapCategoryColors needs colorMapDomain, which names the category each color marks.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: colors.slice(0, 3) },
+        'colorMapCategoryColors has 3 colors for 4 colorMapDomain entries; they pair one to one.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: ['red', 'green', 'blue', 'gray'] }, 'colorMapCategoryColors must be a list of #rrggbb colors.');
+    await refused({ colorMapDomain: domain, colorMapCategoryColors: colors, colorMapInterpolator: 'schemeCategory10' },
+        'set colorMapInterpolator or colorMapCategoryColors, not both.');
+    // A raster layer is refused colors that pair one to one with its colorMapDomain: a scheme colors its cells.
+    await expect(runSpec(page, heatmapWith({ colorMapDomain: ['0', '1'], colorMapCategoryColors: colors.slice(0, 2) })))
+        .rejects.toThrow('Layer "heatmap": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.');
+});
+
+test('draws the features a catchAllCategory gathers in its color of colorMapCategoryColors or of a categorical scheme, when the values are numbers', async ({ page }) => {
+    // `zones` holds the numbers 0, 10, 20 and 30, west to east, and autk-map reads the values by the first, 0, a number
+    // the domain names. The squares valued 20 and 30 take the third color, which then covers two squares, about twice
+    // the pixels of the square valued 0, while the square valued 10 keeps its own color.
+    const palette = ['#e15759', '#4e79a7', '#59a14f'];
+    // `layer` gives the layer's options over a catch-all 'other' on `v`; `colors` are the first three the layer draws in.
+    const thirdCoversTwo = async (layer: Partial<MapLayerSpec>, colors = palette) => {
+        await runSpec(page, {
+            data: [area, zones],
+            map: { layerRefs: [{ dataRef: 'zones', getFnv: 'v', catchAllCategory: 'other', ...layer }] },
+        });
+        // readMap reads the canvas in the frame that draws the map: the poll reads it again until the colors show.
+        await expect.poll(async () => {
+            const dataUrl = await page.evaluate(() => window.readMap('map0'));
+            const png = PNG.sync.read(Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
+            const [first, second, third] = colors.map((color) => {
+                const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+                let count = 0;
+                for (let i = 0; i < png.data.length; i += 4) {
+                    if (Math.abs(png.data[i] - r) <= 8 && Math.abs(png.data[i + 1] - g) <= 8 && Math.abs(png.data[i + 2] - b) <= 8)
+                        count++;
+                }
+                return count;
+            });
+            return first > 50 && second > 50 ? third / first : 0;
+        }, { message: `${colors[2]} on the squares valued 20 and 30, with ${JSON.stringify(layer)}` }).toBeGreaterThan(1.5);
+    };
+    // Named in colorMapDomain, the catch-all takes its entry's color, the third: the squares valued 20 and 30 both fall
+    // to it.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'], colorMapCategoryColors: palette });
+    // Not named, it takes the last color, which also marks the domain's last entry: the square valued 20 by its value,
+    // the square valued 30 by the catch-all.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', '20'], colorMapCategoryColors: palette });
+    // A getFnv that starts with properties. names the same value, which the catch-all reads and relabels where autk-map
+    // reads it: read at properties.properties.v, every value was missing, and autk-map drew the numbers 20 and 30, which
+    // the domain does not name, in invalidValueColor.
+    await thirdCoversTwo({ getFnv: 'properties.v', colorMapDomain: ['0', '10', 'other'], colorMapCategoryColors: palette });
+    // A categorical scheme colors them as its own colors do, here d3's first three of schemeCategory10. Handed the
+    // scheme, autk-map read the labels by the first, '0', as numbers, dropped 'other', and drew the squares valued 20
+    // and 30 in invalidValueColor.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'], colorMapInterpolator: scheme('schemeCategory10') }, ['#1f77b4', '#ff7f0e', '#2ca02c']);
+    // With neither a scheme nor colors, the layer takes schemeObservable10, here its first three colors. Without one,
+    // autk-map kept its default ramp, interpolateReds over 0 and 10, read the label 'other' as no number, and drew the
+    // squares valued 20 and 30 in invalidValueColor and none of the three colors.
+    await thirdCoversTwo({ colorMapDomain: ['0', '10', 'other'] }, ['#4269d0', '#efb118', '#ff725c']);
+});
+
+test("draws the categories of a layer's colorMapDomain in schemeObservable10, in the domain's order, when the layer names neither a scheme nor colors", async ({ page }) => {
+    // `zones` holds the numbers 0, 10, 20 and 30, west to east, and the layer has no catch-all. The scheme's first color
+    // marks the domain's first entry and its fourth the fourth: in domain order, the squares valued 0 and 30. With the
+    // domain reversed, the first color lies where the fourth did. Without a scheme, autk-map kept its default ramp,
+    // interpolateReds over the lowest and highest values, 0 and 30, and drew none of the scheme's colors.
+    const [first, fourth] = ['#4269d0', '#6cc5b0'];
+    const westmost = await xOfColor(page, { colorMapDomain: ['0', '10', '20', '30'] }, first);
+    const eastmost = await xOfColor(page, { colorMapDomain: ['0', '10', '20', '30'] }, fourth);
+    const reversed = await xOfColor(page, { colorMapDomain: ['30', '20', '10', '0'] }, first);
+    expect(eastmost - westmost, 'the squares valued 0 and 30 lie apart').toBeGreaterThan(40);
+    expect(Math.abs(reversed - eastmost), 'reversed, the first color marks the square valued 30').toBeLessThan(4);
+    // autk-map holds the scheme's colors as a palette of the layer's own, over the domain the layer gives, in its order.
+    // Without a scheme, it held interpolateReds over [0, 30].
+    const { domain } = (await layerById(page)).zones;
+    expect({ ...(await heldColorMap(page, 'zones')), domain })
+        .toEqual({ type: 'categorical', colors: observable10, interpolator: undefined, isColorMap: true, domain: ['30', '20', '10', '0'] });
+});
+
+test("matches a layer's categories as written, codes with leading zeros too, and draws a feature without the value in invalidValueColor, when a categorical scheme colors them", async ({ page }) => {
+    // Four squares west to east, as `zones` lays them out, whose property `code` holds `values`, strings or null.
+    const coded = (values: Array<string | null>): DataSourceSpec => {
+        const source = squares('coded', 40.75) as CustomDataSourceSpec;
+        const features = source.geojsonObject!.features.map((feature, i) => ({ ...feature, properties: { id: i, code: values[i] } }));
+        return { ...source, geojsonObject: { type: 'FeatureCollection' as const, features } };
+    };
+    const byCode = (values: Array<string | null>, layer: Partial<MapLayerSpec>, map: Partial<MapSpec> = {}): UrbanSpec => ({
+        data: [area, coded(values)],
+        map: { ...map, layerRefs: [{ dataRef: 'coded', getFnv: 'code', ...layer }] },
+    });
+    // Codes written with leading zeros take the scheme's colors in the domain's order, west to east: schemeObservable10's
+    // without a scheme, and a named scheme's alike. Handed the scheme, autk-map read '00' to '03' as the numbers 0 to 3,
+    // matched them as '0' to '3', which the domain does not name, and drew every square in invalidValueColor.
+    const zeros = ['00', '01', '02', '03'];
+    await runSpec(page, byCode(zeros, { colorMapDomain: zeros }));
+    const xs = await meanXOf(page, observable10.slice(0, 4), `schemeObservable10's first four colors on the codes ${zeros.join(', ')}`);
+    xs.slice(1).forEach((x, i) => expect(x - xs[i], `the squares coded ${zeros[i]} and ${zeros[i + 1]} lie apart, west to east`).toBeGreaterThan(20));
+    await runSpec(page, byCode(zeros, { colorMapDomain: zeros, colorMapInterpolator: scheme('schemeCategory10') }));
+    await meanXOf(page, ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728'], `schemeCategory10's first four colors on the codes ${zeros.join(', ')}`);
+    // A square without the value is drawn in invalidValueColor, here magenta. Handed the scheme, autk-map read the codes
+    // '0' to '2' as numbers, and the missing value as the number 0 too: it drew that square in the color of '0'.
+    await runSpec(page, byCode(['0', '1', '2', null], { colorMapDomain: ['0', '1', '2'] }, { invalidValueColor: '#ff00ff' }));
+    const [missing] = await meanXOf(page, ['#ff00ff'], 'the square without a code in invalidValueColor');
+    expect(missing - xs[2], 'the square without a code is the eastmost').toBeGreaterThan(20);
+});
+
+// A raster of codes, as a raster of land cover holds them: four columns over `area`, whose cells hold the codes 1, 2, 3
+// and 7 from west to east, in a GeoTIFF the test makes.
+const codes: DataSourceSpec = {
+    type: 'geotiff', outputTableName: 'codes',
+    geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column) => [1, 2, 3, 7][column]),
+};
+function codesWith(layer: Partial<MapLayerSpec>): UrbanSpec {
+    return { data: [codes], map: { layerRefs: [{ dataRef: 'codes', ...layer }] } };
+}
+
+test("draws the cells of a raster whose codes its colorMapDomain names in schemeObservable10, in the domain's order, when the layer names no scheme", async ({ page }) => {
+    // A raster that names schemeObservable10 draws each cell whose code an entry of colorMapDomain names, as '3' names
+    // 3, in the scheme's color for that entry, and leaves the cells of code 7 out. Without a scheme, the layer takes the
+    // same scheme, by the same path. Without one, the adapter handed autk-map no color map: it kept interpolateReds over
+    // the lowest and highest codes, 1 and 7, read neither the domain nor its order, drew every cell, none in the scheme's
+    // colors, and showed no legend.
+    const domain = ['1', '2', '3'];
+    const colors = ['#4269d0', '#efb118', '#ff725c'];
+    await runSpec(page, codesWith({ colorMapDomain: domain, colorMapInterpolator: scheme('schemeObservable10') }));
+    const named = await page.evaluate(() => window.rasterCells('map0', 'codes'));
+    await runSpec(page, codesWith({ colorMapDomain: domain }));
+    const cells = await page.evaluate(() => window.rasterCells('map0', 'codes'));
+    expect(cells.rgba, 'the cells as the layer that names schemeObservable10 draws them').toEqual(named.rgba);
+    // autk-map holds the scheme over the domain, and shows it in the legend, as for a layer that names it.
+    expect((await layerById(page)).codes).toMatchObject({ isColorMap: true, interpolator: 'schemeObservable10', domain, labels: domain });
+    // Each cell of code 1, 2 or 3 takes the scheme's first, second or third color, opaque; a cell of code 7 is not drawn.
+    // autk-db lays out the band from the south, row by row, so the codes run 1, 2, 3, 7 in each row.
+    const rgba: Record<number, number[]> = { 1: [0x42, 0x69, 0xd0, 255], 2: [0xef, 0xb1, 0x18, 255], 3: [0xff, 0x72, 0x5c, 255], 7: [0, 0, 0, 0] };
+    expect(cells.values.map((code, i) => [code, ...cells.rgba.slice(i * 4, i * 4 + 4)]))
+        .toEqual(Array.from({ length: 16 }, (_, i) => [[1, 2, 3, 7][i % 4], ...rgba[[1, 2, 3, 7][i % 4]]]));
+    // On the canvas, the three colors lie on the columns of codes 1, 2 and 3, west to east. With the domain reversed, the
+    // first color lies where the third did, and the third where the first did.
+    const [first, second, third] = await meanXOf(page, colors, `${colors.join(', ')} with the domain ${domain.join(', ')}`);
+    expect(second - first, 'the columns of codes 1 and 2 lie apart').toBeGreaterThan(40);
+    expect(third - second, 'the columns of codes 2 and 3 lie apart').toBeGreaterThan(40);
+    await runSpec(page, codesWith({ colorMapDomain: ['3', '2', '1'] }));
+    expect((await layerById(page)).codes.domain).toEqual(['3', '2', '1']);
+    const [reversedFirst, , reversedThird] = await meanXOf(page, colors, `${colors.join(', ')} with the domain 3, 2, 1`);
+    expect(Math.abs(reversedFirst - third), 'reversed, the first color marks the cells of code 3').toBeLessThan(4);
+    expect(Math.abs(reversedThird - first), 'reversed, the third color marks the cells of code 1').toBeLessThan(4);
+});
+
+test('refuses colorMapCenter and colorMapReverse with colorMapDomain on a raster layer, whatever its scheme', async ({ page }) => {
+    // A raster colored by the categories of its colorMapDomain draws each cell by its code, in the domain's order, and
+    // has no scale of numbers to center or reverse. Taken, both did nothing with a categorical scheme, named or the
+    // default: the cells kept the domain's order. With another scheme, every cell, of code 7 too, was drawn on a scale
+    // of numbers, and the domain was read as no categories.
+    const refused = (layer: Partial<MapLayerSpec>, message: string) =>
+        expect(runSpec(page, codesWith(layer))).rejects.toThrow(`Layer "codes": ${message}`);
+    const center = 'set colorMapCenter or colorMapDomain, not both.';
+    const reverse = "set colorMapReverse or colorMapDomain, not both: with a categorical scheme, reverse colorMapDomain's order instead.";
+    for (const colorMapInterpolator of [undefined, scheme('schemeObservable10'), scheme('interpolateViridis')]) {
+        const categories: Partial<MapLayerSpec> = { colorMapDomain: ['1', '2', '3'], ...(colorMapInterpolator && { colorMapInterpolator }) };
+        await refused({ ...categories, colorMapCenter: 2 }, center);
+        await refused({ ...categories, colorMapReverse: true }, reverse);
+    }
 });
 
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
@@ -2810,8 +3223,8 @@ test('accepts useCentroid on a heatmap', async ({ page }) => {
 test('builds a heatmap band with normalize: from the raw counts on autk-db 4.1.1, rescaled from 0 to 1 with autark#132', async ({ page }) => {
     // autk-db 4.1.1 builds a normalized band from the values as they are, under the label it has without normalize.
     // urban-toolkit/autark#132, on Autark's main, rescales it from 0 to 1 across the cells and adds _norm to its label.
-    // The label tells which of the two built the band, since autark's main still calls itself 4.1.1: the `locked` leg
-    // checks 4.1.1's band, and a run on an autk-db with #132 checks the rescaled one.
+    // The label tells which of the two built the band. Autark 5.0.0-rc.2 holds #132, so both E2E legs check the rescaled
+    // one.
     const [neighborhoods, noise, source] = heatmapGeojson.data!;
     const heatmap = source as HeatmapSourceSpec;
     await runSpec(page, heatmapGeojson);
@@ -2950,7 +3363,8 @@ test('autk-db 4.1.1, handed the jsonObject rows of an update as 5.6.0 handed the
     // its jsonObject to updateTable unchanged (window.dbUpdate). autk-db stages the rows with DuckDB's read_json_auto,
     // deletes the table's rows whose idColumn value a staged row has, then inserts every staged row by position. The
     // grammar writes such rows as autk-db wrote these, each with its keys in the table's column order (the next test).
-    // Both E2E legs run autk-db 4.1.1, the newest on npm, so a later autk-db that writes them otherwise fails here.
+    // Both E2E legs run autk-db 5.0.0-rc.2, which writes them as 4.1.1 did, so a later autk-db that writes them
+    // otherwise fails here.
     const zoneCounts = (zone: string, count: string): DataSourceSpec => ({ type: 'csv', outputTableName: 'zones', csvObject: [[zone, count], [1, 10], [2, 20]] });
     const sales: DataSourceSpec = { type: 'csv', outputTableName: 'sales', csvObject: [['month', 'total'], ['Jan', 3], ['Feb', 5]] };
     /** The table's rows once autk-db's update ran on the rows as given, or autk-db's refusal. */
@@ -3382,10 +3796,12 @@ test('raises a map on the heights of the raster band its terrain names, and refu
     await runSpec(page, withTerrain());
     expect(await terrainOf()).toBeNull();
 
-    // The first band by default: the ground's heights run over that band's values.
+    // The first band by default: the ground's heights run over that band's values. autk-map is handed validation: false,
+    // so they are the band's own, as the grammar's camera reads them: its validation, on by default, fills a cell without
+    // a value from its nearest valid cell and rewrites the heights it takes for outliers.
     await runSpec(page, withTerrain({ dataRef: 'lst' }));
     const first = await terrainOf();
-    expect(first).toMatchObject({ band: 'band_1', width: 22, height: 15 });
+    expect(first).toMatchObject({ band: 'band_1', validation: false, width: 22, height: 15 });
     expect(first!.minHeight).toBeCloseTo(first!.bandMin, 4);
     expect(first!.maxHeight).toBeCloseTo(first!.bandMax, 4);
     // autk-map fits the view to the ground: it looks at the middle of the raster.
@@ -3575,12 +3991,12 @@ test('destroys a map whose layers fail to load, so none of its controls stay on 
     })).rejects.toThrow('nowhere');
     expect(await page.evaluate(() => ({
         maps: window.grammar.maps.length,
-        controls: document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi, #stage #autkMapSubMenu, #stage #autkMapLegend').length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
     }))).toEqual({ maps: 0, controls: 0 });
 
     // The same map with its layers loaded leaves its controls in place.
     await runSpec(page, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
-    expect(await page.evaluate(() => document.querySelectorAll('#stage .autk-map-branding, #stage #autkMapUi').length)).toBe(2);
+    expect(await page.evaluate(() => document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"]').length)).toBe(2);
 });
 
 test('keeps two areas in two workspaces, each with its own extent and its own map', async ({ page }) => {
@@ -3667,6 +4083,81 @@ test('stores the tables of each workspace in the CRS and on the grid its workspa
         expect(Math.abs(origin[0] - x), `${name} origin x`).toBeLessThan(2);
         expect(Math.abs(origin[1] - y), `${name} origin y`).toBeLessThan(2);
     }
+    // Each map is made in the CRS of its workspace, which autk-core knows here.
+    expect(await page.evaluate(() => window.grammar.maps.map((map) => map.workspaceCrs))).toEqual(['EPSG:3857', 'EPSG:3857', 'EPSG:3395']);
+});
+
+test('draws the layers of a map in a workspace whose CRS autk-core does not know, EPSG:2263, as autk-db stores them', async ({ page }) => {
+    // autk-map throws on a CRS autk-core's proj4 does not know, and the grammar handed it every workspace's CRS, so a map
+    // in EPSG:2263, New York's state plane in US survey feet, which autk-db transforms tables to through DuckDB, was
+    // refused. autk-map is handed none such: it keeps its default, which a map without a terrain does not read.
+    await runSpec(page, {
+        workspaces: [{ coordinateFormat: 'EPSG:2263', precisionGrid: 0.01 }],
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', color: '#d62728' }] },
+    });
+    // autk-db stores the zones in feet of the state plane, from about 987,000 to 991,200 east and 212,500 to 213,600
+    // north: far from the meters of World Mercator, about -8,236,000 east and 4,975,000 north.
+    const extents = await page.evaluate(() => window.featureExtents('zones'));
+    expect(extents).toHaveLength(4);
+    for (const [west, south, east, north] of extents) {
+        expect(west, 'west, in feet').toBeGreaterThan(985_000);
+        expect(east, 'east, in feet').toBeLessThan(993_000);
+        expect(south, 'south, in feet').toBeGreaterThan(211_000);
+        expect(north, 'north, in feet').toBeLessThan(215_000);
+    }
+    // The map draws them as they are stored: its origin is the middle of the zones' extent, and they show in red.
+    const side = (i: number, pick: (...values: number[]) => number) => pick(...extents.map((extent) => extent[i]));
+    const [x, y] = [(side(0, Math.min) + side(2, Math.max)) / 2, (side(1, Math.min) + side(3, Math.max)) / 2];
+    const origin = await page.evaluate(() => window.mapOrigin('map0'));
+    expect(Math.abs(origin[0] - x), 'origin x, in feet').toBeLessThan(2);
+    expect(Math.abs(origin[1] - y), 'origin y, in feet').toBeLessThan(2);
+    expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe('EPSG:3395');
+    expect(await pixelsIn(page, '#d62728', 'zones in EPSG:2263')).toBeGreaterThan(400);
+});
+
+test("raises a terrain in a workspace whose CRS autk-core does not know on the band's own heights, and refuses one whose CRS is not projected, naming the map, before the map is made", async ({ page }) => {
+    // autk-map raises a terrain in the CRS it was made with, and is made in no CRS autk-core does not know, such as
+    // EPSG:2263: it keeps World Mercator, its default, in meters, which it reads for a raster's terrain only for its
+    // meters to its unit, 1. So it raises the band's heights as they are, in the workspace's units, as the grammar's
+    // camera reads them, under layers placed in those units too. In a CRS of degrees, such as EPSG:4326, autk-map
+    // refuses a terrain with a message that names no map. In one autk-core does not know, such as EPSG:4258, ETRS89's
+    // degrees, it would raise the heights as degrees over a raster a fraction of a degree across, a spike.
+    const dem: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'dem',
+        geotiffFileUrl: geotiffUrl(4, 4, [-74.0, 40.735, -73.96, 40.775], (column, row) => 10 * (column + row)),
+    };
+    const inWorkspace = (coordinateFormat: string, precisionGrid: number, spec: UrbanSpec): UrbanSpec =>
+        ({ workspaces: [{ coordinateFormat, precisionGrid }], ...spec });
+    const underZones: UrbanSpec = { data: [area, zones, dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'zones' }] } };
+    const leftOnPage = () => page.evaluate(() => ({
+        maps: window.grammar.maps.length,
+        controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
+    }));
+    // In degrees, the raster alone, which autk-db keeps as it comes: the refusal comes before any layer loads.
+    await expect(runSpec(page, inWorkspace('EPSG:4326', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS in meters, and EPSG:4326, its CRS, is not projected");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+
+    // In EPSG:4258's degrees, which autk-core does not know, the run measures the workspace's unit through autk-db at
+    // the middle of the raster, about 84 km there, an angle, and refuses the terrain before any layer loads too. It was
+    // taken, and the map raised the band's heights as degrees.
+    await expect(runSpec(page, inWorkspace('EPSG:4258', 0.0000001, { data: [dem], map: { terrain: { dataRef: 'dem' }, layerRefs: [{ dataRef: 'dem' }] } })))
+        .rejects.toThrow("Map 0: terrain needs the map's workspace in a projected CRS, and EPSG:4258, its CRS, is not projected");
+    expect(await leftOnPage()).toEqual({ maps: 0, controls: 0 });
+
+    // In EPSG:2263, New York's state plane in feet, the map is made in World Mercator, and the ground rises to the
+    // band's own heights, 0 to 60, read in feet.
+    await runSpec(page, inWorkspace('EPSG:2263', 0.01, underZones));
+    const inFeet = await page.evaluate(() => window.terrain('map0'));
+    expect(inFeet).toMatchObject({ band: 'band_1', bandMin: 0, bandMax: 60, validation: false, width: 4, height: 4 });
+    expect(inFeet!.minHeight).toBeCloseTo(inFeet!.bandMin, 4);
+    expect(inFeet!.maxHeight).toBeCloseTo(inFeet!.bandMax, 4);
+    expect(await page.evaluate(() => window.grammar.maps[0].workspaceCrs)).toBe('EPSG:3395');
+
+    // The same terrain in World Mercator, autk-db's default, raises the ground.
+    await runSpec(page, inWorkspace('EPSG:3395', 0.01, underZones));
+    expect(await page.evaluate(() => window.terrain('map0'))).toMatchObject({ band: 'band_1', width: 4, height: 4 });
 });
 
 test("gives in workspaceCrs the CRS of the last run's default workspace, the one the spec's workspaces set for it", async ({ page }) => {
@@ -3847,10 +4338,11 @@ test('charts the ten largest blocks of largest-blocks, counted in autk-db after 
     expect(await page.evaluate(() => window.plotAxisTitles())).toEqual(['Block', 'Buildings']);
     expect((await layerById(page))['Blocks of touching buildings']).toMatchObject({ type: 'buildings', isColorMap: true });
     await expectDrawn(page, 'map0');
-    // Its y axis counts buildings, so its tick labels read as plain numbers, where autk-plot's default, SI prefixes, wrote
-    // 0.5 as "500m". d3 ticks the axis at halves, so at least one tick falls between whole numbers.
-    const [yTicks] = await page.evaluate(() => window.plotTicks('plot', '#axisY'));
-    expect(yTicks.some(([value]) => !Number.isInteger(value)), 'a tick between whole numbers').toBe(true);
+    // Its y axis counts buildings, and its tickFormats write them as plain numbers. autk-plot ticks a count axis at whole
+    // numbers, which its own format writes alike, so the format the example gives is also read where autk-plot keeps it.
+    expect(await page.evaluate(() => (window.grammar as any)._plotRegistry.get('largest_blocks').instance._ticks?.y?.format)).toBe(',~f');
+    const [yTicks] = await page.evaluate(() => window.plotTicks('plot', 'g.y.axis'));
+    expect(yTicks.length).toBeGreaterThan(1);
     for (const [value, text] of yTicks) expect(text).toBe(String(value));
 });
 
@@ -3884,7 +4376,7 @@ test('links the plot of linked-views to its map by their ids: a click in the plo
 
     // A pick on the layer selects the feature in the plot, which the grammar knows by its id.
     const picked = (clicked![0] + 1) % tables.neighborhoods.features;
-    await page.evaluate((id) => window.grammar.maps[0].events.emit('picking' as never, { selection: [id], layerId: 'Neighborhood area' } as never), picked);
+    await page.evaluate((id) => window.grammar.maps[0].events.emit('click' as never, { selection: [id], layerId: 'Neighborhood area' } as never), picked);
     expect(await page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('shapePlot').selection])).toEqual([picked]);
 });
 
@@ -4253,9 +4745,9 @@ test("formats the tick labels of a plot's axes with its tickFormats", async ({ p
         runSpec(page, { data: [area, zones], plot: plotOf({ id: 'p', dataRef: 'zones', mark, axis: ['id', 'v'], tickFormats }) });
 
     // A scatter plot: the first formats the x axis, the zones' ids from 0 to 3, and the second the y axis, their values
-    // from 0 to 30. autk-plot's '~s' would show 0.5 as "500m".
+    // from 0 to 30. autk-plot's own format would show 0.5 as "0.5".
     await zonesBy('scatter', ['.2f', '.0%']);
-    const [[x], [y]] = [await ticks('#axisX'), await ticks('#axisY')];
+    const [[x], [y]] = [await ticks('g.x.axis'), await ticks('g.y.axis')];
     expect(x.length).toBeGreaterThan(2);
     expect(y.length).toBeGreaterThan(2);
     for (const [value, text] of x) expect(text).toBe(Number(value).toFixed(2));
@@ -4263,8 +4755,8 @@ test("formats the tick labels of a plot's axes with its tickFormats", async ({ p
 
     // A bar chart: the first formats the x labels that read as numbers, the ids, and the second the y axis.
     await zonesBy('bar', ['.1f', '.0%']);
-    expect((await ticks('#axisX'))[0].map(([, text]) => text)).toEqual(['0.0', '1.0', '2.0', '3.0']);
-    for (const [value, text] of (await ticks('#axisY'))[0]) expect(text).toBe(percent(value));
+    expect((await ticks('g.x.axis'))[0].map(([, text]) => text)).toEqual(['0.0', '1.0', '2.0', '3.0']);
+    for (const [value, text] of (await ticks('g.y.axis'))[0]) expect(text).toBe(percent(value));
 
     // Parallel coordinates: the first formats every axis of numbers, and the second none.
     await zonesBy('parallel-coordinates', ['.1f', '.0%']);
@@ -4348,14 +4840,19 @@ test('selects the rows a plot names in selection as it is drawn, and highlights 
         .toEqual([[0, markGray], [1, markGray], [2, highlightBlue], [3, markGray]]);
     expect(await litZones('Zones')).toEqual([2]);
 
-    // A binned bar chart lights the bin that holds a selected row.
+    // A binned bar chart lights the part of the bin that holds a selected row: autk-plot draws that bin again, as tall as
+    // its selected rows count, in the highlight color, as an element of class autkPartial over the bin.
     await runSpec(page, {
         data: [area, zones],
         plot: plotOf({ id: 'p', dataRef: 'zones', mark: 'bar', axis: ['v', '@transform'], transform: { preset: 'binning-1d', options: { bins: 2 } }, selection: [3] }),
     });
-    const bins = await plotMarks(page);
-    expect(bins.filter(({ fill }) => fill === highlightBlue).map(({ datum }) => datum?.autkIds)).toEqual([expect.arrayContaining([3])]);
-    expect(bins.filter(({ fill }) => fill !== highlightBlue).every(({ datum }) => !(datum?.autkIds as number[]).includes(3))).toBe(true);
+    const bins = await page.evaluate(() => Array.from(document.querySelectorAll<SVGRectElement>('#plot rect.autkMark'), (bar) => ({
+        x: bar.getAttribute('x'), ids: (bar as SVGRectElement & { __data__?: { autkIds?: number[] } }).__data__?.autkIds ?? [],
+    })));
+    const parts = await page.evaluate(() => Array.from(document.querySelectorAll<SVGRectElement>('#plot rect.autkPartial'), (part) => ({
+        x: part.getAttribute('x'), units: part.getAttribute('data-autk-units'), fill: getComputedStyle(part).fill,
+    })));
+    expect(parts).toEqual([{ x: bins.find(({ ids }) => ids.includes(3))?.x, units: '1/2', fill: highlightBlue }]);
 
     // A row past the last is refused before the plot is drawn.
     await expect(runSpec(page, { data: [area, zones], plot: plotOf({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], selection: [4] }) }))
@@ -4395,7 +4892,7 @@ test('draws the features pickedComps names as picked on the layer that picks, an
     // Refused: a layer that does not pick, positions that are not features the layer draws, a raster, and a layer that
     // another of its map takes picking from, by isPick, a link or a plot's mapRef.
     await expect(runSpec(page, zonesWith({ isPick: undefined, pickedComps: [1] })))
-        .rejects.toThrow('Layer "Zones": pickedComps draws features as picked, which autk-map does only on the layer that picks: set isPick: true.');
+        .rejects.toThrow('Layer "Zones": pickedComps draws features as picked, and only the layer that picks takes picks: set isPick: true.');
     await expect(runSpec(page, zonesWith({ pickedComps: [1.5] })))
         .rejects.toThrow('Layer "Zones": pickedComps must list the positions of features the layer draws, whole numbers from 0, not [1.5].');
     await expect(runSpec(page, zonesWith({ pickedComps: [4] })))
@@ -4633,13 +5130,13 @@ test("reads in a pass's fromFeature table only the parts autk-db kept, in the or
 // point, since an f32 holds World Mercator's coordinates, near 1e7 m, only to about a meter.
 const NOON_SHADOWS: ComputeSpec = {
     dataRef: 'roads',
-    attributes: { seg: 'geometry.coordinates' },
-    attributeMatrices: { seg: { rows: 'auto', cols: 2 } },
+    // autk-compute binds a feature's geometry as a node, its points in seg_points from the node's pointStart.
+    attributes: { seg: 'geometry' },
     uniforms: { h: { fromFeature: { layer: 'parts', path: 'properties.height', iterate: 'batched', required: true } } },
     uniformMatrices: { o: { fromFeature: { layer: 'parts', path: 'geometry.coordinates.0', iterate: 'batched' }, cols: 2 } },
     outputColumnName: 'shaded',
     wgslFunction: [
-        'let ox = seg[0u]; let oy = seg[1u];',
+        'let first = seg_points[seg.pointStart]; let ox = first.x; let oy = first.y;',
         'var shaded = 0.0;',
         'for (var i = 0u; i < u32(num_features); i++) {',
         '    let x0 = o[i * 8u] - ox; let y0 = o[i * 8u + 1u] - oy;',
@@ -4718,8 +5215,8 @@ for (const crs of ['meters', 'degrees'] as const) {
 }
 
 test('a road of two lines is shaded by the building beside its first line, and keeps both lines', async ({ page }) => {
-    // autk-compute packs a matrix attribute row by row from geometry.coordinates, and a MultiLineString's rows are
-    // lines, not points: it packed the road as zeros, a road at World Mercator's origin, which nothing shades.
+    // autk-compute 4.1.1 packed a matrix attribute row by row from geometry.coordinates, and a MultiLineString's rows
+    // are lines, not points: it packed the road as zeros, a road at World Mercator's origin, which nothing shades.
     await runSpec(page, {
         data: shadowScene('meters', [{ polygons: [[0, 40]] }], [
             { name: 'two lines', lines: [[[20, 50], [40, 50]], [[300, 50], [320, 50]]] },
@@ -4737,6 +5234,15 @@ test('a road of two lines is shaded by the building beside its first line, and k
     });
     expect((geometries.result as { type: string }).type).toBe('MultiLineString');
     expect(geometries.result).toEqual(geometries.kept);
+});
+
+test('refuses a compute attribute that reads geometry.coordinates, with an error that names the geometry binding', async ({ page }) => {
+    // autk-compute binds a feature's geometry by 'geometry', each line and ring with its own points, and refuses the
+    // coordinates as a property path.
+    await expect(runSpec(page, {
+        data: shadowScene('meters', [{ polygons: [[0, 40]] }], [{ name: 'one line', lines: [[[10, 55], [30, 55]]] }]),
+        compute: [{ ...NOON_SHADOWS, attributes: { seg: 'geometry.coordinates' } }],
+    } as unknown as UrbanSpec)).rejects.toThrow('map "seg" to "geometry" to access GeoJSON coordinates and topology.');
 });
 
 test('draws the Financial District of map-style in the colors of its night style, without the floating menu and legend', async ({ page }) => {

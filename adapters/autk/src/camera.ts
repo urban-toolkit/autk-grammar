@@ -33,22 +33,33 @@ export async function resolveCameraCenter(db: AutkDb, map: AutkMap, center: [num
     const refused = centerRefusal(center);
     if (refused) throw new Error(refused);
     const [lon, lat] = center;
-    const crs = db.getWorkspaceConfiguration().coordinateFormat;
+    const crs = db.getWorkspaceConfiguration().crs;
     const noPoint = `camera.center [${lon}, ${lat}] has no point in ${crs}, the CRS of the map's workspace`;
-    let rows: unknown;
+    let point: [number, number] | undefined;
     try {
-        rows = await db.rawQuery({
-            query: `SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(${lon}, ${lat}), 'EPSG:4326', '${crs.replace(/'/g, "''")}', always_xy := true) AS p)`,
-            output: { type: 'RETURN_OBJECT' },
-        });
+        point = await transformPoint(db, [lon, lat], 'EPSG:4326', crs);
     } catch (error) {
         throw new Error(`${noPoint}: ${error instanceof Error ? error.message : String(error)}`);
     }
+    if (!point) throw new Error(`${noPoint}.`);
+    centers.set(map, { center: [lon, lat], point });
+}
+
+/**
+ * `[x, y]` in the CRS `from`, put in the CRS `to` with autk-db's own transform, through DuckDB, as autk-db puts a
+ * source's coordinates in a workspace, x first in both (`always_xy`): the longitude first in a CRS of degrees. It gives
+ * `undefined` when the transform gives no point, and throws autk-db's error.
+ */
+export async function transformPoint(db: AutkDb, [x, y]: [number, number], from: string, to: string): Promise<[number, number] | undefined> {
+    const quoted = (crs: string) => `'${crs.replace(/'/g, "''")}'`;
+    const rows: unknown = await db.rawQuery({
+        query: `SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(${x}, ${y}), ${quoted(from)}, ${quoted(to)}, always_xy := true) AS p)`,
+        output: { type: 'RETURN_OBJECT' },
+    });
     // A transform PROJ cannot make comes back as an infinite or NULL coordinate, so only two finite numbers are a point.
     const row = Array.isArray(rows) ? rows[0] as { x?: unknown; y?: unknown } | undefined : undefined;
     const point = [row?.x, row?.y].map((value) => (typeof value === 'number' ? value : NaN)) as [number, number];
-    if (!point.every(Number.isFinite)) throw new Error(`${noPoint}.`);
-    centers.set(map, { center: [lon, lat], point });
+    return point.every(Number.isFinite) ? point : undefined;
 }
 
 /**
@@ -65,9 +76,10 @@ export function centerOnMap(map: AutkMap, center: [number, number]): [number, nu
 }
 
 /**
- * The ground of a map's terrain as autk-map raises it from a raster band (autk-core's `heightfieldFromRaster`): the band's
- * heights on a grid of `width` by `height` points from the raster's south-west corner, in the map's world, `cellSizeX` and
- * `cellSizeY` apart, a height that is not a finite number lying at 0. `lowest` is the lowest of them.
+ * The ground of a map's terrain as autk-map raises it from a raster band without its validation, as the map adapter
+ * asks (autk-core's `heightfieldFromRaster`): the band's own heights on a grid of `width` by `height` points from the
+ * raster's south-west corner, in the map's world, `cellSizeX` and `cellSizeY` apart, a height that is not a finite number
+ * lying at 0. `lowest` is the lowest of them.
  */
 type Ground = {
     values: ArrayLike<number>; width: number; height: number; originX: number; originY: number; cellSizeX: number; cellSizeY: number;
@@ -80,7 +92,7 @@ const grounds = new WeakMap<AutkMap, Ground>();
 /**
  * Keeps the ground of the terrain autk-map raised on `map` from the band `band` of `raster`, so that `applyCamera` and the
  * tours `playCameraMotion` plays on the map measure the camera from it. The map adapter calls it once autk-map's
- * `enableTerrainMode` took the raster.
+ * `loadTerrain` took the raster.
  */
 export function keepTerrainGround(map: AutkMap, raster: FeatureCollection, band: string): void {
     const props = raster.features?.[0]?.properties as Record<string, unknown> | null | undefined;
@@ -102,9 +114,9 @@ export function keepTerrainGround(map: AutkMap, raster: FeatureCollection, band:
 }
 
 /**
- * The height of `ground` at `[x, y]` of its map's world, as autk-map 4.1.1's terrain draws it (`terrainHeight` in its
- * terrain.vert.wgsl): between the four points of the grid around it, the point held within the grid up to its last cell
- * but one.
+ * The height of `ground` at `[x, y]` of its map's world, as autk-map's terrain draws it (`terrainHeight` in its
+ * height-lookup.wgsl, whose twin on the CPU is `heightAt` in its height-source.ts): a raster's heights are one level of
+ * them, read between the four points of the grid around it, the point held within the grid up to its last cell but one.
  */
 function heightOn(ground: Ground, x: number, y: number): number {
     const { values, width, height } = ground;
@@ -365,7 +377,7 @@ export function playCameraMotion(map: AutkMap, motion: CameraMotionStep[]): Came
     let view: Camera | undefined = map.camera;
     const steps = new CameraMotion();
     for (const step of motion) queueStep(steps, step);
-    // autk-core 4.1.1's CameraMotion asks for another frame at each frame of a step while the step's progress, its time so
+    // autk-core's CameraMotion asks for another frame at each frame of a step while the step's progress, its time so
     // far over its `durationMs`, which it reads at each frame, is below 1. A stopped tour gives each step a `durationMs` of
     // NaN, so the frame the playing step already asked for ends it, and the next step, which finds no camera as it starts,
     // ends the tour: a stopped tour asks for no more frames.

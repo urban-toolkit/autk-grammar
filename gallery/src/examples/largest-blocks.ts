@@ -50,7 +50,7 @@ export const spec: UrbanSpec = {
         mark: 'bar',
         axis: ['block', 'buildings'],
         axisLabels: ['Block', 'Buildings'],
-        // The y axis counts buildings, so its labels are plain numbers: autk-plot's default, SI prefixes, writes 0.5 as 500m.
+        // The y axis counts buildings, so its labels are plain numbers: 1,500 where autk-plot's default writes 1.5k.
         tickFormats: [',~f', ',~f'],
     },
 };

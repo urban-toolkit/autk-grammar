@@ -68,6 +68,13 @@ test('a CSV source still loads into the database it is given', async () => {
     assert.deepEqual(calls, [['loadCsv', { outputTableName: 'c', csvFileUrl: 'rows.csv' }]]);
 });
 
+test("a source's coordinateFormat reaches autk-db as sourceCrs, from the source or from its geometryColumns", async () => {
+    const wkt = { type: 'csv', outputTableName: 'c', csvFileUrl: 'rows.csv', geometryColumns: { wktColumnName: 'wkt', coordinateFormat: 'EPSG:2263' } };
+    assert.deepEqual(await callsFor(wkt), [['loadCsv', { outputTableName: 'c', csvFileUrl: 'rows.csv', geometryColumns: { wktColumnName: 'wkt' }, sourceCrs: 'EPSG:2263' }]]);
+    const json = { type: 'json', outputTableName: 'j', jsonFileUrl: 'rows.json', coordinateFormat: 'EPSG:3857', geometryColumns: true };
+    assert.deepEqual(await callsFor(json), [['loadJson', { outputTableName: 'j', jsonFileUrl: 'rows.json', geometryColumns: true, sourceCrs: 'EPSG:3857' }]]);
+});
+
 // OpenStreetMap sources, for a box around Wall Street.
 const osm = { type: 'osm', outputTableName: 'osm', queryArea: { bbox: [-74.0125, 40.705, -74.008, 40.7085] } };
 
@@ -101,11 +108,11 @@ test('refuses tag sets with a PBF extract, naming the source, before autk-db run
     assert.deepEqual((await loadOsmParams({ ...osm, pbfFileUrl: 'area.osm.pbf', tagSets: [] })).tagSets, []);
 });
 
-test('an OSM source hands autk-db the CRS of its coordinates, and leaves dropOsmTable out', async () => {
-    assert.deepEqual(
-        (await loadOsmParams({ ...osm, autoLoadLayers: { layers: ['roads'], coordinateFormat: 'EPSG:4269' } })).autoLoadLayers,
-        { layers: ['roads'], coordinateFormat: 'EPSG:4269' },
-    );
+test('an OSM source hands autk-db the CRS of its coordinates, as sourceCrs, and leaves dropOsmTable out', async () => {
+    const params = await loadOsmParams({ ...osm, autoLoadLayers: { layers: ['roads'], coordinateFormat: 'EPSG:4269' } });
+    assert.deepEqual(params.autoLoadLayers, { layers: ['roads'] });
+    assert.equal(params.sourceCrs, 'EPSG:4269');
+    assert.equal('sourceCrs' in await loadOsmParams(osm), false);
     assert.deepEqual((await loadOsmParams({ ...osm, autoLoadLayers: { layers: ['roads'], dropOsmTable: true } })).autoLoadLayers, { layers: ['roads'] });
 });
 
@@ -121,9 +128,10 @@ const utm = { coordinateFormat: 'EPSG:32618', precisionGrid: 0.1 };
 test('workspaces sets each workspace to its CRS and grid, then leaves the default workspace current', async () => {
     const { db, calls } = fakeDb();
     assert.equal(await createDataAdapter().resolveWorkspaces(db, [webMercator, { name: 'west', ...utm }]), db);
+    // autk-db names a workspace's CRS crs, which the spec names coordinateFormat.
     assert.deepEqual(calls, [
-        ['setWorkspace', DEFAULT_WORKSPACE_NAME, webMercator],
-        ['setWorkspace', 'west', utm],
+        ['setWorkspace', DEFAULT_WORKSPACE_NAME, { crs: 'EPSG:3857', precisionGrid: 1 }],
+        ['setWorkspace', 'west', { crs: 'EPSG:32618', precisionGrid: 0.1 }],
         ['setWorkspace', DEFAULT_WORKSPACE_NAME],
     ]);
 });

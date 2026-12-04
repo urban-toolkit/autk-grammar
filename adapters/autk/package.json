@@ -1,6 +1,6 @@
 {
   "name": "@urban-toolkit/autk-grammar",
-  "version": "5.6.1",
+  "version": "5.7.0",
   "description": "A declarative grammar for urban visual analytics, built on Autark",
   "license": "MIT",
   "author": "Gustavo Moreira",
@@ -61,10 +61,10 @@
   },
   "dependencies": {
     "@types/geojson": "^7946.0.16",
-    "@urban-toolkit/autk-compute": "^4.1.1",
-    "@urban-toolkit/autk-core": "^4.1.1",
-    "@urban-toolkit/autk-db": "^4.1.1",
-    "@urban-toolkit/autk-map": "^4.1.1",
-    "@urban-toolkit/autk-plot": "^4.1.1"
+    "@urban-toolkit/autk-compute": "^5.0.0-rc.2",
+    "@urban-toolkit/autk-core": "^5.0.0-rc.2",
+    "@urban-toolkit/autk-db": "^5.0.0-rc.2",
+    "@urban-toolkit/autk-map": "^5.0.0-rc.2",
+    "@urban-toolkit/autk-plot": "^5.0.0-rc.2"
   }
 }

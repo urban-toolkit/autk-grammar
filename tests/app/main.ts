@@ -36,14 +36,16 @@ export type LayerState = {
 };
 
 /**
- * A map's terrain: the band autk-map was handed for it, the lowest and highest finite values of that band, and the
- * heightfield autk-map built from it: its cells across and down, its lowest and highest heights, and its bounds
+ * A map's terrain: the band autk-map was handed for it, the lowest and highest finite values of that band, the
+ * `validation` it was handed (absent when it was handed none, which turns autk-map's validation on), and the heightfield
+ * autk-map built from it: its cells across and down, its lowest and highest heights, and its bounds
  * `[minX, minY, maxX, maxY]` around the map's origin.
  */
 export type TerrainState = {
     band: string;
     bandMin: number;
     bandMax: number;
+    validation?: unknown;
     width: number;
     height: number;
     minHeight: number;
@@ -169,13 +171,16 @@ window.handedToLayer = (canvasId: string, dataRef: string, layerId: string) => {
     return recorded !== undefined && layer?.collection === recorded;
 };
 
-/** The raster collection and the band's path autk-map was handed for the terrain of each map, recorded as it builds it. */
-const terrains = new WeakMap<AutkMap, { collection: FeatureCollection; property: string }>();
-const enableTerrainMode = AutkMap.prototype.enableTerrainMode;
-AutkMap.prototype.enableTerrainMode = function (this: AutkMap, ...args: Parameters<AutkMap['enableTerrainMode']>) {
-    const [collection, property] = args;
-    terrains.set(this, { collection: collection as FeatureCollection, property });
-    return enableTerrainMode.apply(this, args);
+/**
+ * The raster collection, the band's path and the `validation` autk-map was handed for the terrain of each map, recorded
+ * as it builds it.
+ */
+const terrains = new WeakMap<AutkMap, { collection: FeatureCollection; property: string; validation: unknown }>();
+const loadTerrain = AutkMap.prototype.loadTerrain;
+AutkMap.prototype.loadTerrain = function (this: AutkMap, ...args: Parameters<AutkMap['loadTerrain']>) {
+    const { source, validation } = args[0];
+    if ('collection' in source) terrains.set(this, { collection: source.collection as FeatureCollection, property: source.property, validation });
+    return loadTerrain.apply(this, args);
 };
 
 /**
@@ -557,7 +562,7 @@ window.mapLayers = (canvasId: string) => mapOn(canvasId).layerManager.layers.map
         polylinesWidth: info.polylinesWidth,
         pointSize: info.pointSize,
         isColorMap: info.isColorMap,
-        isPick: info.isPick,
+        isPick: info.isClick,
         interpolator: info.colormap.config.interpolator,
         domain: info.colormap.computedDomain ? [...info.colormap.computedDomain] : undefined,
         labels: info.colormap.computedLabels ? [...info.colormap.computedLabels] : undefined,
@@ -632,8 +637,8 @@ window.buildingTops = (canvasId: string, layerId: string) => {
 window.mapUi = (canvasId: string) => {
     const parent = mapOn(canvasId).canvas.parentElement;
     return {
-        menu: parent?.querySelector('#autkMapUi') != null,
-        legend: parent?.querySelector('#autkMapLegend') != null,
+        menu: parent?.querySelector('[id^="autkMapUi-"]') != null,
+        legend: parent?.querySelector('[id^="autkMapLegend-"]') != null,
         credit: parent?.querySelector('.autk-map-branding') != null,
     };
 };
@@ -645,7 +650,7 @@ window.mapUi = (canvasId: string) => {
  */
 window.terrain = (canvasId: string) => {
     const map = mapOn(canvasId);
-    type Heightfield = Omit<TerrainState, 'band' | 'bandMin' | 'bandMax'>;
+    type Heightfield = Omit<TerrainState, 'band' | 'bandMin' | 'bandMax' | 'validation'>;
     const path = (map as unknown as {
         _terrainRenderPath?: { heightfield?: Heightfield; heightSource?: { heightfield?: Heightfield } } | null;
     })._terrainRenderPath;
@@ -661,12 +666,13 @@ window.terrain = (canvasId: string) => {
         bandMax = Math.max(bandMax, values[i]);
     }
     const { width, height, minHeight, maxHeight, bounds } = heightfield;
-    return { band: handedTerrain.property, bandMin, bandMax, width, height, minHeight, maxHeight, bounds: [...bounds] };
+    const { property: band, validation } = handedTerrain;
+    return { band, bandMin, bandMax, ...(validation !== undefined && { validation }), width, height, minHeight, maxHeight, bounds: [...bounds] };
 };
 
 /** The legend of the page's map. */
 window.legend = () => {
-    const el = document.querySelector<HTMLElement>('#autkMapLegend');
+    const el = document.querySelector<HTMLElement>('[id^="autkMapLegend-"]');
     if (!el) return null;
     return {
         title: el.firstElementChild?.textContent ?? null,
