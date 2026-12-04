@@ -1071,7 +1071,14 @@ export interface PlotBase {
      * @minItems 1
      */
     selectFields?: string[],
-    width?: number,
+    /**
+     * Width of the plot in pixels, or `'auto'` to fill the content width of the element the plot draws in and draw it
+     * again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. autk-plot
+     * draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too while its element has no layout, as
+     * when it is hidden. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot
+     * without one.
+     */
+    width?: number | 'auto',
     height?: number,
     margins?: { left: number; right: number; top: number; bottom: number },
     /** `dataRef` of the map layer this plot links its selection to. A shorthand for a link in `links`. */
