@@ -637,8 +637,8 @@ window.buildingTops = (canvasId: string, layerId: string) => {
 window.mapUi = (canvasId: string) => {
     const parent = mapOn(canvasId).canvas.parentElement;
     return {
-        menu: parent?.querySelector('#autkMapUi') != null,
-        legend: parent?.querySelector('#autkMapLegend') != null,
+        menu: parent?.querySelector('[id^="autkMapUi-"]') != null,
+        legend: parent?.querySelector('[id^="autkMapLegend-"]') != null,
         credit: parent?.querySelector('.autk-map-branding') != null,
     };
 };
@@ -672,7 +672,7 @@ window.terrain = (canvasId: string) => {
 
 /** The legend of the page's map. */
 window.legend = () => {
-    const el = document.querySelector<HTMLElement>('#autkMapLegend');
+    const el = document.querySelector<HTMLElement>('[id^="autkMapLegend-"]');
     if (!el) return null;
     return {
         title: el.firstElementChild?.textContent ?? null,

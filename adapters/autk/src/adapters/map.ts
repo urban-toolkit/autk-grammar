@@ -1,6 +1,6 @@
 import type { FeatureCollection } from 'geojson';
 import { MapAdapter, MapLayerSpec, MapSpec, CameraSpec, TerrainSpec } from '@urban-toolkit/the-urban-grammar';
-import { enterWorkspace, tableKey } from '../workspace';
+import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
 import { DrawnLayers, LayerExports, exportKey, exportOf, exportOptions, mapIdOf, osmElementsOf } from '../drawn';
 import { rowKeys } from '../rows';
@@ -70,15 +70,21 @@ function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
 /**
  * Draws a map's basemap with autk-map's `loadTiles`, once the map's layers and terrain are loaded. autk-map places the
  * tiles from the map's origin, which the first layer it loads sets, else the terrain. It loads no tiles on a map without
- * one, nor from a source it refuses, such as a `urlTemplate` without `{y}`: it logs why on the console and goes on. So a
- * basemap on a map that draws neither is refused, and so is one autk-map did not load.
+ * one, nor from a source it refuses, such as a `urlTemplate` without `{y}`: autk-map 5 throws why, which the refusal
+ * names (4.1.1 logged it on the console and went on). So a basemap on a map that draws neither is refused, and so is one
+ * autk-map did not load.
  */
 function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
     const title = basemapTitleOf(spec);
     const source = basemapSource(spec, index);
     if (!map.layerManager.hasOrigin)
         throw new Error(`Map ${index}: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.`);
-    map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
+    // autk-map 5 throws for a source it refuses, where 4.1.1 logged it and loaded nothing.
+    try {
+        map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
+    } catch (error) {
+        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": ${error instanceof Error ? error.message : String(error)}`);
+    }
     if (!map.getTileStats(title))
         throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.`);
 }
@@ -367,8 +373,8 @@ function drawnType(layerRef: MapLayerSpec, tableType: LayerType | undefined, lay
 }
 
 /**
- * Why the map has no layer of a layer of the spec, autk-map having been handed `count` features for it: autk-map logs
- * such a layer and goes on without it. autk-core 4.1.1 raises a building part only from `height`, `building:height`,
+ * Why the map has no layer of a layer of the spec, autk-map having been handed `count` features for it: autk-map makes
+ * no layer of them (4.1.1 logged it, and 5 throws, which the map adapter catches) and the run goes on without it. autk-core 4.1.1 raises a building part only from `height`, `building:height`,
  * `levels` or `building:levels`, to a height above the part's minimum (`TriangulatorBuildings.computeBuildingHeights`),
  * and autk-map makes no buildings layer of features it raises no part of.
  */
@@ -732,7 +738,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             const rawData = elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection
-                : await exportOf(exports, exportKey(key, layerRef.osmElements), () => context.getLayer(name, exportOptions(layerRef.osmElements))));
+                : await exportOf(exports, exportKey(key, layerRef.osmElements), () => layerOf(context, name, exportOptions(layerRef.osmElements))));
             // Raster tables (e.g. heatmaps) are a single feature with no geometry, so keep them as-is. A vector layer
             // is handed the rows with a geometry: `kept` holds the table row of each.
             const rows = rawData.features ?? [];
@@ -742,13 +748,19 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 ? rasterBand(data, getFnv, (message) => new Error(`Layer "${layerId}": getFnv ${message}`))
                 : '';
 
-            if(type === 'raster') {
-                setRasterOrigin(map, data);
-                map.loadCollection(layerId, { collection: data, type: 'raster', property: band });
-            } else {
-                // autk-map leaves out a building part without a height, unless it is told to give each a random one.
-                const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
-                map.loadCollection(layerId, { collection: data, type, ...(zeroHeight ? { loadConfig: { buildingsZeroHeight: true } } : {}) });
+            // autk-map 5 throws for a layer whose features give it nothing to draw, as for buildings without a height, and
+            // makes no layer of them: the run leaves the layer out, as it did when 4.1.1 logged it and went on.
+            try {
+                if(type === 'raster') {
+                    setRasterOrigin(map, data);
+                    map.loadCollection(layerId, { collection: data, type: 'raster', property: band });
+                } else {
+                    // autk-map leaves out a building part without a height, unless it is told to give each a random one.
+                    const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
+                    map.loadCollection(layerId, { collection: data, type, ...(zeroHeight ? { loadConfig: { buildingsZeroHeight: true } } : {}) });
+                }
+            } catch (error) {
+                if (!(error instanceof Error && error.message.startsWith(`Layer "${layerId}" was not created:`))) throw error;
             }
             if(!map.layerManager.searchByLayerId(layerId)) {
                 leaveOut(layerRef, layerId, type, data.features?.length ?? 0);

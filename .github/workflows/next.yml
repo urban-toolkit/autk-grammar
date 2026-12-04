@@ -20,7 +20,7 @@ concurrency:
 
 env:
   # Autark's main, built and packed by pack-autark. Moving it is a commit on next with a run of its own.
-  AUTARK_SHA: 315764df28b27651186d92d68c7bf92a5a28f211
+  AUTARK_SHA: 17c444495b9b0a33cc9da402f32141116c8bca03
 
 jobs:
   pack-autark:

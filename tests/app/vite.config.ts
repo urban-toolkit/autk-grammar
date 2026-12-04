@@ -14,6 +14,9 @@ export default defineConfig({
     },
     optimizeDeps: {
         exclude: ['@urban-toolkit/autk-db', '@duckdb/duckdb-wasm'],
+        // autk-db is served as it is, so Vite does not bundle what it imports. autk-db 5 imports turf, whose CommonJS
+        // dependencies (fast-deep-equal among them) the browser can load only once Vite bundles them.
+        include: ['@urban-toolkit/autk-db > @turf/turf'],
     },
     server: {
         fs: { allow: [path.resolve(__dirname, '../..')] },

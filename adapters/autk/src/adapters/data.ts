@@ -3,7 +3,7 @@ import { AutkDb, DEFAULT_WORKSPACE_NAME, isRenderableTable, isVectorTable } from
 import type { HeatmapGroupBy, LoadGeojsonParams, Table } from '@urban-toolkit/autk-db';
 import type { FeatureCollection, Geometry } from 'geojson';
 import { Targets, GeoJsonCache, ComputeCache, ComputeLayerTypes } from '../types';
-import { enterWorkspace, noteSourceCrs, tableKey } from '../workspace';
+import { enterWorkspace, noteSourceCrs, tableKey, layerOf } from '../workspace';
 import { featureIds } from '../rows';
 
 /** An empty geometry: a GeometryCollection with none in it, which a map draws as nothing. */
@@ -113,7 +113,7 @@ function propertyText(value: unknown): string | undefined {
  */
 async function updateByFeatureId(db: AutkDb, table: Table, rows: FeatureCollection, property: string): Promise<{ data: FeatureCollection, idColumn: string }> {
     const ids = new Map<string, Array<string | number>>();
-    for (const row of (await db.getLayer(table.name)).features) {
+    for (const row of (await layerOf(db, table.name)).features) {
         const key = propertyText((row.properties as Record<string, unknown> | null)?.[property]);
         if (key === undefined) continue;
         if (row.id === undefined || row.id === null)
@@ -309,7 +309,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
         if (!cache) return;
         const key = tableKey(workspace, name);
         const table = db.getTablesMetadata().find((candidate) => candidate.name === name);
-        if (table && isRenderableTable(table)) cache.set(key, await db.getLayer(name));
+        if (table && isRenderableTable(table)) cache.set(key, await layerOf(db, name));
         else cache.delete(key);
     }
 
@@ -465,7 +465,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                         ...(jn.groupBy && { groupBy: jn.groupBy }),
                     });
                     if (cache) {
-                        const updated = await db.getLayer(jn.dataRef);
+                        const updated = await layerOf(db, jn.dataRef);
                         cache.set(tableKey(workspace, jn.dataRef), updated);
                     }
                     print(db, targets);

@@ -15,6 +15,15 @@ export async function enterWorkspace(db: AutkDb, workspace?: string): Promise<vo
 }
 
 /**
+ * Table `name` of the workspace `db` works in, as autk-db exports it. autk-db 5 types a feature's geometry as possibly
+ * null, as GeoJSON allows, where 4.1.1 typed it as present; it exported such rows before too, and the adapters read them
+ * as they did: a map draws the rows with a geometry, and a plot reads the rows without one too.
+ */
+export async function layerOf(db: AutkDb, name: string, options?: Parameters<AutkDb['getLayer']>[1]): Promise<FeatureCollection> {
+    return await db.getLayer(name, options) as FeatureCollection;
+}
+
+/**
  * The key a table has in the grammar's caches: its name in the default workspace, `<workspace>/<name>` in another, so
  * two workspaces can hold tables of the same name. A host reads the caches it passes to `createDataAdapter` and
  * `createComputeAdapter` with it.
