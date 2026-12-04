@@ -865,7 +865,7 @@ const grammar = new AutkGrammar({ map: ['before', 'after'], plot: ['heights', 'a
 
 ### A plot's `width`
 
-A plot's `width` is its width in pixels, or `'auto'`: the plot then fills the content width of the element it draws in, and is drawn again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. So a plot in a pane that the page resizes follows the pane. autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too while its element has no layout, as when it is hidden. `height` stays a number of pixels. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
+A plot's `width` is its width in pixels, or `'auto'`: the plot then fills the content width of the element it draws in, and is drawn again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A brush drawn on it is kept too, scaled to the new width, so it covers the same values: the grammar hands autk-plot `preserveBrushOnResize`, since its plots draw the same rows on the same axes at any width. So a plot in a pane that the page resizes follows the pane. autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too while its element has no layout, as when it is hidden. `height` stays a number of pixels. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
 
 ```ts
 plot: { id: 'sizes', dataRef: 'parcels', mark: 'scatter', axis: ['area', 'perimeter'], events: ['brush'], width: 'auto', height: 300 }

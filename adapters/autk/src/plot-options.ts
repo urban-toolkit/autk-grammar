@@ -211,6 +211,24 @@ export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | und
     };
 }
 
+/** What a plot spec sets of autk-plot's size. */
+export type PlotSize = Pick<PlotConfig, 'width' | 'height' | 'preserveBrushOnResize'>;
+
+/**
+ * The size of autk-plot's config a plot spec sets: its `width`, in pixels or `'auto'`, and its `height`. A plot of width
+ * `'auto'` follows the width of its element, and autk-plot clears a brush drawn on it at each new width unless it is
+ * told to scale the brush to it (`preserveBrushOnResize`), which suits a plot whose rows and axes stay as they were at
+ * any width. A plot of the grammar draws the same rows on the same axes at any width, since none of its marks takes its
+ * transform from its size, as autk-plot's hexbin does: so a plot of width `'auto'` keeps its brush.
+ */
+export function plotSize(spec: PlotSpec): PlotSize {
+    return {
+        ...(spec.width && { width: spec.width }),
+        ...(spec.height && { height: spec.height }),
+        ...(spec.width === 'auto' && { preserveBrushOnResize: true }),
+    };
+}
+
 /**
  * autk-plot's tick options for `tickFormats`: the first formats the x axis of numbers and a bar or line chart's
  * categories that read as numbers, and every axis of parallel coordinates, which autk-plot reads by field, leaving

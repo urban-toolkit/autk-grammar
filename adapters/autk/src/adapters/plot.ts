@@ -4,7 +4,7 @@ import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
 import { rowKeys, translateIds } from '../rows';
-import { checkPlotSelection, plotKey, plotOptions } from '../plot-options';
+import { checkPlotSelection, plotKey, plotOptions, plotSize } from '../plot-options';
 import type { PlotColors } from '../plot-options';
 import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
 import { AutkPlot, PlotEvent as AutkPlotEvent, PlotStyle } from '@urban-toolkit/autk-plot';
@@ -133,8 +133,7 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
                 attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }) },
                 events,
                 ...plotOptions(spec, geojson.features ?? []),
-                ...(spec.width     && { width: spec.width }),
-                ...(spec.height    && { height: spec.height }),
+                ...plotSize(spec),
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
             });

@@ -981,6 +981,58 @@ test('draws each plot in its own target when the plot targets are a list', async
     expect(await svgsIn('plot1')).toBe(1);
 });
 
+test("draws a plot of width 'auto' at its element's width and again at each new width, keeping a brush drawn on it", async ({ page }) => {
+    // The plot's element is 520 pixels wide, where autk-plot draws a plot without a width 800 pixels wide.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (width: number | 'auto'): PlotSpec =>
+        ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['brush'], width, height: 300 });
+    const svgWidth = () => page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'));
+    const widen = (width: number) => page.evaluate((w) => { document.getElementById('plot0')!.style.width = `${w}px`; }, width);
+    await runSpec(page, { data: [area, zones], plot: zonesPlot('auto') }, 'each');
+    expect(await svgWidth()).toBe('520');
+
+    // A brush drawn with the mouse over the middle of the drawing area selects the zones there.
+    const overlay = (await page.locator('#plot0 .autkBrush .overlay').boundingBox())!;
+    await page.mouse.move(overlay.x + overlay.width * 0.2, overlay.y + overlay.height * 0.02);
+    await page.mouse.down();
+    await page.mouse.move(overlay.x + overlay.width * 0.8, overlay.y + overlay.height * 0.98, { steps: 8 });
+    await page.mouse.up();
+    /** The brush's rectangle: whether it shows, and its left edge and width as parts of the drawing area's width. */
+    const brush = () => page.evaluate(() => {
+        const area = Number(document.querySelector('#plot0 .autkBrush .overlay')!.getAttribute('width'));
+        const rect = document.querySelector<SVGRectElement>('#plot0 .autkBrush .selection')!;
+        return { area, shown: rect.style.display !== 'none', left: Number(rect.getAttribute('x')) / area, width: Number(rect.getAttribute('width')) / area };
+    });
+    const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection].sort());
+    const brushed = await brush();
+    const selected = await selection();
+    expect(brushed.shown).toBe(true);
+    expect(selected.length).toBeGreaterThan(0);
+
+    // The element grows to 720 pixels: the plot is drawn again at that width, and the brush covers the same part of
+    // the drawing area, so the same zones stay selected. No plot:selection event reports it, since none changed.
+    await page.evaluate(() => {
+        (window as any).selectionEvents = 0;
+        window.grammar.interactions.on('plot:selection', () => { (window as any).selectionEvents += 1; });
+    });
+    await widen(720);
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '720');
+    const widened = await brush();
+    expect(widened.area).toBeGreaterThan(brushed.area);
+    expect(widened.shown).toBe(true);
+    expect(widened.left).toBeCloseTo(brushed.left, 3);
+    expect(widened.width).toBeCloseTo(brushed.width, 3);
+    expect(await selection()).toEqual(selected);
+    expect(await page.evaluate(() => (window as any).selectionEvents)).toBe(0);
+
+    // A plot of a width in pixels keeps it, whatever the width of its element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
+    expect(await svgWidth()).toBe('400');
+    await widen(640);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await svgWidth()).toBe('400');
+});
+
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
     // A plot without an id is known by its dataRef. The second such plot of a table replaced the first in the registry,
     // so links, events and calls reached only the second.

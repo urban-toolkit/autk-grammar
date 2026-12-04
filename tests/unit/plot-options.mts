@@ -3,7 +3,7 @@
 //   npm run test:unit
 import assert from 'node:assert/strict';
 import type { PlotSpec } from '@urban-toolkit/the-urban-grammar';
-import { checkPlotKeys, checkPlotSelection, plotColorsOf, plotOptions } from '../../adapters/autk/src/plot-options.ts';
+import { checkPlotKeys, checkPlotSelection, plotColorsOf, plotOptions, plotSize } from '../../adapters/autk/src/plot-options.ts';
 
 /** A plot spec with the fields given, a bar chart of `t` colored by `v` unless they say otherwise. */
 const plot = (fields: Record<string, unknown> = {}) =>
@@ -224,6 +224,15 @@ test("takes a spec's one mark color and one highlight color, and refuses two plo
     assert.throws(() => plotColorsOf([plot({ highlightColor: '#d62728' }), other(), plot({ id: 'r', highlightColor: '#ff7f0e' })]), {
         message: 'Plots "p" and "r" set different highlightColor values, "#d62728" and "#ff7f0e": autk-plot draws every plot of a page in one highlight color.',
     });
+});
+
+test("hands autk-plot a plot's width and height as the spec gives them, and a brush kept across each new width of 'auto'", () => {
+    assert.deepEqual(plotSize(plot()), {});
+    assert.deepEqual(plotSize(plot({ width: 420, height: 300 })), { width: 420, height: 300 });
+    // A plot of width 'auto' follows its element, and autk-plot scales a brush drawn on it to each new width rather than
+    // clearing it: the plot draws the same rows on the same axes at any width.
+    assert.deepEqual(plotSize(plot({ width: 'auto', height: 300 })), { width: 'auto', height: 300, preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ mark: 'parallel-coordinates', width: 'auto' })), { width: 'auto', preserveBrushOnResize: true });
 });
 
 let failed = 0;
