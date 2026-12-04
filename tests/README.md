@@ -7,7 +7,7 @@ A map draws on demand, and Chrome can read an idle WebGPU canvas back as transpa
 CI (`.github/workflows/e2e.yml`) runs them on every pull request and every push to `main`, twice:
 
 - **locked**: the Autark versions in `package-lock.json`.
-- **latest**: the newest `@urban-toolkit/autk-*` releases on npm. A failure here while `locked` passes means a new Autark release broke the grammar.
+- **next**: the newest `@urban-toolkit/autk-*` release candidates on npm, under its `next` tag. A failure here while `locked` passes means a new Autark release candidate broke the grammar. At Autark 5.0.0 this leg takes npm's `latest` again.
 
 ## Running locally
 
