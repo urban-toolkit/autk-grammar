@@ -12,7 +12,7 @@ A declarative grammar for urban visual analytics, running on [Autark](https://au
 npm install @urban-toolkit/autk-grammar
 ```
 
-This version runs on Autark's main, the coming autk 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`. It is on the grammar's `next` branch, not on npm. Until 5.0.0 is on npm, `package.json` still names 4.1.1, which this version does not build against: it builds with Autark's packages packed at the commit `next` pins and installed in their place, as the repository's README says under [Building](https://github.com/urban-toolkit/autk-grammar/tree/next#building).
+This version runs on Autark 5.0.0-rc.2: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`, which npm installs with it.
 
 ## Usage
 
