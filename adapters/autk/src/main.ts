@@ -277,8 +277,10 @@ export class AutkGrammar {
      * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading at
      * `destroy`, which the next run calls once it takes its spec, loads no source, runs no pass, makes no map and draws
      * no plot from then on, and destroys a map it was loading; its `run` resolves without setting `data` or
-     * `workspaceCrs`. A source or a pass of the grammar's own adapters already under way ends in that run's caches,
-     * since `destroy` puts new ones in their place.
+     * `workspaceCrs`, and without switching its database back to the default workspace unless that switch was already
+     * under way, so a host that keeps the run's database finds it in the workspace the run's last step left current.
+     * A source or a pass of the grammar's own adapters already under way ends in that run's caches, since `destroy`
+     * puts new ones in their place.
      */
     destroy(): void {
         // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
