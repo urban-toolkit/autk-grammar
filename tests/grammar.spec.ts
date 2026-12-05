@@ -1271,6 +1271,55 @@ test("makes and draws nothing more for a run the next run let go as it loaded, s
     expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
 });
 
+test("keeps what a run let go loads or computes out of the next run's caches, so the next run's plot and data are its own", async ({ page }) => {
+    // destroy() emptied the grammar's caches, which a run it let go went on writing in: the GeoJSON source it was
+    // loading put its table there once it came, and its pass then ran and put its result there, so the next run's plot
+    // and data of a table of the same name gave the first run's rows.
+    const plot: PlotSpec = { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'] };
+    /** A GeoJSON source of `source`'s rows, which the page asks for at `/held/<name>.geojson` and gets on `release()`. */
+    const held = async (name: string, source: DataSourceSpec) => {
+        let release = () => {};
+        let asked = () => {};
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        const requested = new Promise<void>((resolve) => { asked = resolve; });
+        await page.route(`**/held/${name}.geojson`, async (route) => {
+            asked();
+            await released;
+            await route.fulfill({ json: (source as unknown as { geojsonObject: unknown }).geojsonObject });
+        });
+        const { outputTableName } = source as { outputTableName: string };
+        const url = { type: 'geojson', outputTableName, geojsonFileUrl: `/held/${name}.geojson` } as DataSourceSpec;
+        return { url, requested, release };
+    };
+    // The first run's zones are valued 0, 10, 20 and 30, and a pass clusters them in place once they come. The second
+    // run's zones, which it loads at once, are valued 0, 20, 40 and 60, and its blocks come last.
+    const firstZones = await held('first-zones', zones);
+    const secondBlocks = await held('second-blocks', blocks);
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot }, 'each');
+
+    type Pending = { firstRun?: Promise<string | null>; secondRun?: Promise<string | null> };
+    // The page empties the plot's element and runs the first spec, which waits for its zones.
+    await page.evaluate((spec) => {
+        document.getElementById('plot0')!.replaceChildren();
+        (window as unknown as Pending).firstRun = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+    }, { data: [area, firstZones.url], compute: [{ type: 'clusters', dataRef: 'zones', outputColumnName: 'block' }], plot } as UrbanSpec);
+    await firstZones.requested;
+    // The second spec, on the same grammar, loads its zones, and waits for its blocks.
+    await page.evaluate((spec) => {
+        (window as unknown as Pending).secondRun = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+    }, { data: [area, squares('zones', 40.75, 20), secondBlocks.url], plot } as UrbanSpec);
+    await secondBlocks.requested;
+    // The first run's zones come, and it ends; then the second run's blocks come, and it draws its plot.
+    firstZones.release();
+    expect(await page.evaluate(() => (window as unknown as Pending).firstRun)).toBeNull();
+    secondBlocks.release();
+    expect(await page.evaluate(() => (window as unknown as Pending).secondRun)).toBeNull();
+    expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
+    expect(await page.evaluate(async () => (await window.grammar.data.zones).features.map((feature) => feature.properties?.v as number)
+        .sort((a, b) => a - b))).toEqual([0, 20, 40, 60]);
+});
+
 test('removes the links between plots and maps at destroy(), so a click on a plot left drawn reaches no map', async ({ page }) => {
     // A link's handlers stayed on its plot, which destroy() leaves drawn: a click on the plot then set a selection on the
     // destroyed map.
