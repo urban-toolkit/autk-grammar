@@ -252,18 +252,22 @@ test("hands a table of width 'auto' no width, since a table fills its element at
     assert.deepEqual(plotSize(plot({ mark: 'table', width: 420 })), { width: 420 });
 });
 
-test("refuses a width or height of 0 or less, or a width that is neither a number nor 'auto'", () => {
+test("refuses a width or height that is a number of 0 or less, and takes any other value, as a spec drew before a run checked sizes", () => {
     // autk-plot drew a plot of width 0 800 pixels wide, and one of height 0 500 tall, and broke the drawing of a negative
     // size.
     refused({ width: 0 }, 'width must be a number of pixels above 0, or "auto", not 0.');
     refused({ width: -120 }, 'width must be a number of pixels above 0, or "auto", not -120.');
-    refused({ width: 'full' }, 'width must be a number of pixels above 0, or "auto", not "full".');
-    refused({ width: '420' }, 'width must be a number of pixels above 0, or "auto", not "420".');
     refused({ height: 0 }, 'height must be a number of pixels above 0, not 0.');
     refused({ width: 'auto', height: -1 }, 'height must be a number of pixels above 0, not -1.');
-    refused({ height: 'auto' }, 'height must be a number of pixels above 0, not "auto".');
-    refused({ height: Number.NaN }, 'height must be a number of pixels above 0, not NaN.');
+    refused({ height: -Infinity }, 'height must be a number of pixels above 0, not -Infinity.');
     for (const size of [{}, { width: 420, height: 300 }, { width: 'auto', height: 0.5 }, { width: 1 }]) checkPlotKeys(plot(size));
+    // The schema refuses any other value that is no number above 0, or 'auto' for the width, and a spec not checked
+    // against it drew with one: a run takes it, and hands it to autk-plot as it did then. A size JavaScript reads as
+    // false, null or NaN, is left out, so autk-plot draws the plot at its default size, and any other goes as it is.
+    const unchecked = [{ width: null }, { height: null }, { width: Number.NaN }, { height: Number.NaN }, { width: '420' }, { width: 'full' }, { height: 'auto' }];
+    for (const size of unchecked) checkPlotKeys(plot(size));
+    assert.deepEqual(plotSize(plot({ width: null, height: Number.NaN })), {});
+    assert.deepEqual(plotSize(plot({ width: '420', height: 'auto' })), { width: '420', height: 'auto' });
 });
 
 let failed = 0;

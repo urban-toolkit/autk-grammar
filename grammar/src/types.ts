@@ -1086,10 +1086,18 @@ export interface PlotBase {
      * when it draws it while its element has no content width, as at its first drawing in a hidden element, or once the
      * element's padding takes all its width: a plot already drawn keeps its last width while its element is hidden. A
      * table fills the width of its element whatever its width: one of width `'auto'` is drawn once, as a table without a
-     * width. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
+     * width. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one. A run
+     * refuses a width that is a number of 0 or less, as the schema does, and no other value: of the others the schema
+     * refuses, one that JavaScript reads as false, such as `null` or `NaN`, draws the plot at autk-plot's default width,
+     * and any other goes to autk-plot as it is.
      */
     width?: PlotPixels | 'auto',
-    /** Height of the plot in pixels, above 0. autk-plot draws a plot without a height 500 pixels tall. */
+    /**
+     * Height of the plot in pixels, above 0. autk-plot draws a plot without a height 500 pixels tall. A run refuses a
+     * height that is a number of 0 or less, as the schema does, and no other value: of the others the schema refuses, one
+     * that JavaScript reads as false, such as `null` or `NaN`, draws the plot 500 pixels tall, and any other goes to
+     * autk-plot as it is.
+     */
     height?: PlotPixels,
     margins?: { left: number; right: number; top: number; bottom: number },
     /** `dataRef` of the map layer this plot links its selection to. A shorthand for a link in `links`. */

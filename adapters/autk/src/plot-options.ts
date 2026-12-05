@@ -91,15 +91,15 @@ function hexColorRefusal(key: 'markColor' | 'highlightColor', color: unknown): s
 }
 
 /**
- * Why a plot refuses its `width` or `height`, or `undefined` when it takes it: a size that is not a number of pixels
- * above 0, or, for the width, `'auto'`. autk-plot draws a plot of size 0 at its default size, and breaks the drawing of
- * a negative one.
+ * Why a plot refuses its `width` or `height`, or `undefined` when it takes it: a number of 0 or less, which the schema
+ * refuses too. autk-plot draws a plot of size 0 at its default size, and breaks the drawing of a negative one. Any other
+ * value is taken, though the schema refuses one that is neither a number above 0 nor, for the width, `'auto'`: a spec
+ * not checked against the schema can carry such a value, `null`, `NaN` or a number written as a string, and it drew
+ * before a run checked sizes, so `plotSize` hands it to autk-plot as it did then.
  */
 function sizeRefusal(key: 'width' | 'height', size: unknown): string | undefined {
-    if (size === undefined || (key === 'width' && size === 'auto')) return undefined;
-    if (typeof size === 'number' && Number.isFinite(size) && size > 0) return undefined;
-    const given = typeof size === 'number' ? String(size) : JSON.stringify(size);
-    return `${key} must be a number of pixels above 0${key === 'width' ? ', or "auto"' : ''}, not ${given}.`;
+    if (typeof size !== 'number' || Number.isNaN(size) || size > 0) return undefined;
+    return `${key} must be a number of pixels above 0${key === 'width' ? ', or "auto"' : ''}, not ${size}.`;
 }
 
 /** Why a plot refuses its `selection`, or `undefined` when it takes it: positions that are not whole numbers from 0. */
@@ -112,7 +112,8 @@ function selectionRefusal(selection: unknown): string | undefined {
 
 /**
  * Refuses what a plot spec sets that autk-plot cannot draw, with a sentence that names the plot. `AutkGrammar.run` calls
- * it for each plot before it draws any view. The schema refuses the same values; a host that skips it gets the sentence.
+ * it for each plot before it draws any view. The schema refuses the same values, and more of a plot's size (see
+ * `sizeRefusal`); a host that skips it gets the sentence.
  */
 export function checkPlotKeys(spec: PlotSpec): void {
     const refusal = schemeRefusal('colorMapInterpolator', spec.colorMapInterpolator, false)
@@ -242,6 +243,9 @@ const BRUSHES = new Set<string>(['brush', 'brushX', 'brushY']);
  *
  * A table is handed no width for `'auto'`: it fills its element at any width, so autk-plot would only draw it again at
  * each new width, rebuilding its rows scrolled back to the first.
+ *
+ * A `width` or `height` that JavaScript reads as false, such as `null` or `NaN`, is left out, so autk-plot draws the plot
+ * at its default size, and any other value a run takes goes to autk-plot as it is (see `sizeRefusal`).
  */
 export function plotSize(spec: PlotSpec): PlotSize {
     const width = spec.mark === 'table' && spec.width === 'auto' ? undefined : spec.width;
