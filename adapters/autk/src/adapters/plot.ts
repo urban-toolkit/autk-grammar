@@ -52,21 +52,28 @@ export function setPlotColors(colors: PlotColors): void {
  * Links a plot to a layer of a map: picking on the layer selects the features in the plot, and a selection in
  * the plot highlights them on the layer. `rows` holds the key of the row the plot draws at each position: a selection
  * passes between the two by the rows each drew (see `translateIds`), since one position can be another row in each.
+ * Returns what removes the link's handlers, which `AutkGrammar.destroy` calls: the plot stays drawn after it, and a
+ * selection in it would still reach the destroyed map.
  */
-export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): void {
+export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): () => void {
     const { map, layerId } = layer;
     map.updateRenderInfo(layerId, { isClick: true });
 
     // A pick names the layer it was made on, so a pick on another layer of the map leaves the plot alone.
-    map.events.on(MapEvent.CLICK, ({ layerId: picked, selection }: MapEventData) => {
-        if (picked === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
-    });
+    const picked = ({ layerId: pickedLayer, selection }: MapEventData) => {
+        if (pickedLayer === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
+    };
+    map.events.on(MapEvent.CLICK, picked);
+    const offs = [() => map.events.off(MapEvent.CLICK, picked)];
 
     for(const event of events) {
-        plot.events.on(event, ({ selection }: PlotEventData) => {
+        const selected = ({ selection }: PlotEventData) => {
             map.setSelection(layerId, translateIds(selection, rows, layer.rows));
-        });
+        };
+        plot.events.on(event, selected);
+        offs.push(() => plot.events.off(event, selected));
     }
+    return () => { for (const off of offs) off(); };
 }
 
 /**
@@ -110,8 +117,9 @@ export interface AutkPlotAdapter extends PlotAdapter {
  * it reads from autk-db is the export the maps of the run draw, from `exports`. `colors` gives the page's plot colors the
  * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). `resolvePlot` hands each
  * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it.
+ * What removes the handlers of a plot's links by its `mapRef` goes in `cleanups`, which `AutkGrammar.destroy` calls.
  */
-export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors): AutkPlotAdapter {
+export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, cleanups?: Array<() => void>): AutkPlotAdapter {
 
     return {
         async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot): Promise<void> {
@@ -172,7 +180,7 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             plotRows?.set(plotKey(spec), rows);
 
             for(const layer of linked) {
-                linkPlotToLayer(plot, rows, events, layer);
+                cleanups?.push(linkPlotToLayer(plot, rows, events, layer));
                 addPlotLink(plotLinks, plotKey(spec), layer);
             }
         }

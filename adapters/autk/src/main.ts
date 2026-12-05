@@ -76,7 +76,11 @@ export class AutkGrammar {
     private _layers: DrawnLayers = [];
     private _maps: AutkMap[] = [];
     private _plotRegistry: PlotRegistry = new Map();
-    private _fwdCleanups: Array<() => void> = [];
+    /**
+     * Removes the handlers the last run added, which `destroy` calls: the links between its plots and its maps' layers,
+     * and its forwarding to `interactions`.
+     */
+    private readonly _fwdCleanups: Array<() => void> = [];
     private _plotLinks: PlotLinks = new Map();
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
@@ -112,7 +116,7 @@ export class AutkGrammar {
         this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
         this.mapAdapter = createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports);
-        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors);
+        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._fwdCleanups);
     }
 
     /**
@@ -212,8 +216,9 @@ export class AutkGrammar {
     /**
      * Releases what the last run created: every map (its layers' GPU buffers, its textures, its canvas context, the
      * controls it adds to the page and its event handlers) and the grammar's own registries, caches and event
-     * forwarding, and stops each plot of width `'auto'` following its element's width. The plots stay drawn as they
-     * are until the next run draws in their elements. autk-map's maps share one GPU device, which stays for the maps of
+     * forwarding, removes the handlers that link its plots to its maps, and stops each plot of width `'auto'` following
+     * its element's width. The plots stay drawn as they are until the next run draws in their elements, and a selection
+     * in one no longer reaches a map. autk-map's maps share one GPU device, which stays for the maps of
      * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
      * new spec on the same instance does not leak the maps of the old one. `run` stops the plots of width `'auto'`
      * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading when
@@ -223,8 +228,7 @@ export class AutkGrammar {
     destroy(): void {
         // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
         this._stopAutoPlots();
-        for (const cleanup of this._fwdCleanups) cleanup();
-        this._fwdCleanups = [];
+        for (const cleanup of this._fwdCleanups.splice(0)) cleanup();
         for (const map of this._maps) {
             tourOf(map)?.stop();
             map.destroy();
@@ -462,7 +466,7 @@ export class AutkGrammar {
             const layer = this._layers.find((drawn) => drawn.mapIndex === mapIndex && drawn.layerId === layerIdOf(layerRef));
             if (!layer) continue;
             checkLinkedRows(link.source, this._plotCollections.get(link.source), layer, 'in links');
-            linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer);
+            this._fwdCleanups.push(linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
             addPlotLink(this._plotLinks, link.source, layer);
         }
     }
@@ -507,10 +511,11 @@ export class AutkGrammar {
         }
     }
 
+    /**
+     * Forwards the events of the run's maps and plots to `interactions`. The run's `destroy` removed the last run's
+     * handlers, and the links this run made since keep theirs in `_fwdCleanups`, beside these.
+     */
     private _rewireInteractions(spec: UrbanSpec): void {
-        for (const cleanup of this._fwdCleanups) cleanup();
-        this._fwdCleanups = [];
-
         // Wire every map to the grammar bus once, though several maps can draw one table, and name the map in each
         // pick. autk-map names the picked layer by its id in the map, which is its title, else its dataRef.
         const maps = asList(spec.map);

@@ -1132,6 +1132,41 @@ test("stops a plot of width 'auto' that a run still loading at destroy() draws, 
     expect(await svgWidths()).toEqual(['520']);
 });
 
+test('removes the links between plots and maps at destroy(), so a click on a plot left drawn reaches no map', async ({ page }) => {
+    // A link's handlers stayed on its plot, which destroy() leaves drawn: a click on the plot then set a selection on the
+    // destroyed map.
+    await runSpec(page, {
+        data: [area, zones],
+        map: { id: 'm', layerRefs: [{ dataRef: 'zones', title: 'Zones' }] },
+        plot: [
+            { id: 'byRef', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click'], mapRef: 'zones' },
+            { id: 'byLink', dataRef: 'zones', mark: 'scatter', axis: ['v', 'id'], events: ['click'] },
+        ],
+        links: [{ source: 'byLink', target: 'm' }],
+    }, 'each');
+    // Counts the selections set on the map.
+    await page.evaluate(() => {
+        const map = window.grammar.maps[0] as unknown as { setSelection: (...args: unknown[]) => unknown };
+        const own = map.setSelection.bind(map);
+        (window as any).mapSelections = 0;
+        map.setSelection = (...args: unknown[]) => { (window as any).mapSelections += 1; return own(...args); };
+    });
+    const click = (target: string) => page.evaluate((id) => { document.querySelector(`#${id} .autkMark`)!.dispatchEvent(new MouseEvent('click')); }, target);
+    const selections = () => page.evaluate(() => (window as any).mapSelections);
+
+    // A click on either plot sets a selection on the map: the first plot is linked by its mapRef, the second by links.
+    await click('plot0');
+    await click('plot1');
+    expect(await selections()).toBe(2);
+
+    // After destroy() both plots stay drawn, and a click on them reaches the map no more.
+    await page.evaluate(() => window.grammar.destroy());
+    expect(await page.evaluate(() => [...document.querySelectorAll('#plot0 .autkMark, #plot1 .autkMark')].length)).toBe(8);
+    await click('plot0');
+    await click('plot1');
+    expect(await selections()).toBe(2);
+});
+
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
     // A plot without an id is known by its dataRef. The second such plot of a table replaced the first in the registry,
     // so links, events and calls reached only the second.
