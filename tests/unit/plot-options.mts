@@ -235,6 +235,20 @@ test("hands autk-plot a plot's width and height as the spec gives them, and a br
     assert.deepEqual(plotSize(plot({ mark: 'parallel-coordinates', width: 'auto' })), { width: 'auto', preserveBrushOnResize: true });
 });
 
+test("refuses a width or height of 0 or less, or a width that is neither a number nor 'auto'", () => {
+    // autk-plot drew a plot of width 0 800 pixels wide, and one of height 0 500 tall, and broke the drawing of a negative
+    // size.
+    refused({ width: 0 }, 'width must be a number of pixels above 0, or "auto", not 0.');
+    refused({ width: -120 }, 'width must be a number of pixels above 0, or "auto", not -120.');
+    refused({ width: 'full' }, 'width must be a number of pixels above 0, or "auto", not "full".');
+    refused({ width: '420' }, 'width must be a number of pixels above 0, or "auto", not "420".');
+    refused({ height: 0 }, 'height must be a number of pixels above 0, not 0.');
+    refused({ width: 'auto', height: -1 }, 'height must be a number of pixels above 0, not -1.');
+    refused({ height: 'auto' }, 'height must be a number of pixels above 0, not "auto".');
+    refused({ height: Number.NaN }, 'height must be a number of pixels above 0, not NaN.');
+    for (const size of [{}, { width: 420, height: 300 }, { width: 'auto', height: 0.5 }, { width: 1 }]) checkPlotKeys(plot(size));
+});
+
 let failed = 0;
 for (const [name, fn] of tests) {
     try { fn(); console.log(`ok ${name}`); }

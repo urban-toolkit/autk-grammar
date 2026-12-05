@@ -90,6 +90,18 @@ function hexColorRefusal(key: 'markColor' | 'highlightColor', color: unknown): s
     return `${key} must be a color written #rrggbb, not ${JSON.stringify(color)}.`;
 }
 
+/**
+ * Why a plot refuses its `width` or `height`, or `undefined` when it takes it: a size that is not a number of pixels
+ * above 0, or, for the width, `'auto'`. autk-plot draws a plot of size 0 at its default size, and breaks the drawing of
+ * a negative one.
+ */
+function sizeRefusal(key: 'width' | 'height', size: unknown): string | undefined {
+    if (size === undefined || (key === 'width' && size === 'auto')) return undefined;
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) return undefined;
+    const given = typeof size === 'number' ? String(size) : JSON.stringify(size);
+    return `${key} must be a number of pixels above 0${key === 'width' ? ', or "auto"' : ''}, not ${given}.`;
+}
+
 /** Why a plot refuses its `selection`, or `undefined` when it takes it: positions that are not whole numbers from 0. */
 function selectionRefusal(selection: unknown): string | undefined {
     if (selection === undefined) return undefined;
@@ -110,7 +122,9 @@ export function checkPlotKeys(spec: PlotSpec): void {
         ?? axisLabelsRefusal(spec.axisLabels, spec.axis, spec.mark)
         ?? selectionRefusal(spec.selection)
         ?? hexColorRefusal('markColor', spec.markColor)
-        ?? hexColorRefusal('highlightColor', spec.highlightColor);
+        ?? hexColorRefusal('highlightColor', spec.highlightColor)
+        ?? sizeRefusal('width', spec.width)
+        ?? sizeRefusal('height', spec.height);
     if (refusal) throw new Error(`Plot "${plotKey(spec)}": ${refusal}`);
 }
 

@@ -967,6 +967,12 @@ type TickFormat = string;
  */
 type RowPosition = number;
 
+/**
+ * A plot's width or height in pixels, above 0.
+ * @exclusiveMinimum 0
+ */
+type PlotPixels = number;
+
 export interface PlotBase {
     /**
      * Name of the plot, which a link in `links` uses as its `source`. Unique among the ids of the maps and plots.
@@ -1072,16 +1078,17 @@ export interface PlotBase {
      */
     selectFields?: string[],
     /**
-     * Width of the plot in pixels, or `'auto'` to fill the content width of the element the plot draws in and draw it
-     * again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A brush
-     * drawn on the plot is kept too, scaled to the new width, so it covers the same values (autk-plot's
+     * Width of the plot in pixels, above 0, or `'auto'` to fill the content width of the element the plot draws in and
+     * draw it again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A
+     * brush drawn on the plot is kept too, scaled to the new width, so it covers the same values (autk-plot's
      * `preserveBrushOnResize`). autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too
      * when it first draws it while its element has no layout, as when it is hidden: a plot already drawn keeps its last
      * width while its element is hidden. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width,
      * as a plot without one.
      */
-    width?: number | 'auto',
-    height?: number,
+    width?: PlotPixels | 'auto',
+    /** Height of the plot in pixels, above 0. autk-plot draws a plot without a height 500 pixels tall. */
+    height?: PlotPixels,
     margins?: { left: number; right: number; top: number; bottom: number },
     /** `dataRef` of the map layer this plot links its selection to. A shorthand for a link in `links`. */
     mapRef?: string,
