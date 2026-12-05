@@ -221,9 +221,9 @@ export class AutkGrammar {
      * in one no longer reaches a map. autk-map's maps share one GPU device, which stays for the maps of
      * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
      * new spec on the same instance does not leak the maps of the old one. `run` stops the plots of width `'auto'`
-     * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading when
-     * `destroy`, or the next run, starts draws its plots of width `'auto'` stopped, and ends as soon as its views are
-     * drawn.
+     * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading at
+     * `destroy`, which the next run calls once it takes its spec, draws its plots of width `'auto'` stopped, and ends
+     * as soon as its views are drawn.
      */
     destroy(): void {
         // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.

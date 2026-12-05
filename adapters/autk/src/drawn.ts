@@ -38,7 +38,8 @@ export type PlotCollections = Map<string, FeatureCollection>;
 
 /**
  * The element each plot of width `'auto'` draws in, keyed by the plot: autk-plot draws such a plot again at each new
- * width of its element until the plot is destroyed, which `AutkGrammar.destroy` does.
+ * width of its element until the plot is destroyed, which `AutkGrammar.destroy` does, and the next run as it starts,
+ * before it checks its spec.
  */
 export type AutoPlots = Map<AutkPlot, HTMLElement>;
 

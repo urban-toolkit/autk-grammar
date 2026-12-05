@@ -1171,6 +1171,38 @@ test("stops the last run's plot of width 'auto' before run() checks the next spe
     expect(await children()).toBe(0);
 });
 
+test("draws only the next run's plots in the elements of the last run's plots of width 'auto' as they widen", async ({ page }) => {
+    // The next run stops the last run's plots of width 'auto', as destroy() does. runAgain empties the plot elements and
+    // runs a spec on the same grammar, as a host that keeps one does.
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of each plot each element holds. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) =>
+        [...document.querySelectorAll(`#${id} svg.autk-plot`)].map((svg) => svg.getAttribute('width'))));
+    const widenTo = async (width: number) => {
+        await page.evaluate((w) => { for (const id of ['plot0', 'plot1']) document.getElementById(id)!.style.width = `${w}px`; }, width);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    const runAgain = (spec: UrbanSpec) => page.evaluate((s) => window.runAgain(s), spec);
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('a', 'auto'), zonesPlot('b', 'auto')] }, 'each');
+    expect(await drawn()).toEqual([['520'], ['520']]);
+
+    // The next run draws one plot, 400 pixels wide, in #plot0, and none in #plot1.
+    await runAgain({ data: [area, zones], plot: zonesPlot('c', 400) });
+    expect(await drawn()).toEqual([['400'], []]);
+    await widenTo(720);
+    expect(await drawn()).toEqual([['400'], []]);
+
+    // A plot of width 'auto' in #plot0 again, then a run that draws no plot.
+    await runAgain({ data: [area, zones], plot: zonesPlot('d', 'auto') });
+    expect(await drawn()).toEqual([['720'], []]);
+    await runAgain({ data: [area, zones] });
+    expect(await drawn()).toEqual([[], []]);
+    await widenTo(900);
+    expect(await drawn()).toEqual([[], []]);
+});
+
 test("stops a plot of width 'auto' that a run still loading at destroy() draws, leaves it drawn, and ends the run", async ({ page }) => {
     // A run draws its plots once its tables have loaded. destroy() stopped only the plots drawn before it, so a plot of
     // width 'auto' drawn after it followed its element, and the run then failed reading the engine destroy() let go.
