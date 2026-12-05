@@ -80,7 +80,7 @@ export class AutkGrammar {
      * Removes the handlers the last run added, which `destroy` calls: the links between its plots and its maps' layers,
      * and its forwarding to `interactions`.
      */
-    private readonly _fwdCleanups: Array<() => void> = [];
+    private readonly _handlerCleanups: Array<() => void> = [];
     private _plotLinks: PlotLinks = new Map();
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
@@ -116,7 +116,7 @@ export class AutkGrammar {
         this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
         this.mapAdapter = createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports);
-        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._fwdCleanups);
+        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._handlerCleanups);
     }
 
     /**
@@ -228,7 +228,7 @@ export class AutkGrammar {
     destroy(): void {
         // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
         this._stopAutoPlots();
-        for (const cleanup of this._fwdCleanups.splice(0)) cleanup();
+        for (const cleanup of this._handlerCleanups.splice(0)) cleanup();
         for (const map of this._maps) {
             tourOf(map)?.stop();
             map.destroy();
@@ -466,7 +466,7 @@ export class AutkGrammar {
             const layer = this._layers.find((drawn) => drawn.mapIndex === mapIndex && drawn.layerId === layerIdOf(layerRef));
             if (!layer) continue;
             checkLinkedRows(link.source, this._plotCollections.get(link.source), layer, 'in links');
-            this._fwdCleanups.push(linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
+            this._handlerCleanups.push(linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
             addPlotLink(this._plotLinks, link.source, layer);
         }
     }
@@ -513,7 +513,7 @@ export class AutkGrammar {
 
     /**
      * Forwards the events of the run's maps and plots to `interactions`. The run's `destroy` removed the last run's
-     * handlers, and the links this run made since keep theirs in `_fwdCleanups`, beside these.
+     * handlers, and the links this run made since keep theirs in `_handlerCleanups`, beside these.
      */
     private _rewireInteractions(spec: UrbanSpec): void {
         // Wire every map to the grammar bus once, though several maps can draw one table, and name the map in each
@@ -525,7 +525,7 @@ export class AutkGrammar {
                 this.interactions.emit('map:picking', { mapId, layerId, selection: shownPicks(map, layerId, selection) });
             };
             map.events.on(MapEvent.CLICK, handler);
-            this._fwdCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
+            this._handlerCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
         });
 
         // Wire each plot → grammar bus (all four event types)
@@ -539,7 +539,7 @@ export class AutkGrammar {
                     });
                 };
                 plot.events.on(ev, handler);
-                this._fwdCleanups.push(() => plot.events.off(ev, handler));
+                this._handlerCleanups.push(() => plot.events.off(ev, handler));
             }
         }
     }

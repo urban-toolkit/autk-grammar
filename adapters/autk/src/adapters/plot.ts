@@ -126,9 +126,10 @@ export interface AutkPlotAdapter extends PlotAdapter {
  * it reads from autk-db is the export the maps of the run draw, from `exports`. `colors` gives the page's plot colors the
  * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). `resolvePlot` hands each
  * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it.
- * What removes the handlers of a plot's links by its `mapRef` goes in `cleanups`, which `AutkGrammar.destroy` calls.
+ * What removes the handlers of a plot's links by its `mapRef` goes in `handlerCleanups`, which `AutkGrammar.destroy`
+ * calls.
  */
-export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, cleanups?: Array<() => void>): AutkPlotAdapter {
+export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, handlerCleanups?: Array<() => void>): AutkPlotAdapter {
 
     return {
         async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot): Promise<void> {
@@ -190,7 +191,7 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             plotRows?.set(plotKey(spec), rows);
 
             for(const layer of linked) {
-                cleanups?.push(linkPlotToLayer(plot, rows, events, layer));
+                handlerCleanups?.push(linkPlotToLayer(plot, rows, events, layer));
                 addPlotLink(plotLinks, plotKey(spec), layer);
             }
         }
