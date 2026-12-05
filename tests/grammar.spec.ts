@@ -1082,6 +1082,29 @@ test("leaves the plots drawn at destroy(), and a plot of width 'auto' at its las
     expect(await drawn()).toEqual(plots);
 });
 
+test("stops the last run's plot of width 'auto' before run() checks the next spec, so a spec it refuses leaves the emptied element empty", async ({ page }) => {
+    // A host that keeps one grammar empties the plot elements before each run, as runAgain does. run() refused a spec
+    // before it called destroy(), so the last run's plot of width 'auto' still followed its element, and drew the last
+    // run's rows back in at the element's next width.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (fields: Record<string, unknown>) => plotOf({ dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], height: 300, ...fields });
+    const children = () => page.evaluate(() => document.getElementById('plot0')!.childNodes.length);
+    await runSpec(page, { data: [area, zones], plot: zonesPlot({ id: 'p', width: 'auto' }) }, 'each');
+    expect(await page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'))).toBe('520');
+
+    // The next spec's two plots set different mark colors, which run() refuses before it draws anything.
+    await expect(page.evaluate((spec) => window.runAgain(spec), {
+        data: [area, zones],
+        plot: [zonesPlot({ id: 'a', markColor: '#2ca02c' }), zonesPlot({ id: 'b', markColor: '#1f77b4' })],
+    } as UrbanSpec)).rejects.toThrow('Plots "a" and "b" set different markColor values, "#2ca02c" and "#1f77b4": autk-plot draws every plot of a page in one mark color.');
+    expect(await children()).toBe(0);
+
+    // The element widens: the last run's plot no longer follows it, so the element stays as the host emptied it.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await children()).toBe(0);
+});
+
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
     // A plot without an id is known by its dataRef. The second such plot of a table replaced the first in the registry,
     // so links, events and calls reached only the second.

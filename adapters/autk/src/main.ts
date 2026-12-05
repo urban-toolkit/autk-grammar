@@ -80,7 +80,10 @@ export class AutkGrammar {
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
     private _plotCollections: PlotCollections = new Map();
-    /** Each plot of width 'auto' of the last run, with the element whose width it follows until `destroy` stops it. */
+    /**
+     * Each plot of width 'auto' of the last run, with the element whose width it follows until the next run, or
+     * `destroy`, stops it.
+     */
     private _autoPlots: AutoPlots = new Map();
     private _exports: LayerExports = new Map();
     /** Each GeoJSON table a run loaded and each table a join wrote, which its plots read before the database. */
@@ -205,9 +208,12 @@ export class AutkGrammar {
      * forwarding, and stops each plot of width `'auto'` following its element's width. The plots stay drawn as they
      * are until the next run draws in their elements. autk-map's maps share one GPU device, which stays for the maps of
      * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
-     * new spec on the same instance does not leak the maps of the old one.
+     * new spec on the same instance does not leak the maps of the old one. `run` stops the plots of width `'auto'`
+     * before it checks its spec, so a spec it refuses leaves none following its element.
      */
     destroy(): void {
+        // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
+        this._stopAutoPlots();
         for (const cleanup of this._fwdCleanups) cleanup();
         this._fwdCleanups = [];
         for (const map of this._maps) {
@@ -216,14 +222,6 @@ export class AutkGrammar {
         }
         this._maps.length = 0;
         this._layers.length = 0;
-        // Destroying a plot of width 'auto' stops it following its element's width, and empties the element while the
-        // plot still owns it: what the element held goes back in, so the plot stays drawn, as every plot does.
-        for (const [plot, element] of this._autoPlots) {
-            const drawn = [...element.childNodes];
-            plot.destroy();
-            if (!element.hasChildNodes()) element.append(...drawn);
-        }
-        this._autoPlots.clear();
         this._plotRegistry.clear();
         this._plotLinks.clear();
         this._plotRows.clear();
@@ -237,7 +235,25 @@ export class AutkGrammar {
         this._workspaceCrs = undefined;
     }
 
+    /**
+     * Stops each plot of width 'auto' of the last run following its element's width. Destroying such a plot empties the
+     * element while the plot still owns it: what the element held goes back in, so the plot stays drawn, as every plot
+     * does. A plot of a width in pixels never follows its element, so it is left as it is.
+     */
+    private _stopAutoPlots(): void {
+        for (const [plot, element] of this._autoPlots) {
+            const drawn = [...element.childNodes];
+            plot.destroy();
+            if (!element.hasChildNodes()) element.append(...drawn);
+        }
+        this._autoPlots.clear();
+    }
+
     async run(spec: UrbanSpec) {
+        // Before the checks below can refuse the spec: a host may have emptied the plots' elements for this run, and a
+        // plot still following its element would draw the last run's rows back in as it widens.
+        this._stopAutoPlots();
+
         if(!this.dataAdapter)
             throw new Error('Database adapter not initialized. Please call the constructor first.');
 
