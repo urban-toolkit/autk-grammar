@@ -875,7 +875,7 @@ A plot of width `'auto'` narrows only as far as its element does. A flex item in
 
 A table fills the width of its element whatever its `width`. A table of width `'auto'` is drawn once, as a table without a width, so its rows stay where they were scrolled to as its element's width changes.
 
-autk-plot never draws a plot of width `'auto'` narrower than 160 pixels. It draws one 800 pixels wide, as a plot without a width, only when it first draws it while its element has no layout, as when it is hidden. A plot already drawn keeps its last width while its element is hidden.
+autk-plot never draws a plot of width `'auto'` narrower than 160 pixels. It draws one 800 pixels wide, as a plot without a width, when it draws it while its element has no content width: at its first drawing in a hidden element, or once the element's padding takes all its width. A plot already drawn keeps its last width while its element is hidden.
 
 ## Lifecycle
 
