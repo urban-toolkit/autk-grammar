@@ -1347,6 +1347,24 @@ test("keeps the next run's map drawn on the canvas where a map of a run it let g
     expect(await controls()).toEqual(loadingNextControls);
 });
 
+test("switches no workspace of the database of a run let go, which a host may share or have closed", async ({ page }) => {
+    // A run let go as its map loaded went on to its end, and there switched its database back to the default workspace.
+    const west = (source: DataSourceSpec) => ({ ...source, workspace: 'west' }) as DataSourceSpec;
+    const spec: UrbanSpec = { data: [west(area), west(zones)], map: { workspace: 'west', layerRefs: [{ dataRef: 'zones' }] } };
+    // A first run makes the grammar, whose host's data adapter hands each run a database of the page's own, hostDb.
+    await page.evaluate((s) => window.runWrapped(s), spec);
+
+    // A run of the spec is let go as its map, in the workspace west, waits in its init(), and then goes on to its end.
+    expect(await page.evaluate(async (s) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(s).then(() => null, (error: Error) => error.message);
+        await Promise.race([hold.reached, running]);
+        window.grammar.destroy();
+        hold.release();
+        return { run: await running, workspace: window.hostDb?.getCurrentWorkspace() };
+    }, spec)).toEqual({ run: null, workspace: 'west' });
+});
+
 test("keeps what a run let go loads or computes out of the next run's caches, so the next run's plot and data are its own", async ({ page }) => {
     // destroy() emptied the grammar's caches, which a run it let go went on writing in: the GeoJSON source it was
     // loading put its table there once it came, and its pass then ran and put its result there, so the next run's plot

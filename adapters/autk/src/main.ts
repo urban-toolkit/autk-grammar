@@ -383,11 +383,14 @@ export class AutkGrammar {
             if (error instanceof RunLetGo) return;
             throw error;
         }
+        // destroy(), or a later run, let this run go while it ran: they released what it made, and from then on it made
+        // no map and drew no plot, so it sets up nothing more on the grammar. Nor does it switch the workspace of its
+        // database, which a host may share, or have closed once the run was let go.
+        if (!live()) return;
         const db = engine.context as AutkDb | undefined;
         // Leave the database in the default workspace, whose tables `data` lists, in the CRS `workspaceCrs` gives.
         if (db) await enterWorkspace(db);
-        // destroy(), or a later run, let this run go while it ran: they released what it made, and from then on it made
-        // no map and drew no plot, so it sets up nothing more on the grammar.
+        // destroy(), or a later run, can let the run go while the database switches, too.
         if (!live()) return;
         if (db) this._workspaceCrs = db.getWorkspaceConfiguration().crs;
         this._wireLinks(spec);
