@@ -1,8 +1,7 @@
 // Code a host writes against the grammar's types, which host-types.mts compiles: a patch keeps it compiling, as it did
 // with 5.6.0. It is never run.
-import type { HeatmapSourceSpec, JoinSourceSpec } from '../../grammar/src/types';
+import type { HeatmapSourceSpec, JoinSourceSpec, MapSpec } from '../../grammar/src/types';
 import type { HeatmapAggregateFunction } from '../../grammar/src/constants';
-import type { MapSpec } from '../../grammar/src/types';
 
 type HeatmapEntry = NonNullable<HeatmapSourceSpec['groupBy']>[number];
 type JoinEntry = NonNullable<JoinSourceSpec['groupBy']>[number];
