@@ -1,4 +1,4 @@
-import type { Feature, FeatureCollection } from 'geojson';
+import type { Feature, FeatureCollection, Geometry } from 'geojson';
 import { MapAdapter, MapLayerSpec, MapSpec, CameraSpec, TerrainSpec } from '@urban-toolkit/the-urban-grammar';
 import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
@@ -834,7 +834,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // When catchAllCategory is set, remap features whose property value is not
             // in colorMapDomain to the catch-all label, and extend the domain to include it.
             const { catchAllCategory, colorMapDomain } = layerRef;
-            let thematicData = data;
+            let thematicData: FeatureCollection<Geometry | null> = data;
             let effectiveDomain = colorMapDomain;
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
@@ -847,7 +847,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // it reads every value as a number, and the catch-all's label is none.
                 thematicData = {
                     ...data,
-                    features: data.features.map((f: Feature) => {
+                    features: data.features.map((f: Feature<Geometry | null>) => {
                         const props = f.properties as Record<string, unknown>;
                         const val = valueAtPath(props, path);
                         const label = val === undefined || val === null || !allowed.has(String(val)) ? catchAllCategory : String(val);
