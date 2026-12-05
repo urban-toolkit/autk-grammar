@@ -719,8 +719,12 @@ function destroyUnkept(map: AutkMap, kept?: AutkMap[]): void {
     }
     kept?.forEach((other) => {
         if (other.canvas !== map.canvas) return;
-        other.renderer.configureContext();
-        other.requestRender();
+        try {
+            other.renderer.configureContext();
+            other.requestRender();
+        } catch {
+            // The run reports its own error here too, and one map that fails here stops no other from drawing again.
+        }
     });
 }
 
