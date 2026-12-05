@@ -1365,6 +1365,21 @@ test("switches no workspace of the database of a run let go, which a host may sh
     }, spec)).toEqual({ run: null, workspace: 'west' });
 });
 
+test("resolves the run() of a run let go though the step it had under way then fails", async ({ page }) => {
+    // A run let go ended at its next source or pass, or before its next view, and its run() resolved; but when the step it
+    // had under way failed on its own, here the load of its map's layers, its run() rejected with that step's error.
+    await runSpec(page, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
+    expect(await page.evaluate(async (spec) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+        // The map was made, and waits in its init(), so its layers fail to load after the run is let go.
+        const held = await Promise.race([hold.reached.then(() => true), running.then(() => false)]);
+        window.grammar.destroy();
+        hold.release();
+        return { held, run: await running };
+    }, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }, { dataRef: 'nowhere' }] } } as UrbanSpec)).toEqual({ held: true, run: null });
+});
+
 test("keeps what a run let go loads or computes out of the next run's caches, so the next run's plot and data are its own", async ({ page }) => {
     // destroy() emptied the grammar's caches, which a run it let go went on writing in: the GeoJSON source it was
     // loading put its table there once it came, and its pass then ran and put its result there, so the next run's plot
