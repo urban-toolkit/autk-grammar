@@ -1,4 +1,4 @@
-import type { FeatureCollection } from 'geojson';
+import type { Feature, FeatureCollection, Geometry } from 'geojson';
 import { MapAdapter, MapLayerSpec, MapSpec, CameraSpec, TerrainSpec } from '@urban-toolkit/the-urban-grammar';
 import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
@@ -13,6 +13,7 @@ import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } 
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
+import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter, transformPoint } from '../camera';
 
@@ -332,8 +333,9 @@ function checkLegend(spec: MapSpec, index: number): void {
     const legends = spec.layerRefs.filter((layerRef) => layerRef.legend === true).map(layerIdOf);
     if (legends.length > 1)
         throw new Error(`Map ${index}: layers ${legends.map((id) => `"${id}"`).join(' and ')} each set legend: a map shows one legend.`);
-    if (legends.length === 1 && spec.showUi === false)
-        throw new Error(`Layer "${legends[0]}": legend shows the layer in the map's legend, and the map's showUi is false, which hides the legend.`);
+    const hidden = legends.length === 1 ? hiddenLegendRefusal(spec.showUi, legends[0]) : undefined;
+    if (hidden)
+        throw new Error(hidden);
 }
 
 /**
@@ -832,7 +834,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             // When catchAllCategory is set, remap features whose property value is not
             // in colorMapDomain to the catch-all label, and extend the domain to include it.
             const { catchAllCategory, colorMapDomain } = layerRef;
-            let thematicData = data;
+            let thematicData: FeatureCollection<Geometry | null> = data;
             let effectiveDomain = colorMapDomain;
 
             if(getFnv && catchAllCategory && colorMapDomain?.length) {
@@ -845,7 +847,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // it reads every value as a number, and the catch-all's label is none.
                 thematicData = {
                     ...data,
-                    features: data.features.map((f: any) => {
+                    features: data.features.map((f: Feature<Geometry | null>) => {
                         const props = f.properties as Record<string, unknown>;
                         const val = valueAtPath(props, path);
                         const label = val === undefined || val === null || !allowed.has(String(val)) ? catchAllCategory : String(val);
@@ -950,6 +952,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 }
                 checkPickedComps(spec);
                 checkMapColors(spec, index);
+                const refusedUi = showUiRefusal(spec.showUi);
+                if(refusedUi)
+                    throw new Error(`Map ${index}: ${refusedUi}`);
                 checkLegend(spec, index);
                 // Refused before the map is made, so a refused camera leaves nothing on the page.
                 const refusedCamera = spec.camera && cameraRefusal(spec.camera);
@@ -986,8 +991,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
                 // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
                 // draw as in any CRS, a terrain in a projected one (see terrainUnitRefusal).
-                // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
-                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
+                // autk-map builds its floating menu and legend as the map starts, unless it is told not to. An object
+                // showUi is handed with each control named, since autk-map hides one an object leaves out, and any other
+                // value as before the object form, true unless it is false (see handedShowUi).
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: handedShowUi(spec.showUi) });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.

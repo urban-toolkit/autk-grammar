@@ -398,6 +398,12 @@ expect('layer drawn as another type', layer({ layerType: 'parks' }), true);
 expect('layer drawn as a type autk-map does not know', layer({ layerType: 'rivers' }), false);
 expect('map without its controls', { map: { ...layers, showUi: false } }, true);
 expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
+expect('map without its legend, with its menu', { map: { ...layers, showUi: { legend: false } } }, true);
+expect('map without its menu, with its legend', { map: { ...layers, showUi: { menu: false, legend: true } } }, true);
+expect('map showUi as an empty object', { map: { ...layers, showUi: {} } }, true);
+expect('map showUi with another control', { map: { ...layers, showUi: { legend: false, selection: true } } }, false);
+expect('map showUi legend as a string', { map: { ...layers, showUi: { legend: 'no' } } }, false);
+expect('map showUi menu as a number', { map: { ...layers, showUi: { menu: 0 } } }, false);
 const styleColors = {
     background: '#102030', surface: '#203040', parks: '#2ca02c', water: '#1f77b4', roads: '#7f7f7f',
     buildings: '#8c564b', points: '#e377c2', polylines: '#bcbd22', polygons: '#D62728',
@@ -562,6 +568,8 @@ const newKeys: Array<[string, string[]]> = [
     ['MapLayerSpec', ['widthBy']],
     ['MapLayerSpec', ['legend']],
     ['UrbanSpec', ['map.showUi']],
+    ['UrbanSpec', ['map.showUi.menu', 'map.showUi.legend']],
+    ['MapUiSpec', ['']],
     ['UrbanSpec', ['map.style', 'map.highlightColor', 'map.invalidValueColor']],
     ['MapStyleColors', ['', 'background', 'surface', 'parks', 'water', 'roads', 'buildings', 'points', 'polylines', 'polygons']],
     ['UrbanSpec', ['map.camera.center']],
