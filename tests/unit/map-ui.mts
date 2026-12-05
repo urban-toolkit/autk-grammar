@@ -35,7 +35,7 @@ test('takes a showUi that is neither false nor an object as true, as before the 
 
 test('hands autk-map false for false, true for any other value that is not an object, and an object with each control named', () => {
     // A value that is not an object goes as before the object form, so autk-map shows its own controls for true.
-    for (const showUi of [undefined, true, null, [], 0])
+    for (const showUi of [undefined, true, null, 'no', [], 0])
         assert.equal(handedShowUi(showUi), true, JSON.stringify(showUi));
     assert.equal(handedShowUi(false), false);
     assert.deepEqual(handedShowUi({ legend: false }), { menu: true, legend: false, selection: false });
