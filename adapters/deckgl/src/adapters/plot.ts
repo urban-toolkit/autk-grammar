@@ -109,7 +109,8 @@ export function createPlotAdapter(targets?: Targets, cache?: Map<string, Feature
 
             const svg = Plot.plot({
                 marks,
-                width: spec.width ?? (div.clientWidth || 640),
+                // A plot of width 'auto' takes its element's width, as one without a width: it is drawn once.
+                width: typeof spec.width === 'number' ? spec.width : (div.clientWidth || 640),
                 height: spec.height ?? 400,
                 marginTop: margins.top,
                 marginRight: margins.right,

@@ -83,6 +83,16 @@ export type HostRun = { afterPasses: Record<string, ComputedRows>; atEnd: Record
  */
 export type WrappedRun = { wrapped: string[]; steps: string[]; onHostDb: boolean; databases: number };
 
+/**
+ * What `window.runPastAnother` saw: how its first run ended, null when it resolved, else its error's message; once it
+ * ended, whether the grammar's first map and the collection of the plot it names are still those the second run made;
+ * and how many handlers the grammar took to remove at `destroy()` after the second run ended.
+ */
+export type PastAnother = { firstRun: string | null; secondMap: boolean; secondCollection: boolean; addedHandlers: number };
+
+/** A map's `init()` held by `window.holdNextMapInit`: settles once the map waits in it, and lets it go on. */
+export type MapInitHold = { reached: Promise<void>; release: () => void };
+
 const examples = import.meta.glob<{ spec: UrbanSpec }>('../../gallery/src/examples/*.ts');
 
 function element(tag: 'canvas' | 'div', id: string): HTMLElement {
@@ -114,6 +124,8 @@ declare global {
         hostRows: (query: string) => Promise<Array<Record<string, unknown>>>;
         runWrapped: (spec: UrbanSpec) => Promise<WrappedRun>;
         runWrappedAgain: (spec: UrbanSpec) => Promise<WrappedRun>;
+        runPastAnother: (first: UrbanSpec, second: UrbanSpec, plotId: string) => Promise<PastAnother>;
+        holdNextMapInit: (at?: 'start' | 'end') => MapInitHold;
         handedToLayer: (canvasId: string, dataRef: string, layerId: string) => boolean;
         readMap: (canvasId: string) => Promise<string>;
         mapLayers: (canvasId: string) => LayerState[];
@@ -181,6 +193,35 @@ AutkMap.prototype.loadTerrain = function (this: AutkMap, ...args: Parameters<Aut
     const { source, validation } = args[0];
     if ('collection' in source) terrains.set(this, { collection: source.collection as FeatureCollection, property: source.property, validation });
     return loadTerrain.apply(this, args);
+};
+
+/**
+ * The hold the next map's `init()` waits in, which `window.holdNextMapInit` sets, and that `init()` takes: at its start,
+ * before autk-map's own `init()`, or at its end, after it. `wait` settles once the hold is released.
+ */
+let mapInitHold: { at: 'start' | 'end'; wait: () => Promise<void> } | undefined;
+const init = AutkMap.prototype.init;
+AutkMap.prototype.init = async function (this: AutkMap, ...args: Parameters<AutkMap['init']>) {
+    const hold = mapInitHold;
+    mapInitHold = undefined;
+    if (hold?.at === 'start') await hold.wait();
+    await init.apply(this, args);
+    if (hold?.at === 'end') await hold.wait();
+};
+
+/**
+ * Holds the next map a run makes in its `init()`, which the map adapter awaits once it has made the map, before it
+ * loads the map's layers, until `release()`: a test does what it does there, such as `destroy()`, once `reached`
+ * settles. The map waits at the start of its `init()`, before autk-map's own, or with `at` `'end'` once autk-map's own
+ * `init()` has run: the map has then configured its canvas's WebGPU context, drawn a first frame and built its controls.
+ */
+window.holdNextMapInit = (at: 'start' | 'end' = 'start') => {
+    let reached = () => {};
+    let release = () => {};
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    mapInitHold = { at, wait: () => { reached(); return released; } };
+    return { reached: atHold, release };
 };
 
 /**
@@ -475,6 +516,52 @@ async function runOnWrappedHost(spec: UrbanSpec): Promise<WrappedRun> {
     const db = host.databases[host.databases.length - 1];
     return { wrapped: [...host.wrapped], steps: [...host.steps], onHostDb: db !== undefined && lastDb() === db, databases: host.databases.length };
 }
+
+/**
+ * Runs `first` on a grammar made with a host's data adapter around its own (`wrapDataAdapter`), which holds the run at
+ * its last source, once the grammar's adapter has loaded it, while `second` runs to its end on the same grammar, in the
+ * same elements, as a host that keeps one grammar runs a spec while the last one loads. The first run then goes on.
+ * Gives how it ended and what the grammar holds then (see `PastAnother`); `plotId` names the plot to look at.
+ */
+window.runPastAnother = async (first: UrbanSpec, second: UrbanSpec, plotId: string) => {
+    const { before, after } = grammarEntry.dataPhases(first);
+    const held = [...before, ...after].at(-1);
+    let reached = () => {};
+    let release = () => {};
+    const atHold = new Promise<void>((resolve) => { reached = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const grammar = new AutkGrammar(freshStage(first, 'each'), {
+        wrapDataAdapter: (adapter) => ({
+            ...adapter,
+            async resolveSource(context, source) {
+                const db = await adapter.resolveSource(context, source);
+                if (source === held) {
+                    reached();
+                    await released;
+                }
+                return db;
+            },
+        }),
+    });
+    window.grammar = grammar;
+    const handlers = () => (grammar as unknown as { _handlerCleanups: unknown[] })._handlerCleanups.length;
+    const firstRun = grammar.run(first).then(() => null, (error: Error) => error.message);
+    let made: { map?: AutkMap; collection?: FeatureCollection; handlers: number };
+    try {
+        await Promise.race([atHold, firstRun]);
+        await grammar.run(second);
+        // What the second run made, before the first goes on.
+        made = { map: grammar.maps[0], collection: grammar.plotCollection(plotId), handlers: handlers() };
+    } finally {
+        release();
+    }
+    return {
+        firstRun: await firstRun,
+        secondMap: grammar.maps[0] === made.map,
+        secondCollection: grammar.plotCollection(plotId) === made.collection,
+        addedHandlers: handlers() - made.handlers,
+    };
+};
 
 /**
  * Reads a map canvas as a PNG data URL, in the animation frame that draws the map.

@@ -705,11 +705,42 @@ function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
 }
 
 /**
+ * Destroys a map a run made and does not keep: its layers failed to load, or `AutkGrammar` let the run go. autk-map's
+ * `destroy()` unconfigures the WebGPU context of the map's canvas, which every map drawn on that canvas shares, and only
+ * a resize of the window configures it again: each map of `kept` on the canvas, such as the next run's, configures it
+ * again and draws a frame, or it would draw nothing more. `kept` is the grammar's list of maps, which `destroy()` empties
+ * in place rather than replacing, so it holds the maps the grammar keeps now, though the run that made `map` was let go.
+ */
+function destroyUnkept(map: AutkMap, kept?: AutkMap[]): void {
+    try {
+        map.destroy();
+    } catch {
+        // The run reports its own error, or none, not the teardown's.
+    }
+    kept?.forEach((other) => {
+        if (other.canvas !== map.canvas) return;
+        try {
+            other.renderer.configureContext();
+            other.requestRender();
+        } catch {
+            // The run reports its own error here too, and one map that fails here stops no other from drawing again.
+        }
+    });
+}
+
+/** The map adapter `AutkGrammar` runs: a run hands `resolveMap` its own `live` (see {@link createMapAdapter}). */
+export interface AutkMapAdapter extends MapAdapter {
+    resolveMap(context: AutkDb | undefined, spec: MapSpec, index?: number, live?: () => boolean): Promise<void>;
+}
+
+/**
  * The map adapter `AutkGrammar` runs. Each map it draws goes in `maps` at its index, and each of its layers in `layers`,
  * with the rows it draws, so every map stays known, though several draw one table. A table's export is taken once a
- * run, in `exports`, which the plot adapter reads too.
+ * run, in `exports`, which the plot adapter reads too. `resolveMap` makes no map once the `live` its run passes says
+ * `AutkGrammar` let the run go, and destroys a map it was loading then, so the run leaves nothing on the page and in the
+ * grammar.
  */
-export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports): MapAdapter {
+export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports): AutkMapAdapter {
 
     /**
      * Loads each layer of `spec` on `map`, and gives, in the order of the layers, the keys of the rows each draws and the
@@ -904,7 +935,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
     }
 
     return {
-        async resolveMap(context: AutkDb | undefined, spec: MapSpec, index: number = 0): Promise<void> {
+        async resolveMap(context: AutkDb | undefined, spec: MapSpec, index: number = 0, live: () => boolean = () => true): Promise<void> {
+            if(!live()) return;
             if(targets && targets.map && context){
 
                 checkLayerIds(spec, index);
@@ -946,6 +978,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const refusedTerrain = spec.terrain && (terrainCrsRefusal(crs) ?? await terrainUnitRefusal(context, spec.terrain, crs));
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // AutkGrammar may have let the run go while it waited.
+                if(!live()) return;
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
                 // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
                 // by longitude and latitude and to reproject a collection handed with a sourceCrs, neither of which the
@@ -974,12 +1008,14 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         await resolveCameraCenter(context, map, spec.camera.center)
                             .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                 } catch(error) {
-                    try {
-                        map.destroy();
-                    } catch {
-                        // The run reports the load's error, not the teardown's.
-                    }
+                    destroyUnkept(map, maps);
                     throw error;
+                }
+                // A run AutkGrammar let go while the map loaded keeps no map either: the grammar, which destroyed the
+                // run's maps, never knew this one, and the next run's are in its place.
+                if(!live()) {
+                    destroyUnkept(map, maps);
+                    return;
                 }
 
                 const mapId = mapIdOf(spec, index);
@@ -997,6 +1033,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(spec.camera)
                     applyCamera(map, spec.camera);
 
+                // A map of a run let go that was destroyed on this canvas while this one loaded unconfigured the WebGPU
+                // context the two share, and destroyUnkept configured it again only for the maps the grammar kept then.
+                map.renderer.configureContext();
                 map.draw();
 
                 // The camera tour starts from the view just drawn; the run does not wait for it.

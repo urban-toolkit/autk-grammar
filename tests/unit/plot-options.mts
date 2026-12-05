@@ -3,7 +3,7 @@
 //   npm run test:unit
 import assert from 'node:assert/strict';
 import type { PlotSpec } from '@urban-toolkit/the-urban-grammar';
-import { checkPlotKeys, checkPlotSelection, plotColorsOf, plotOptions } from '../../adapters/autk/src/plot-options.ts';
+import { checkPlotKeys, checkPlotSelection, plotColorsOf, plotOptions, plotSize } from '../../adapters/autk/src/plot-options.ts';
 
 /** A plot spec with the fields given, a bar chart of `t` colored by `v` unless they say otherwise. */
 const plot = (fields: Record<string, unknown> = {}) =>
@@ -224,6 +224,50 @@ test("takes a spec's one mark color and one highlight color, and refuses two plo
     assert.throws(() => plotColorsOf([plot({ highlightColor: '#d62728' }), other(), plot({ id: 'r', highlightColor: '#ff7f0e' })]), {
         message: 'Plots "p" and "r" set different highlightColor values, "#d62728" and "#ff7f0e": autk-plot draws every plot of a page in one highlight color.',
     });
+});
+
+test("hands autk-plot a plot's width and height as the spec gives them, and a brush kept across each new width of 'auto'", () => {
+    assert.deepEqual(plotSize(plot()), {});
+    assert.deepEqual(plotSize(plot({ width: 420, height: 300 })), { width: 420, height: 300 });
+    // A plot of width 'auto' follows its element, and autk-plot scales a brush drawn on it to each new width rather than
+    // clearing it: the plot draws the same rows on the same axes at any width.
+    assert.deepEqual(plotSize(plot({ width: 'auto', height: 300 })), { width: 'auto', height: 300, preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ mark: 'parallel-coordinates', width: 'auto' })), { width: 'auto', preserveBrushOnResize: true });
+});
+
+test("keeps the brush of a plot of width 'auto' across a new width only when its events list at most one kind of brush", () => {
+    // autk-plot draws the brush of the last kind listed, and scaled a brush back as a brush, else a brushX, else a brushY:
+    // the brushX of a plot with ['brush', 'brushX'] came back with no position, and a brushY as a brushX.
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['brush', 'brushX'] })), { width: 'auto' });
+    assert.deepEqual(plotSize(plot({ width: 'auto', height: 300, events: ['click', 'brushX', 'brushY'] })), { width: 'auto', height: 300 });
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['click', 'brushY'] })), { width: 'auto', preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['brushX', 'brushX'] })), { width: 'auto', preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ width: 420, events: ['brush', 'brushX'] })), { width: 420 });
+});
+
+test("hands a table of width 'auto' no width, since a table fills its element at any width", () => {
+    // autk-plot drew a table of width 'auto' again at each new width of its element, its rows scrolled back to the first.
+    assert.deepEqual(plotSize(plot({ mark: 'table', width: 'auto', height: 300 })), { height: 300 });
+    assert.deepEqual(plotSize(plot({ mark: 'table', axis: ['name'], width: 'auto', events: ['click'] })), {});
+    assert.deepEqual(plotSize(plot({ mark: 'table', width: 420 })), { width: 420 });
+});
+
+test("refuses a width or height that is a number of 0 or less, and takes any other value, as a spec drew before a run checked sizes", () => {
+    // autk-plot drew a plot of width 0 800 pixels wide, and one of height 0 500 tall, and broke the drawing of a negative
+    // size.
+    refused({ width: 0 }, 'width must be a number of pixels above 0, or "auto", not 0.');
+    refused({ width: -120 }, 'width must be a number of pixels above 0, or "auto", not -120.');
+    refused({ height: 0 }, 'height must be a number of pixels above 0, not 0.');
+    refused({ width: 'auto', height: -1 }, 'height must be a number of pixels above 0, not -1.');
+    refused({ height: -Infinity }, 'height must be a number of pixels above 0, not -Infinity.');
+    for (const size of [{}, { width: 420, height: 300 }, { width: 'auto', height: 0.5 }, { width: 1 }]) checkPlotKeys(plot(size));
+    // The schema refuses any other value that is no number above 0, or 'auto' for the width, and a spec not checked
+    // against it drew with one: a run takes it, and hands it to autk-plot as it did then. A size JavaScript reads as
+    // false, null or NaN, is left out, so autk-plot draws the plot at its default size, and any other goes as it is.
+    const unchecked = [{ width: null }, { height: null }, { width: Number.NaN }, { height: Number.NaN }, { width: '420' }, { width: 'full' }, { height: 'auto' }];
+    for (const size of unchecked) checkPlotKeys(plot(size));
+    assert.deepEqual(plotSize(plot({ width: null, height: Number.NaN })), {});
+    assert.deepEqual(plotSize(plot({ width: '420', height: 'auto' })), { width: '420', height: 'auto' });
 });
 
 let failed = 0;
