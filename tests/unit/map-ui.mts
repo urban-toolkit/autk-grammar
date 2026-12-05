@@ -1,8 +1,8 @@
-// Unit tests for a map's showUi as the floating controls autk-map shows on the map, which the adapter hands autk-map
-// with each control named, and what a run refuses of it. Run with
+// Unit tests for a map's showUi as the floating controls autk-map shows on the map, what the adapter hands autk-map for
+// it, and what a run refuses of it. Run with
 //   npm run test:unit
 import assert from 'node:assert/strict';
-import { hiddenLegendRefusal, mapUiOf, showUiRefusal } from '../../adapters/autk/src/map-ui.ts';
+import { handedShowUi, hiddenLegendRefusal, mapUiOf, showUiRefusal } from '../../adapters/autk/src/map-ui.ts';
 
 const tests: Array<[string, () => void]> = [];
 const test = (name: string, fn: () => void) => tests.push([name, fn]);
@@ -31,6 +31,14 @@ test('takes a showUi that is neither false nor an object as true, as before the 
         assert.deepEqual(mapUiOf(showUi), both, JSON.stringify(showUi));
         assert.equal(showUiRefusal(showUi), undefined, JSON.stringify(showUi));
     }
+});
+
+test('hands autk-map false for false, true for any other value that is not an object, and an object with each control named', () => {
+    // A value that is not an object goes as before the object form, so autk-map shows its own controls for true.
+    for (const showUi of [undefined, true, null, [], 0])
+        assert.equal(handedShowUi(showUi), true, JSON.stringify(showUi));
+    assert.equal(handedShowUi(false), false);
+    assert.deepEqual(handedShowUi({ legend: false }), { menu: true, legend: false, selection: false });
 });
 
 test('takes an object of menu and legend, each true or false', () => {

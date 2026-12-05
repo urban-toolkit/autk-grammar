@@ -1,8 +1,8 @@
 import type { MapUiConfig } from '@urban-toolkit/autk-map';
 
 /**
- * A map's `showUi` as the floating controls autk-map shows on the map, and what a run refuses of it before the map is
- * made. Nothing here needs a page or a GPU, so the unit tests run it in Node.
+ * A map's `showUi` as the floating controls autk-map shows on the map, what the adapter hands autk-map for it, and what
+ * a run refuses of it before the map is made. Nothing here needs a page or a GPU, so the unit tests run it in Node.
  */
 
 /** The controls an object `showUi` sets apart. */
@@ -31,14 +31,25 @@ export function showUiRefusal(showUi: unknown): string | undefined {
 
 /**
  * The controls autk-map shows on a map, as its `showUi` sets them: none for `false`, every control an object does not
- * set to `false`, and both for any other value, `true` and no `showUi` among them. It names each control, since
- * autk-map shows only the controls an object sets to `true`. autk-map's selection editor stays hidden, as with `true`:
- * no key of the grammar reads the selections it draws.
+ * set to `false`, and both for any other value, `true` and no `showUi` among them. The legend refusal reads it for any
+ * `showUi`, and autk-map is handed it for an object (see `handedShowUi`): it names each control, since autk-map shows
+ * only the controls an object sets to `true`. autk-map's selection editor stays hidden, as with `true`: no key of the
+ * grammar reads the selections it draws.
  */
 export function mapUiOf(showUi: unknown): Required<MapUiConfig> {
     if (showUi === false) return { menu: false, legend: false, selection: false };
     const set = isUiObject(showUi) ? showUi : {};
     return { menu: set.menu !== false, legend: set.legend !== false, selection: false };
+}
+
+/**
+ * The `showUi` autk-map is handed for a map's `showUi`. An object goes with each control named, as `mapUiOf` resolves
+ * it, since autk-map hides a control an object leaves out. Any other value goes as it went before the object form,
+ * `true` unless it is `false`, so the map shows whatever autk-map shows for `true`, even a control a later autk-map
+ * turns on with it.
+ */
+export function handedShowUi(showUi: unknown): boolean | Required<MapUiConfig> {
+    return isUiObject(showUi) ? mapUiOf(showUi) : showUi !== false;
 }
 
 /**

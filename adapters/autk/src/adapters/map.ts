@@ -13,7 +13,7 @@ import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } 
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
-import { hiddenLegendRefusal, mapUiOf, showUiRefusal } from '../map-ui';
+import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter, transformPoint } from '../camera';
 
@@ -957,9 +957,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
                 // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
                 // draw as in any CRS, a terrain in a projected one (see terrainUnitRefusal).
-                // autk-map builds its floating menu and legend as the map starts, unless it is told not to. It is handed
-                // each control, shown or hidden, since it hides one an object leaves out.
-                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: mapUiOf(spec.showUi) });
+                // autk-map builds its floating menu and legend as the map starts, unless it is told not to. An object
+                // showUi is handed with each control named, since autk-map hides one an object leaves out, and any other
+                // value as before the object form, true unless it is false (see handedShowUi).
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: handedShowUi(spec.showUi) });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.
