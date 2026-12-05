@@ -245,6 +245,13 @@ test("keeps the brush of a plot of width 'auto' across a new width only when its
     assert.deepEqual(plotSize(plot({ width: 420, events: ['brush', 'brushX'] })), { width: 420 });
 });
 
+test("hands a table of width 'auto' no width, since a table fills its element at any width", () => {
+    // autk-plot drew a table of width 'auto' again at each new width of its element, its rows scrolled back to the first.
+    assert.deepEqual(plotSize(plot({ mark: 'table', width: 'auto', height: 300 })), { height: 300 });
+    assert.deepEqual(plotSize(plot({ mark: 'table', axis: ['name'], width: 'auto', events: ['click'] })), {});
+    assert.deepEqual(plotSize(plot({ mark: 'table', width: 420 })), { width: 420 });
+});
+
 test("refuses a width or height of 0 or less, or a width that is neither a number nor 'auto'", () => {
     // autk-plot drew a plot of width 0 800 pixels wide, and one of height 0 500 tall, and broke the drawing of a negative
     // size.

@@ -873,6 +873,8 @@ plot: { id: 'sizes', dataRef: 'parcels', mark: 'scatter', axis: ['area', 'perime
 
 A plot of width `'auto'` narrows only as far as its element does. A flex item in a row, or an item in a grid track whose minimum is `auto` (as in `1fr`), is never narrower than its content, the plot, unless it has `min-width: 0` or an `overflow` of `hidden`, `auto` or `scroll`: give it one, on the plot's element and on each such item around it.
 
+A table fills the width of its element whatever its `width`. A table of width `'auto'` is drawn once, as a table without a width, so its rows stay where they were scrolled to as its element's width changes.
+
 autk-plot never draws a plot of width `'auto'` narrower than 160 pixels. It draws one 800 pixels wide, as a plot without a width, only when it first draws it while its element has no layout, as when it is hidden. A plot already drawn keeps its last width while its element is hidden.
 
 ## Lifecycle

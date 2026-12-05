@@ -164,19 +164,20 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             // autk-plot draws the plot as it makes it, in the page's colors: the run's, set here, after every wait of
             // the run, since another run may have set its own meanwhile.
             if (colors) setPlotColors(colors());
+            const size = plotSize(spec);
             const plot = new AutkPlot(div, {
                 type: grammarMarkToPlotType(spec.mark),
                 collection: geojson,
                 attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }) },
                 events,
                 ...plotOptions(spec, geojson.features ?? []),
-                ...plotSize(spec),
+                ...size,
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
             });
-            // A plot of width 'auto' follows its element's width from its first drawing until it is destroyed: its run's
-            // follow hands it to AutkGrammar, whose destroy(), and next run(), stop it.
-            if(spec.width === 'auto') follow?.(plot, div);
+            // A plot handed width 'auto' follows its element's width from its first drawing until it is destroyed: its
+            // run's follow hands it to AutkGrammar, whose destroy(), and next run(), stop it. A table is handed none.
+            if(size.width === 'auto') follow?.(plot, div);
             // autk-plot's scatter plot draws every point in its mark color, and colors the points by `color` only when it
             // styles them for a selection: style them once, with nothing selected.
             if(spec.mark === 'scatter' && spec.color !== undefined)

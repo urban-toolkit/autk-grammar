@@ -239,13 +239,17 @@ const BRUSHES = new Set<string>(['brush', 'brushX', 'brushY']);
  * transform from its size, as autk-plot's hexbin does: so a plot of width `'auto'` keeps its brush. Unless its `events`
  * list two kinds of brush: autk-plot draws the brush of the last kind listed, and scales a brush back as a `brush`, else
  * a `brushX`, else a `brushY`, which would place another kind wrongly, or nowhere. Such a plot's brush is cleared.
+ *
+ * A table is handed no width for `'auto'`: it fills its element at any width, so autk-plot would only draw it again at
+ * each new width, rebuilding its rows scrolled back to the first.
  */
 export function plotSize(spec: PlotSpec): PlotSize {
+    const width = spec.mark === 'table' && spec.width === 'auto' ? undefined : spec.width;
     const brushKinds = new Set((spec.events ?? []).filter((event) => BRUSHES.has(event)));
     return {
-        ...(spec.width && { width: spec.width }),
+        ...(width && { width }),
         ...(spec.height && { height: spec.height }),
-        ...(spec.width === 'auto' && brushKinds.size <= 1 && { preserveBrushOnResize: true }),
+        ...(width === 'auto' && brushKinds.size <= 1 && { preserveBrushOnResize: true }),
     };
 }
 

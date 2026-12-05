@@ -1075,6 +1075,30 @@ test("clears, rather than misplaces, the brush of a plot of width 'auto' whose e
     expect(await selection()).toEqual(selected);
 });
 
+test("draws a table of width 'auto' once, filling its element at each width, its rows where they were scrolled to", async ({ page }) => {
+    // A table fills its element at any width. autk-plot drew a table of width 'auto' again at each new width of its
+    // element, which rebuilt its rows scrolled back to the first.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; height: 160px; }' });
+    await runSpec(page, { data: [area, spots], plot: { id: 't', dataRef: 'spots', mark: 'table', axis: ['id'], width: 'auto' } }, 'each');
+    /** The box the table's rows scroll in: whether it is the one first drawn, how far it is scrolled, and its width. */
+    const rows = () => page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>('#plot0 .autk-table-container')!;
+        return { first: box.dataset.first === 'yes', top: box.scrollTop, width: Math.round(box.getBoundingClientRect().width) };
+    });
+    await page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>('#plot0 .autk-table-container')!;
+        box.dataset.first = 'yes';
+        box.scrollTop = 40;
+    });
+    const scrolled = await rows();
+    expect(scrolled).toMatchObject({ first: true, top: 40 });
+
+    // The element widens to 720 pixels: the table fills it, and its rows stay where they were scrolled to.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await rows()).toEqual({ first: true, top: 40, width: scrolled.width + 200 });
+});
+
 test("stops a plot of width 'auto' at destroy(), so it draws nothing over what the page then puts in its element", async ({ page }) => {
     // autk-plot draws a plot of width 'auto' again at each new width of its element, in the first <svg> the element
     // holds, until the plot is destroyed.
