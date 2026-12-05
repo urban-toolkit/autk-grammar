@@ -4,7 +4,7 @@ import type {
     CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec,
     MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
-import type { CameraView, DrawnMark, LayerState, PaneBox, RunSummary, TerrainState } from './app/main';
+import type { CameraView, DrawnMark, LayerState, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
@@ -979,6 +979,585 @@ test('draws each plot in its own target when the plot targets are a list', async
     await runSpec(page, { data: [area, zones], plot: plots }, 'each');
     expect(await svgsIn('plot0')).toBe(1);
     expect(await svgsIn('plot1')).toBe(1);
+});
+
+test("draws a plot of width 'auto' at its element's width and again at each new width, keeping a brush drawn on it", async ({ page }) => {
+    // The plot's element is 520 pixels wide, where autk-plot draws a plot without a width 800 pixels wide.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (width: number | 'auto'): PlotSpec =>
+        ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['brush'], width, height: 300 });
+    const svgWidth = () => page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'));
+    const resize = (width: number) => page.evaluate((w) => { document.getElementById('plot0')!.style.width = `${w}px`; }, width);
+    await runSpec(page, { data: [area, zones], plot: zonesPlot('auto') }, 'each');
+    expect(await svgWidth()).toBe('520');
+
+    // A brush drawn with the mouse over the middle of the drawing area selects the zones there.
+    const overlay = (await page.locator('#plot0 .autkBrush .overlay').boundingBox())!;
+    await page.mouse.move(overlay.x + overlay.width * 0.2, overlay.y + overlay.height * 0.02);
+    await page.mouse.down();
+    await page.mouse.move(overlay.x + overlay.width * 0.8, overlay.y + overlay.height * 0.98, { steps: 8 });
+    await page.mouse.up();
+    /** The brush's rectangle: whether it shows, and its left edge and width as parts of the drawing area's width. */
+    const brush = () => page.evaluate(() => {
+        const area = Number(document.querySelector('#plot0 .autkBrush .overlay')!.getAttribute('width'));
+        const rect = document.querySelector<SVGRectElement>('#plot0 .autkBrush .selection')!;
+        return { area, shown: rect.style.display !== 'none', left: Number(rect.getAttribute('x')) / area, width: Number(rect.getAttribute('width')) / area };
+    });
+    const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection].sort());
+    const brushed = await brush();
+    const selected = await selection();
+    expect(brushed.shown).toBe(true);
+    expect(selected.length).toBeGreaterThan(0);
+
+    // The element grows to 720 pixels: the plot is drawn again at that width, and the brush covers the same part of
+    // the drawing area, so the same zones stay selected. No plot:selection event reports it, since none changed.
+    await page.evaluate(() => {
+        (window as any).selectionEvents = 0;
+        window.grammar.interactions.on('plot:selection', () => { (window as any).selectionEvents += 1; });
+    });
+    await resize(720);
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '720');
+    const widened = await brush();
+    expect(widened.area).toBeGreaterThan(brushed.area);
+    expect(widened.shown).toBe(true);
+    expect(widened.left).toBeCloseTo(brushed.left, 3);
+    expect(widened.width).toBeCloseTo(brushed.width, 3);
+    expect(await selection()).toEqual(selected);
+    expect(await page.evaluate(() => (window as any).selectionEvents)).toBe(0);
+
+    // The element narrows to 400 pixels: the plot is drawn again at that width, narrower than it first was, and the
+    // brush and the selection stay as they were.
+    await resize(400);
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '400');
+    const narrowed = await brush();
+    expect(narrowed.area).toBeLessThan(brushed.area);
+    expect(narrowed.shown).toBe(true);
+    expect(narrowed.left).toBeCloseTo(brushed.left, 3);
+    expect(narrowed.width).toBeCloseTo(brushed.width, 3);
+    expect(await selection()).toEqual(selected);
+    expect(await page.evaluate(() => (window as any).selectionEvents)).toBe(0);
+
+    // A plot of a width in pixels keeps it, whatever the width of its element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
+    expect(await svgWidth()).toBe('400');
+    await resize(640);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await svgWidth()).toBe('400');
+});
+
+test("clears, rather than misplaces, the brush of a plot of width 'auto' whose events list two kinds of brush, at a new width", async ({ page }) => {
+    // autk-plot draws the brush of the last kind events lists, here a brushX, and scaled a brush back to a new width as a
+    // brush, else a brushX: the brushX came back with no position, its rectangle shown at x="NaN".
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    await runSpec(page, {
+        data: [area, zones],
+        plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['brush', 'brushX'], width: 'auto', height: 300 },
+    }, 'each');
+    const overlay = (await page.locator('#plot0 .autkBrush .overlay').boundingBox())!;
+    await page.mouse.move(overlay.x + overlay.width * 0.2, overlay.y + overlay.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(overlay.x + overlay.width * 0.8, overlay.y + overlay.height * 0.5, { steps: 8 });
+    await page.mouse.up();
+    /** Whether the brush's rectangle shows, and where it starts. */
+    const brush = () => page.evaluate(() => {
+        const rect = document.querySelector<SVGRectElement>('#plot0 .autkBrush .selection')!;
+        return { shown: rect.style.display !== 'none', x: rect.getAttribute('x') };
+    });
+    const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection].sort());
+    expect((await brush()).shown).toBe(true);
+    const selected = await selection();
+    expect(selected.length).toBeGreaterThan(0);
+
+    // The element grows to 720 pixels: the plot is drawn again with no brush, and its rows stay selected.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '720');
+    expect((await brush()).shown).toBe(false);
+    expect(await selection()).toEqual(selected);
+});
+
+test("draws a table of width 'auto' once, filling its element at each width, its rows where they were scrolled to", async ({ page }) => {
+    // A table fills its element at any width. autk-plot drew a table of width 'auto' again at each new width of its
+    // element, which rebuilt its rows scrolled back to the first.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; height: 160px; }' });
+    await runSpec(page, { data: [area, spots], plot: { id: 't', dataRef: 'spots', mark: 'table', axis: ['id'], width: 'auto' } }, 'each');
+    /** The box the table's rows scroll in: whether it is the one first drawn, how far it is scrolled, and its width. */
+    const rows = () => page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>('#plot0 .autk-table-container')!;
+        return { first: box.dataset.first === 'yes', top: box.scrollTop, width: Math.round(box.getBoundingClientRect().width) };
+    });
+    await page.evaluate(() => {
+        const box = document.querySelector<HTMLElement>('#plot0 .autk-table-container')!;
+        box.dataset.first = 'yes';
+        box.scrollTop = 40;
+    });
+    const scrolled = await rows();
+    expect(scrolled).toMatchObject({ first: true, top: 40 });
+
+    // The element widens to 720 pixels: the table fills it, and its rows stay where they were scrolled to.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await rows()).toEqual({ first: true, top: 40, width: scrolled.width + 200 });
+});
+
+test("stops a plot of width 'auto' at destroy(), so it draws nothing over what the page then puts in its element", async ({ page }) => {
+    // autk-plot draws a plot of width 'auto' again at each new width of its element, in the first <svg> the element
+    // holds, until the plot is destroyed.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    await runSpec(page, { data: [area, zones], plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width: 'auto', height: 300 } }, 'each');
+    expect(await page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'))).toBe('520');
+
+    // The page destroys the grammar and puts a drawing of its own in the plot's element, which then widens.
+    await page.evaluate(() => {
+        window.grammar.destroy();
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.id = 'other';
+        svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'circle'));
+        document.getElementById('plot0')!.replaceChildren(svg);
+    });
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    // The page's drawing stays as it put it: no plot took it over, emptied it and added its HTML beside it.
+    expect(await page.evaluate(() => {
+        const other = document.getElementById('other')!;
+        return {
+            circles: other.querySelectorAll('circle').length,
+            plotClass: other.classList.contains('autk-plot'),
+            plotHtml: document.querySelectorAll('#plot0 div.autk-registered-html').length,
+        };
+    })).toEqual({ circles: 1, plotClass: false, plotHtml: 0 });
+});
+
+test("leaves the plots drawn at destroy(), and a plot of width 'auto' at its last width as its element widens", async ({ page }) => {
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of the plot each element draws, and how many marks it draws. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) => ({
+        width: document.querySelector(`#${id} svg.autk-plot`)?.getAttribute('width'),
+        marks: document.querySelectorAll(`#${id} .autkMark`).length,
+    })));
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('fixed', 400), zonesPlot('auto', 'auto')] }, 'each');
+    const plots = [{ width: '400', marks: 4 }, { width: '520', marks: 4 }];
+    expect(await drawn()).toEqual(plots);
+
+    // destroy() leaves both plots as they were drawn, and the plot of width 'auto' no longer follows its element.
+    await page.evaluate(() => window.grammar.destroy());
+    expect(await drawn()).toEqual(plots);
+    await page.evaluate(() => { document.getElementById('plot1')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual(plots);
+});
+
+test("stops the last run's plot of width 'auto' before run() checks the next spec, so a spec it refuses leaves the emptied element empty", async ({ page }) => {
+    // A host that keeps one grammar empties the plot elements before each run, as runAgain does. run() refused a spec
+    // before it called destroy(), so the last run's plot of width 'auto' still followed its element, and drew the last
+    // run's rows back in at the element's next width.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (fields: Record<string, unknown>) => plotOf({ dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], height: 300, ...fields });
+    const children = () => page.evaluate(() => document.getElementById('plot0')!.childNodes.length);
+    await runSpec(page, { data: [area, zones], plot: zonesPlot({ id: 'p', width: 'auto' }) }, 'each');
+    expect(await page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'))).toBe('520');
+
+    // The next spec's two plots set different mark colors, which run() refuses before it draws anything.
+    await expect(page.evaluate((spec) => window.runAgain(spec), {
+        data: [area, zones],
+        plot: [zonesPlot({ id: 'a', markColor: '#2ca02c' }), zonesPlot({ id: 'b', markColor: '#1f77b4' })],
+    } as UrbanSpec)).rejects.toThrow('Plots "a" and "b" set different markColor values, "#2ca02c" and "#1f77b4": autk-plot draws every plot of a page in one mark color.');
+    expect(await children()).toBe(0);
+
+    // The element widens: the last run's plot no longer follows it, so the element stays as the host emptied it.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await children()).toBe(0);
+});
+
+test("stops a plot of width 'auto' that a run still loading draws after run() refused a spec, at the width it is drawn at", async ({ page }) => {
+    // run() moves the generation on before it checks a spec, and a spec it refuses calls no destroy(), so a run still
+    // loading then goes on to its end, and each plot of width 'auto' it draws from then on is stopped as soon as it is
+    // drawn (_follow): it stays drawn at that width.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (fields: Record<string, unknown>) => plotOf({ dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], height: 300, ...fields });
+    /** The width of each plot #plot0 holds, and how many marks it draws. */
+    const drawn = () => page.evaluate(() => ({
+        widths: [...document.querySelectorAll('#plot0 svg.autk-plot')].map((svg) => svg.getAttribute('width')),
+        marks: document.querySelectorAll('#plot0 .autkMark').length,
+    }));
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot({ id: 'p', width: 400 }) }, 'each');
+
+    // A run of a plot of width 'auto' starts, and runAgain, which empties the plot's element, runs a spec run() refuses
+    // while that run loads. The run goes on to its end, and draws its plot.
+    const loading: UrbanSpec = { data: [area, zones], plot: zonesPlot({ id: 'p', width: 'auto' }) };
+    const refused: UrbanSpec = { data: [area, zones], plot: [zonesPlot({ id: 'a', markColor: '#2ca02c' }), zonesPlot({ id: 'b', markColor: '#1f77b4' })] };
+    expect(await page.evaluate(([first, second]) => {
+        const runs = [window.grammar.run(first), window.runAgain(second)];
+        return Promise.all(runs.map((run) => run.then(() => null, (error: Error) => error.message)));
+    }, [loading, refused] as const)).toEqual([null, 'Plots "a" and "b" set different markColor values, "#2ca02c" and "#1f77b4": autk-plot draws every plot of a page in one mark color.']);
+    expect(await drawn()).toEqual({ widths: ['520'], marks: 4 });
+
+    // The element widens, and the plot stays at the width it was drawn at.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual({ widths: ['520'], marks: 4 });
+});
+
+test("draws only the next run's plots in the elements of the last run's plots of width 'auto' as they widen", async ({ page }) => {
+    // The next run stops the last run's plots of width 'auto', as destroy() does. runAgain empties the plot elements and
+    // runs a spec on the same grammar, as a host that keeps one does.
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of each plot each element holds. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) =>
+        [...document.querySelectorAll(`#${id} svg.autk-plot`)].map((svg) => svg.getAttribute('width'))));
+    const widenTo = async (width: number) => {
+        await page.evaluate((w) => { for (const id of ['plot0', 'plot1']) document.getElementById(id)!.style.width = `${w}px`; }, width);
+        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
+    const runAgain = (spec: UrbanSpec) => page.evaluate((s) => window.runAgain(s), spec);
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('a', 'auto'), zonesPlot('b', 'auto')] }, 'each');
+    expect(await drawn()).toEqual([['520'], ['520']]);
+
+    // The next run draws one plot, 400 pixels wide, in #plot0, and none in #plot1.
+    await runAgain({ data: [area, zones], plot: zonesPlot('c', 400) });
+    expect(await drawn()).toEqual([['400'], []]);
+    await widenTo(720);
+    expect(await drawn()).toEqual([['400'], []]);
+
+    // A plot of width 'auto' in #plot0 again, then a run that draws no plot.
+    await runAgain({ data: [area, zones], plot: zonesPlot('d', 'auto') });
+    expect(await drawn()).toEqual([['720'], []]);
+    await runAgain({ data: [area, zones] });
+    expect(await drawn()).toEqual([[], []]);
+    await widenTo(900);
+    expect(await drawn()).toEqual([[], []]);
+});
+
+test("draws no plot of a run still loading at destroy(), so none of width 'auto' follows its element, and ends the run", async ({ page }) => {
+    // A run draws its plots once its tables have loaded. destroy() stopped only the plots drawn before it, so a plot of
+    // width 'auto' drawn after it followed its element, and the run then failed reading the engine destroy() let go. The
+    // run then drew its plot and stopped it at once; now it draws none.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (width: number | 'auto'): PlotSpec =>
+        ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    const svgWidths = () => page.evaluate(() => [...document.querySelectorAll('#plot0 svg.autk-plot')].map((svg) => svg.getAttribute('width')));
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
+
+    // The page empties the plot's element, runs a spec whose plot has width 'auto' on the same grammar, and destroys the
+    // grammar while the run loads its tables. The run draws no plot, sets no data, and ends.
+    expect(await page.evaluate(async (spec) => {
+        document.getElementById('plot0')!.replaceChildren();
+        const running = window.grammar.run(spec);
+        window.grammar.destroy();
+        await running;
+        return { marks: document.querySelectorAll('#plot0 .autkMark').length, tables: Object.keys(window.grammar.data) };
+    }, { data: [area, zones], plot: zonesPlot('auto') } as UrbanSpec)).toEqual({ marks: 0, tables: [] });
+    expect(await svgWidths()).toEqual([]);
+
+    // The element widens, and stays empty.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await svgWidths()).toEqual([]);
+});
+
+test("destroys the map a run was loading at destroy(), so it leaves nothing on the page", async ({ page }) => {
+    // A map a run still loading at destroy() made went on loading, joined the grammar's maps, which destroy() had emptied,
+    // and stayed on the page, with its controls, its event handlers and its GPU buffers, until the next destroy().
+    const spec: UrbanSpec = { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } };
+    // A first run makes the grammar and its canvas.
+    await runSpec(page, spec);
+
+    // A run of the same spec on the same grammar makes its map, which the page holds as it starts, destroys the grammar,
+    // and lets the map go on.
+    expect(await page.evaluate(async (s) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(s).then(() => null, (error: Error) => error.message);
+        await Promise.race([hold.reached, running]);
+        window.grammar.destroy();
+        hold.release();
+        return {
+            run: await running,
+            maps: window.grammar.maps.length,
+            controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
+        };
+    }, spec)).toEqual({ run: null, maps: 0, controls: 0 });
+});
+
+test("makes and draws nothing more for a run the next run let go as it loaded, so the next run's map, plot and links stay its own", async ({ page }) => {
+    // A run still loading as the next run started went on once its tables had loaded: it made its map on the same canvas
+    // and put it in place of the next run's in grammar.maps, drew its plot over the next run's and put its rows in their
+    // place, and linked its plot, by its mapRef, to the next run's layer as well as to its own.
+    const spec = (rows: DataSourceSpec): UrbanSpec => ({
+        data: [area, rows],
+        map: { layerRefs: [{ dataRef: 'zones' }] },
+        plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click'], mapRef: 'zones' },
+    });
+    // Both runs draw a table named zones: the first's values are 0, 10, 20 and 30, the second's 0, 20, 40 and 60. The
+    // first run is held at its last source until the second has run.
+    const outcome = await page.evaluate(([first, second]) => window.runPastAnother(first, second, 'p'),
+        [spec(squares('zones', 40.75)), spec(squares('zones', 40.75, 20))] as const);
+    expect(outcome).toEqual({ firstRun: null, secondMap: true, secondCollection: true, addedHandlers: 0 });
+    expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
+});
+
+test("keeps the next run's map drawn on the canvas where a map of a run it let go ends its load", async ({ page }) => {
+    // A run let go destroys the map it was loading once the map has loaded, or failed to. autk-map's destroy()
+    // unconfigures the WebGPU context of the canvas, which every map on the canvas shares, and only a resize of the window
+    // configures it again, so the next run's map on the canvas drew nothing more: its canvas read back blank.
+    const spec = (...dataRefs: string[]): UrbanSpec => ({
+        data: [area, zones],
+        map: { layerRefs: dataRefs.map((dataRef) => ({ dataRef, color: '#d62728' })) },
+    });
+    type Held = { held: Record<string, { hold: MapInitHold; run: Promise<string | null> }>; requested: number };
+    /** Runs `s` on the grammar as `name`, without waiting for it, and waits until its map waits in `init()` at `at`. */
+    const startHeld = (name: string, s: UrbanSpec, at?: 'start' | 'end') => page.evaluate(async ([n, run, where]) => {
+        const pending = window as unknown as Held;
+        const hold = window.holdNextMapInit(where);
+        pending.held = { ...pending.held, [n]: { hold, run: window.grammar.run(run).then(() => null, (error: Error) => error.message) } };
+        await Promise.race([hold.reached, pending.held[n].run]);
+    }, [name, s, at] as const);
+    /** Lets the map of the run `name` go on, and waits for the run's end: null, or its error's message. */
+    const release = (name: string) => page.evaluate((n) => {
+        const { hold, run } = (window as unknown as Held).held[n];
+        hold.release();
+        return run;
+    }, name);
+    /** autk-map's controls on the page, each map's own: by id, which names the map's controls, or by class. */
+    const controls = () => page.evaluate(() =>
+        [...document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]')]
+            .map((element) => element.id || element.className));
+    const runAgain = (s: UrbanSpec) => page.evaluate((run) => window.runAgain(run), s);
+    // A first run makes the grammar and its canvas.
+    await runSpec(page, spec('zones'));
+
+    // A run is let go as its map waits at the start of its init(), and the next run draws its map on the same canvas.
+    await startHeld('loaded', spec('zones'));
+    await runAgain(spec('zones'));
+    expect(await drawnPixels(page, "the next run's map")).toBeGreaterThan(0);
+    const nextControls = await controls();
+    // Counts the frames the next run's map asks for from here.
+    await page.evaluate(() => {
+        const map = window.grammar.maps[0];
+        const own = map.requestRender.bind(map);
+        (window as unknown as Held).requested = 0;
+        map.requestRender = () => {
+            (window as unknown as Held).requested += 1;
+            own();
+        };
+    });
+    // The first map then loads, and is destroyed. The next run's map draws again, and asks for that frame itself: the
+    // count is read first, since readMap, which drawnPixels calls, asks the map for a frame too.
+    expect(await release('loaded')).toBeNull();
+    const requested = await page.evaluate(() => (window as unknown as Held).requested);
+    expect(await drawnPixels(page, "the next run's map, once the map of the run let go is destroyed")).toBeGreaterThan(0);
+    expect(requested, "frames the next run's map asked for as the first map was destroyed").toBeGreaterThan(0);
+    // The first map's controls went with it.
+    expect(await controls()).toEqual(nextControls);
+    expect(await page.evaluate(() => window.grammar.maps.length)).toBe(1);
+
+    // The same, with a map of the run let go whose layers fail to load, which is destroyed as it fails. How that run's
+    // run() ends is another test's.
+    await startHeld('failing', spec('zones', 'nowhere'));
+    await runAgain(spec('zones'));
+    const failedNextControls = await controls();
+    await release('failing');
+    expect(await drawnPixels(page, "the next run's map, once the failed map of the run let go is destroyed")).toBeGreaterThan(0);
+    expect(await controls()).toEqual(failedNextControls);
+
+    // A run is let go as its map waits at the start of its init(), and the next run's map waits at the end of its own,
+    // which configured the canvas's context and drew a first frame. The first map loads, and is destroyed while the next
+    // one waits; then the next one loads, and is drawn.
+    await startHeld('letGo', spec('zones'));
+    await startHeld('next', spec('zones'), 'end');
+    const loadingNextControls = await controls();
+    expect(await release('letGo')).toBeNull();
+    expect(await release('next')).toBeNull();
+    expect(await drawnPixels(page, "the next run's map, loaded once the map of the run let go was destroyed")).toBeGreaterThan(0);
+    expect(await controls()).toEqual(loadingNextControls);
+});
+
+test("switches no workspace of the database of a run let go, which a host may share or have closed", async ({ page }) => {
+    // A run let go as its map loaded went on to its end, and there switched its database back to the default workspace.
+    const west = (source: DataSourceSpec) => ({ ...source, workspace: 'west' }) as DataSourceSpec;
+    const spec: UrbanSpec = { data: [west(area), west(zones)], map: { workspace: 'west', layerRefs: [{ dataRef: 'zones' }] } };
+    // A first run makes the grammar, whose host's data adapter hands each run a database of the page's own, hostDb.
+    await page.evaluate((s) => window.runWrapped(s), spec);
+
+    // A run of the spec is let go as its map, in the workspace west, waits in its init(), and then goes on to its end.
+    expect(await page.evaluate(async (s) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(s).then(() => null, (error: Error) => error.message);
+        await Promise.race([hold.reached, running]);
+        window.grammar.destroy();
+        hold.release();
+        return { run: await running, workspace: window.hostDb?.getCurrentWorkspace() };
+    }, spec)).toEqual({ run: null, workspace: 'west' });
+});
+
+test("resolves the run() of a run let go though the step it had under way then fails", async ({ page }) => {
+    // A run let go ended at its next source or pass, or before its next view, and its run() resolved; but when the step it
+    // had under way failed on its own, here the load of its map's layers, its run() rejected with that step's error.
+    await runSpec(page, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
+    expect(await page.evaluate(async (spec) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+        // The map was made, and waits in its init(), so its layers fail to load after the run is let go.
+        const held = await Promise.race([hold.reached.then(() => true), running.then(() => false)]);
+        window.grammar.destroy();
+        hold.release();
+        return { held, run: await running };
+    }, { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }, { dataRef: 'nowhere' }] } } as UrbanSpec)).toEqual({ held: true, run: null });
+});
+
+test("keeps what a run let go loads or computes out of the next run's caches, so the next run's plot and data are its own", async ({ page }) => {
+    // destroy() emptied the grammar's caches, which a run it let go went on writing in: the GeoJSON source it was
+    // loading put its table there once it came, and its pass then ran and put its result there, so the next run's plot
+    // and data of a table of the same name gave the first run's rows.
+    const plot: PlotSpec = { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'] };
+    /** A GeoJSON source of `source`'s rows, which the page asks for at `/held/<name>.geojson` and gets on `release()`. */
+    const held = async (name: string, source: DataSourceSpec) => {
+        let release = () => {};
+        let asked = () => {};
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        const requested = new Promise<void>((resolve) => { asked = resolve; });
+        await page.route(`**/held/${name}.geojson`, async (route) => {
+            asked();
+            await released;
+            await route.fulfill({ json: (source as unknown as { geojsonObject: unknown }).geojsonObject });
+        });
+        const { outputTableName } = source as { outputTableName: string };
+        const url = { type: 'geojson', outputTableName, geojsonFileUrl: `/held/${name}.geojson` } as DataSourceSpec;
+        return { url, requested, release };
+    };
+    // The first run's zones are valued 0, 10, 20 and 30, and a pass clusters them in place once they come. The second
+    // run's zones, which it loads at once, are valued 0, 20, 40 and 60, and its blocks come last.
+    const firstZones = await held('first-zones', zones);
+    const secondBlocks = await held('second-blocks', blocks);
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot }, 'each');
+
+    type Pending = { firstRun?: Promise<string | null>; secondRun?: Promise<string | null> };
+    // The page empties the plot's element and runs the first spec, which waits for its zones.
+    await page.evaluate((spec) => {
+        document.getElementById('plot0')!.replaceChildren();
+        (window as unknown as Pending).firstRun = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+    }, { data: [area, firstZones.url], compute: [{ type: 'clusters', dataRef: 'zones', outputColumnName: 'block' }], plot } as UrbanSpec);
+    await firstZones.requested;
+    // The second spec, on the same grammar, loads its zones, and waits for its blocks.
+    await page.evaluate((spec) => {
+        (window as unknown as Pending).secondRun = window.grammar.run(spec).then(() => null, (error: Error) => error.message);
+    }, { data: [area, squares('zones', 40.75, 20), secondBlocks.url], plot } as UrbanSpec);
+    await secondBlocks.requested;
+    // The first run's zones come, and it ends; then the second run's blocks come, and it draws its plot.
+    firstZones.release();
+    expect(await page.evaluate(() => (window as unknown as Pending).firstRun)).toBeNull();
+    secondBlocks.release();
+    expect(await page.evaluate(() => (window as unknown as Pending).secondRun)).toBeNull();
+    expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
+    expect(await page.evaluate(async () => (await window.grammar.data.zones).features.map((feature) => feature.properties?.v as number)
+        .sort((a, b) => a - b))).toEqual([0, 20, 40, 60]);
+});
+
+test("draws no plot of a run the next run let go as it loaded, so none of width 'auto' stays in an element the next run leaves alone", async ({ page }) => {
+    // A run let go went on loading, then drew its plots, and a plot of width 'auto' of it, though stopped at once, stayed
+    // drawn in an element the next run drew nothing in.
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of each plot each element holds. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) =>
+        [...document.querySelectorAll(`#${id} svg.autk-plot`)].map((svg) => svg.getAttribute('width'))));
+    // A first run makes the grammar and its two plot elements.
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('a', 400), zonesPlot('b', 400)] }, 'each');
+
+    // The page empties the plot elements and runs a spec of two plots, the second of width 'auto' in #plot1, without
+    // waiting for it, then a spec of one plot on the same grammar, which lets the first run go as it loads.
+    const first: UrbanSpec = { data: [area, zones], plot: [zonesPlot('a', 400), zonesPlot('b', 'auto')] };
+    const second: UrbanSpec = { data: [area, zones], plot: zonesPlot('c', 300) };
+    expect(await page.evaluate(([one, two]) => {
+        document.querySelectorAll('#stage [id^="plot"]').forEach((element) => element.replaceChildren());
+        const runs = [window.grammar.run(one), window.grammar.run(two)];
+        return Promise.all(runs.map((run) => run.then(() => null, (error: Error) => error.message)));
+    }, [first, second] as const)).toEqual([null, null]);
+    expect(await drawn()).toEqual([['300'], []]);
+
+    // The elements widen, and nothing is drawn in #plot1.
+    await page.evaluate(() => { for (const id of ['plot0', 'plot1']) document.getElementById(id)!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual([['300'], []]);
+});
+
+test('removes the links between plots and maps at destroy(), so a click on a plot left drawn reaches no map', async ({ page }) => {
+    // A link's handlers stayed on its plot, which destroy() leaves drawn: a click on the plot then set a selection on the
+    // destroyed map.
+    await runSpec(page, {
+        data: [area, zones],
+        map: { id: 'm', layerRefs: [{ dataRef: 'zones', title: 'Zones' }] },
+        plot: [
+            { id: 'byRef', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click'], mapRef: 'zones' },
+            { id: 'byLink', dataRef: 'zones', mark: 'scatter', axis: ['v', 'id'], events: ['click'] },
+        ],
+        links: [{ source: 'byLink', target: 'm' }],
+    }, 'each');
+    // Counts the selections set on the map.
+    await page.evaluate(() => {
+        const map = window.grammar.maps[0] as unknown as { setSelection: (...args: unknown[]) => unknown };
+        const own = map.setSelection.bind(map);
+        (window as any).mapSelections = 0;
+        map.setSelection = (...args: unknown[]) => { (window as any).mapSelections += 1; return own(...args); };
+    });
+    const click = (target: string) => page.evaluate((id) => { document.querySelector(`#${id} .autkMark`)!.dispatchEvent(new MouseEvent('click')); }, target);
+    const selections = () => page.evaluate(() => (window as any).mapSelections);
+
+    // A click on either plot sets a selection on the map: the first plot is linked by its mapRef, the second by links.
+    await click('plot0');
+    await click('plot1');
+    expect(await selections()).toBe(2);
+
+    // After destroy() both plots stay drawn, and a click on them reaches the map no more.
+    await page.evaluate(() => window.grammar.destroy());
+    expect(await page.evaluate(() => [...document.querySelectorAll('#plot0 .autkMark, #plot1 .autkMark')].length)).toBe(8);
+    await click('plot0');
+    await click('plot1');
+    expect(await selections()).toBe(2);
+});
+
+test("keeps the element of a plot of width 'auto', and each box in it, scrolled where it was as destroy() stops the plot, at once", async ({ page }) => {
+    // destroy() stops such a plot with autk-plot's destroy(), which empties the plot's element, and then puts back what the
+    // element held. A box taken out of the page and put back starts at its top. On a page that scrolls the boxes
+    // smoothly, destroy() scrolled such a box back over the next frames, and before those it was still at its top.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; height: 200px; overflow: auto; }' });
+    await runSpec(page, { data: [area, zones], plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width: 'auto', height: 300 } }, 'each');
+    // The page keeps a box of notes in the plot's element, under the plot, scrolled down and to the right, and scrolls the
+    // element down, past the top of the plot.
+    type Scrolled = { scrolled: () => { element: number[]; notes: number[]; parent?: string; plots: number } };
+    await page.evaluate(() => {
+        const element = document.getElementById('plot0')!;
+        const box = document.createElement('div');
+        box.id = 'notes';
+        Object.assign(box.style, { width: '200px', height: '60px', overflow: 'auto', whiteSpace: 'pre', font: '12px monospace' });
+        box.textContent = Array.from({ length: 30 }, (_, line) => `note ${line} `.repeat(12)).join('\n');
+        element.append(box);
+        box.scrollTop = 120;
+        box.scrollLeft = 80;
+        element.scrollTop = 100;
+        (window as unknown as Scrolled).scrolled = () => ({
+            element: [element.scrollTop, element.scrollLeft],
+            notes: [box.scrollTop, box.scrollLeft],
+            parent: box.parentElement?.id,
+            plots: element.querySelectorAll('svg.autk-plot').length,
+        });
+    });
+    const where = { element: [100, 0], notes: [120, 80], parent: 'plot0', plots: 1 };
+    expect(await page.evaluate(() => (window as unknown as Scrolled).scrolled())).toEqual(where);
+
+    // From here on the page scrolls both smoothly. They are read before the next frame.
+    await page.addStyleTag({ content: '#plot0, #notes { scroll-behavior: smooth; }' });
+    expect(await page.evaluate(() => {
+        window.grammar.destroy();
+        return (window as unknown as Scrolled).scrolled();
+    })).toEqual(where);
 });
 
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {

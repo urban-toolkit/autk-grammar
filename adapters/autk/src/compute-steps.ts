@@ -6,18 +6,38 @@ import { createComputeAdapter } from './adapters/compute';
 import type { ComputeCache, ComputeLayerTypes, GeoJsonCache, Targets } from './types';
 import { tableKey } from './workspace';
 
+/** The caches a data adapter and a compute adapter share (see {@link wiredAdapters}). */
+export interface WiredCaches {
+    sources: GeoJsonCache;
+    cache: ComputeCache;
+    types: ComputeLayerTypes;
+}
+
 /**
- * The data adapter and the compute adapter of one run, sharing its caches: the data adapter puts each GeoJSON table in
- * `sources`, from which a compute pass reads a `fromFeature` table, and takes each table a source writes out of `cache`
- * and `types`, in which the compute adapter keeps each pass's result and the layer type of each table a pass wrote under
- * its own name. `AutkGrammar` wires its adapters with it, and so does {@link createComputeSteps}.
+ * The data adapter and the compute adapter of a run, sharing its caches, which `caches` gives: the data adapter puts
+ * each GeoJSON table in `sources`, from which a compute pass reads a `fromFeature` table, and takes each table a source
+ * writes out of `cache` and `types`, in which the compute adapter keeps each pass's result and the layer type of each
+ * table a pass wrote under its own name. Each call reads the caches as it starts, and works in them to its end:
+ * `AutkGrammar.destroy`, which each run calls as it starts, puts new caches in place of the last run's, and a call of
+ * that run still running then writes into that run's. `AutkGrammar` wires its adapters with it, and so does
+ * {@link createComputeSteps}, whose caches stay.
  */
-export function wiredAdapters(
-    targets: Targets | undefined, sources: GeoJsonCache, cache: ComputeCache, types: ComputeLayerTypes,
-): { data: Required<DataAdapter>; compute: ComputeAdapter } {
+export function wiredAdapters(targets: Targets | undefined, caches: () => WiredCaches): { data: Required<DataAdapter>; compute: ComputeAdapter } {
+    const data = () => {
+        const { sources, cache, types } = caches();
+        return createDataAdapter(targets, sources, cache, types);
+    };
     return {
-        data: createDataAdapter(targets, sources, cache, types),
-        compute: createComputeAdapter(cache, types, sources),
+        data: {
+            resolveWorkspaces: (context, workspaces) => data().resolveWorkspaces(context, workspaces),
+            resolveSource: (context, source) => data().resolveSource(context, source),
+        },
+        compute: {
+            resolveCompute: (context, pass) => {
+                const { sources, cache, types } = caches();
+                return createComputeAdapter(cache, types, sources).resolveCompute(context, pass);
+            },
+        },
     };
 }
 
@@ -95,7 +115,7 @@ export function createComputeSteps(): ComputeSteps {
     const sources: GeoJsonCache = new Map();
     const cache: ComputeCache = new Map();
     const types: ComputeLayerTypes = new Map();
-    const { data, compute } = wiredAdapters(undefined, sources, cache, types);
+    const { data, compute } = wiredAdapters(undefined, () => ({ sources, cache, types }));
     return {
         async resolveWorkspaces(db: AutkDb, workspaces: WorkspaceSpec[]): Promise<AutkDb> {
             await data.resolveWorkspaces(hostDb(db, 'resolveWorkspaces'), workspaces);

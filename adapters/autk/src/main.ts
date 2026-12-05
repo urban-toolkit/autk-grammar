@@ -1,13 +1,15 @@
-import { DataAdapter, MapAdapter, PlotAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
+import { DataAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, WorkspaceSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
 import { AutkDb, DEFAULT_WORKSPACE_CRS } from "@urban-toolkit/autk-db";
 import { MapEvent } from "@urban-toolkit/autk-map";
 import type { AutkMap } from "@urban-toolkit/autk-map";
 import type { MapEventData } from "@urban-toolkit/autk-map";
 import { PlotEvent } from "@urban-toolkit/autk-plot";
-import type { PlotEventData } from "@urban-toolkit/autk-plot";
+import type { AutkPlot, PlotEventData } from "@urban-toolkit/autk-plot";
 import { FeatureCollection } from "geojson";
 import { createMapAdapter } from "./adapters/map";
-import { createPlotAdapter, linkPlotToLayer, setPlotColors } from "./adapters/plot";
+import type { AutkMapAdapter } from "./adapters/map";
+import { createPlotAdapter, linkPlotToLayer, setPlotColors, stopFollowing } from "./adapters/plot";
+import type { AutkPlotAdapter } from "./adapters/plot";
 import { checkPlotKeys, plotColorsOf, plotKey } from "./plot-options";
 import type { PlotColors } from "./plot-options";
 import { layerIdOf, shownPicks } from "./adapters/map";
@@ -17,7 +19,7 @@ import { tourOf } from "./camera";
 import type { CameraTour } from "./camera";
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache, ComputeLayerTypes, GrammarEventEmitter } from "./types";
 import type { AutkGrammarOptions, GrammarMapLayer, GrammarPlotSelectionEvent, MapId } from "./types";
-import { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
+import { AutoPlots, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
 import { translateIds } from "./rows";
 
 function asList<T>(value: T[] | T | undefined): T[] {
@@ -63,23 +65,80 @@ function hostComputeAdapter(adapter: ComputeAdapter | undefined): ComputeAdapter
     return adapter;
 }
 
+/** Ends a run `AutkGrammar` let go at its next source or pass (see {@link whileLive}), which its `run` catches. */
+class RunLetGo extends Error {}
+
+/**
+ * The data and compute adapters of a run's engine: `data` and `compute`, the grammar's own or a host's around them,
+ * which each call reaches while the run is live. A call of a run `AutkGrammar` let go throws `RunLetGo` instead, and so
+ * ends the run: the source or the pass would write into the grammar's caches, which are the next run's.
+ */
+function whileLive(data: DataAdapter, compute: ComputeAdapter, live: () => boolean): { db: DataAdapter; compute: ComputeAdapter } {
+    const goOn = () => {
+        if (!live()) throw new RunLetGo('destroy(), or the next run, let this run go.');
+    };
+    return {
+        db: {
+            resolveSource: async (context, source) => {
+                goOn();
+                return data.resolveSource(context, source);
+            },
+            // The engine sets up no workspaces with an adapter without the call, as before.
+            ...(data.resolveWorkspaces && {
+                resolveWorkspaces: async (context: unknown, workspaces: WorkspaceSpec[]) => {
+                    goOn();
+                    return data.resolveWorkspaces!(context, workspaces);
+                },
+            }),
+        },
+        compute: {
+            resolveCompute: async (context, pass) => {
+                goOn();
+                return compute.resolveCompute(context, pass);
+            },
+        },
+    };
+}
+
 export class AutkGrammar {
     private dataAdapter?: DataAdapter;
-    private mapAdapter?: MapAdapter;
-    private plotAdapter?: PlotAdapter;
+    private mapAdapter?: AutkMapAdapter;
+    private plotAdapter?: AutkPlotAdapter;
     private computeAdapter?: ComputeAdapter;
     private grammarEngine?: IEngine;
+    /**
+     * The last run's caches: `_computeCache`, `_computeTypes`, `_exports` and `_geojsonCache`. `destroy` puts new ones in
+     * their place rather than emptying them, and each call of an adapter reads them as it starts, so a call of a run let
+     * go writes into that run's, which no later run reads.
+     */
     private _computeCache: ComputeCache = new Map();
     private _computeTypes: ComputeLayerTypes = new Map();
     private _data: Record<string, Promise<FeatureCollection>> = {};
     private _layers: DrawnLayers = [];
     private _maps: AutkMap[] = [];
     private _plotRegistry: PlotRegistry = new Map();
-    private _fwdCleanups: Array<() => void> = [];
+    /**
+     * Removes the handlers the last run added, which `destroy` calls: the links between its plots and its maps' layers,
+     * and its forwarding to `interactions`.
+     */
+    private readonly _handlerCleanups: Array<() => void> = [];
     private _plotLinks: PlotLinks = new Map();
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
     private _plotCollections: PlotCollections = new Map();
+    /**
+     * Each plot of width 'auto' of the last run, with the element whose width it follows until the next run, or
+     * `destroy`, stops it.
+     */
+    private _autoPlots: AutoPlots = new Map();
+    /**
+     * Counts each stop of the plots of width 'auto' (`_stopAutoPlots`): at each `destroy`, and as each run starts. A run
+     * draws its plots for the count its own `destroy` left: a plot of width 'auto' it draws once the count has moved on
+     * is stopped as soon as it is drawn. The count moves on without a `destroy` when `run` refuses a spec: a run still
+     * loading then stays live and goes on to its end, but each plot of width 'auto' it draws from then on stays at the
+     * width it is drawn at, and those it drew before at their last.
+     */
+    private _generation = 0;
     private _exports: LayerExports = new Map();
     /** Each GeoJSON table a run loaded and each table a join wrote, which its plots read before the database. */
     private _geojsonCache: GeoJsonCache = new Map();
@@ -96,11 +155,21 @@ export class AutkGrammar {
      */
     constructor(targets?: Targets, options?: AutkGrammarOptions) {
         // The data and compute adapters share the run's caches as a host's compute steps share theirs (createComputeSteps).
-        const { data, compute } = wiredAdapters(targets, this._geojsonCache, this._computeCache, this._computeTypes);
+        // Each call takes the caches the grammar holds as it starts, so one that outlives its run keeps to its run's.
+        const { data, compute } = wiredAdapters(targets, () => ({ sources: this._geojsonCache, cache: this._computeCache, types: this._computeTypes }));
         this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
-        this.mapAdapter = createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports);
-        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors);
+        // So does each map and each plot: its adapter is made on the caches as its call starts.
+        this.mapAdapter = {
+            resolveMap: (context, spec, index, live) =>
+                createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports)
+                    .resolveMap(context, spec, index, live),
+        };
+        this.plotAdapter = {
+            resolvePlot: (context, spec, index, follow, live) =>
+                createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._handlerCleanups)
+                    .resolvePlot(context, spec, index, follow, live),
+        };
     }
 
     /**
@@ -200,13 +269,23 @@ export class AutkGrammar {
     /**
      * Releases what the last run created: every map (its layers' GPU buffers, its textures, its canvas context, the
      * controls it adds to the page and its event handlers) and the grammar's own registries, caches and event
-     * forwarding. autk-map's maps share one GPU device, which stays for the maps of the next run. Call it before the
-     * page or the container goes away; `run` calls it before it starts, so running a new spec on the same instance
-     * does not leak the maps of the old one.
+     * forwarding, removes the handlers that link its plots to its maps, and stops each plot of width `'auto'` following
+     * its element's width. The plots stay drawn as they are until the next run draws in their elements, and a selection
+     * in one no longer reaches a map. autk-map's maps share one GPU device, which stays for the maps of
+     * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
+     * new spec on the same instance does not leak the maps of the old one. `run` stops the plots of width `'auto'`
+     * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading at
+     * `destroy`, which the next run calls once it takes its spec, loads no source, runs no pass, makes no map and draws
+     * no plot from then on, and destroys a map it was loading; its `run` resolves without setting `data` or
+     * `workspaceCrs`, and without switching its database back to the default workspace unless that switch was already
+     * under way, so a host that keeps the run's database finds it in the workspace the run's last step left current.
+     * A source or a pass of the grammar's own adapters already under way ends in that run's caches, since `destroy`
+     * puts new ones in their place.
      */
     destroy(): void {
-        for (const cleanup of this._fwdCleanups) cleanup();
-        this._fwdCleanups = [];
+        // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
+        this._stopAutoPlots();
+        for (const cleanup of this._handlerCleanups.splice(0)) cleanup();
         for (const map of this._maps) {
             tourOf(map)?.stop();
             map.destroy();
@@ -217,16 +296,41 @@ export class AutkGrammar {
         this._plotLinks.clear();
         this._plotRows.clear();
         this._plotCollections.clear();
-        this._exports.clear();
-        this._geojsonCache.clear();
-        this._computeCache.clear();
-        this._computeTypes.clear();
+        // New caches, not emptied ones: a source, a pass, a map or a plot of the last run still under way works in its own.
+        this._exports = new Map();
+        this._geojsonCache = new Map();
+        this._computeCache = new Map();
+        this._computeTypes = new Map();
         this.grammarEngine = undefined;
         this._data = {};
         this._workspaceCrs = undefined;
     }
 
+    /**
+     * Stops each plot of width 'auto' of the last run following its element's width, and leaves it drawn, as every plot
+     * stays (see {@link stopFollowing}). A plot of a width in pixels never follows its element, so it is left as it is.
+     * Counts one more generation, so a plot of width 'auto' that a run still loading draws from now on is stopped too.
+     */
+    private _stopAutoPlots(): void {
+        this._generation += 1;
+        for (const [plot, element] of this._autoPlots) stopFollowing(plot, element);
+        this._autoPlots.clear();
+    }
+
+    /**
+     * Takes a plot of width 'auto' that the run of `generation` drew, which follows its element until the next run, or
+     * `destroy`, stops it. A plot a run draws for an older generation is stopped at once, and stays drawn.
+     */
+    private _follow(plot: AutkPlot, element: HTMLElement, generation: number): void {
+        if (generation === this._generation) this._autoPlots.set(plot, element);
+        else stopFollowing(plot, element);
+    }
+
     async run(spec: UrbanSpec) {
+        // Before the checks below can refuse the spec: a host may have emptied the plots' elements for this run, and a
+        // plot still following its element would draw the last run's rows back in as it widens.
+        this._stopAutoPlots();
+
         if(!this.dataAdapter)
             throw new Error('Database adapter not initialized. Please call the constructor first.');
 
@@ -244,28 +348,56 @@ export class AutkGrammar {
         const plotColors = plotColorsOf(asList(spec.plot));
 
         this.destroy();
+        // The generation this run draws its plots for, until destroy(), or the next run, moves it on.
+        const generation = this._generation;
+        const mapAdapter = this.mapAdapter;
+        const plotAdapter = this.plotAdapter;
         // autk-plot keeps one mark color and one highlight color for the page, which a plot reads as it draws. The plot
         // adapter sets the run's just before it draws each plot (setPlotColors), so a run that draws no plot, or fails
         // before it draws one, leaves them as they are.
         this._plotColors = plotColors;
 
-        this.grammarEngine = createEngine({
+        // Whether the grammar still runs this run: destroy(), which the next run calls too, lets it go. A spec run()
+        // refuses calls no destroy(), so a run still loading then stays live.
+        const live = () => this.grammarEngine === engine;
+        const engine = createEngine({
             spec,
             adapters: {
-                db: this.dataAdapter,
-                map: this.mapAdapter,
-                plot: this.plotAdapter,
-                compute: this.computeAdapter
+                // A run that was let go loads no more sources and runs no more passes: they would work in the next
+                // run's caches.
+                ...whileLive(this.dataAdapter, this.computeAdapter, live),
+                // Nor does it make a map or draw a plot: the next run's are in their place.
+                map: { resolveMap: (context, map, index) => mapAdapter.resolveMap(context as AutkDb | undefined, map, index, live) },
+                // Each plot of width 'auto' this run draws follows its element, unless the generation has moved on
+                // before it is drawn (_follow).
+                plot: {
+                    resolvePlot: (context, plot, index) =>
+                        plotAdapter.resolvePlot(context, plot, index, (drawn, element) => this._follow(drawn, element, generation), live),
+                },
             }
         });
+        this.grammarEngine = engine;
 
-        await this.grammarEngine.run();
-        const db = this.grammarEngine.context as AutkDb | undefined;
-        // Leave the database in the default workspace, whose tables `data` lists, in the CRS `workspaceCrs` gives.
-        if (db) {
-            await enterWorkspace(db);
-            this._workspaceCrs = db.getWorkspaceConfiguration().crs;
+        let db: AutkDb | undefined;
+        try {
+            await engine.run();
+            // destroy(), or a later run, let this run go while it ran: they released what it made, and from then on it
+            // made no map and drew no plot, so it sets up nothing more on the grammar. Nor does it switch the workspace of
+            // its database, which a host may share, or have closed once the run was let go.
+            if (!live()) return;
+            db = engine.context as AutkDb | undefined;
+            // Leave the database in the default workspace, whose tables `data` lists, in the CRS `workspaceCrs` gives.
+            if (db) await enterWorkspace(db);
+        } catch (error) {
+            // destroy(), or a later run, let this run go: it ends at its next source or pass (whileLive). A step it had
+            // under way can still fail on its own, such as a source, a pass, a map's load or the switch of its database's
+            // workspace, but its error is that of a run the host let go, so its run() resolves all the same.
+            if (!live()) return;
+            throw error;
         }
+        // destroy(), or a later run, can let the run go while the database switches, too.
+        if (!live()) return;
+        if (db) this._workspaceCrs = db.getWorkspaceConfiguration().crs;
         this._wireLinks(spec);
         // The plots show their first selections in the run's colors too, though another run drew its plots since.
         if (this._plotRegistry.size > 0) setPlotColors(plotColors);
@@ -279,11 +411,13 @@ export class AutkGrammar {
             return;
         }
 
+        // The run's own passes' results, as its own database: the next run's destroy() puts new caches in place.
+        const computeCache = this._computeCache;
         const dataObj: Record<string, Promise<FeatureCollection>> = {};
         for (const table of db.getLayersMetadata()) {
             Object.defineProperty(dataObj, table.name, {
                 get: () => {
-                    const computed = this._computeCache.get(table.name);
+                    const computed = computeCache.get(table.name);
                     return computed ? Promise.resolve(computed) : layerOf(db, table.name);
                 },
                 enumerable: true,
@@ -291,10 +425,10 @@ export class AutkGrammar {
             });
         }
         // A table a compute pass wrote under its own name is not in the database.
-        for (const name of this._computeCache.keys()) {
+        for (const name of computeCache.keys()) {
             if (name in dataObj) continue;
             Object.defineProperty(dataObj, name, {
-                get: () => Promise.resolve(this._computeCache.get(name)!),
+                get: () => Promise.resolve(computeCache.get(name)!),
                 enumerable: true,
                 configurable: true,
             });
@@ -409,7 +543,7 @@ export class AutkGrammar {
             const layer = this._layers.find((drawn) => drawn.mapIndex === mapIndex && drawn.layerId === layerIdOf(layerRef));
             if (!layer) continue;
             checkLinkedRows(link.source, this._plotCollections.get(link.source), layer, 'in links');
-            linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer);
+            this._handlerCleanups.push(linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
             addPlotLink(this._plotLinks, link.source, layer);
         }
     }
@@ -454,10 +588,11 @@ export class AutkGrammar {
         }
     }
 
+    /**
+     * Forwards the events of the run's maps and plots to `interactions`. The run's `destroy` removed the last run's
+     * handlers, and the links this run made since keep theirs in `_handlerCleanups`, beside these.
+     */
     private _rewireInteractions(spec: UrbanSpec): void {
-        for (const cleanup of this._fwdCleanups) cleanup();
-        this._fwdCleanups = [];
-
         // Wire every map to the grammar bus once, though several maps can draw one table, and name the map in each
         // pick. autk-map names the picked layer by its id in the map, which is its title, else its dataRef.
         const maps = asList(spec.map);
@@ -467,7 +602,7 @@ export class AutkGrammar {
                 this.interactions.emit('map:picking', { mapId, layerId, selection: shownPicks(map, layerId, selection) });
             };
             map.events.on(MapEvent.CLICK, handler);
-            this._fwdCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
+            this._handlerCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
         });
 
         // Wire each plot → grammar bus (all four event types)
@@ -481,7 +616,7 @@ export class AutkGrammar {
                     });
                 };
                 plot.events.on(ev, handler);
-                this._fwdCleanups.push(() => plot.events.off(ev, handler));
+                this._handlerCleanups.push(() => plot.events.off(ev, handler));
             }
         }
     }

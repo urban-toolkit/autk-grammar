@@ -90,6 +90,21 @@ function hexColorRefusal(key: 'markColor' | 'highlightColor', color: unknown): s
     return `${key} must be a color written #rrggbb, not ${JSON.stringify(color)}.`;
 }
 
+/**
+ * Why a plot refuses its `width` or `height`, or `undefined` when it takes it: a number of 0 or less, which the schema
+ * refuses too, and which autk-plot draws at its default size when it is 0. autk-plot draws a plot in its width less its
+ * left and right margins and in its height less its top and bottom margins (40, 20, 80 and 50 pixels by default), so
+ * any size up to those leaves the plot no room to draw in, a negative one among them. A run takes such a size above 0,
+ * as a host that fits its plots to its panes hands one for a small pane. Any other value is taken too, though the
+ * schema refuses one that is neither a number above 0 nor, for the width, `'auto'`: a spec not checked against the
+ * schema can carry such a value, `null`, `NaN` or a number written as a string, and it drew before a run checked
+ * sizes, so `plotSize` hands it to autk-plot as it did then.
+ */
+function sizeRefusal(key: 'width' | 'height', size: unknown): string | undefined {
+    if (typeof size !== 'number' || Number.isNaN(size) || size > 0) return undefined;
+    return `${key} must be a number of pixels above 0${key === 'width' ? ', or "auto"' : ''}, not ${size}.`;
+}
+
 /** Why a plot refuses its `selection`, or `undefined` when it takes it: positions that are not whole numbers from 0. */
 function selectionRefusal(selection: unknown): string | undefined {
     if (selection === undefined) return undefined;
@@ -100,7 +115,8 @@ function selectionRefusal(selection: unknown): string | undefined {
 
 /**
  * Refuses what a plot spec sets that autk-plot cannot draw, with a sentence that names the plot. `AutkGrammar.run` calls
- * it for each plot before it draws any view. The schema refuses the same values; a host that skips it gets the sentence.
+ * it for each plot before it draws any view. The schema refuses the same values, and more of a plot's size (see
+ * `sizeRefusal`); a host that skips it gets the sentence.
  */
 export function checkPlotKeys(spec: PlotSpec): void {
     const refusal = schemeRefusal('colorMapInterpolator', spec.colorMapInterpolator, false)
@@ -110,7 +126,9 @@ export function checkPlotKeys(spec: PlotSpec): void {
         ?? axisLabelsRefusal(spec.axisLabels, spec.axis, spec.mark)
         ?? selectionRefusal(spec.selection)
         ?? hexColorRefusal('markColor', spec.markColor)
-        ?? hexColorRefusal('highlightColor', spec.highlightColor);
+        ?? hexColorRefusal('highlightColor', spec.highlightColor)
+        ?? sizeRefusal('width', spec.width)
+        ?? sizeRefusal('height', spec.height);
     if (refusal) throw new Error(`Plot "${plotKey(spec)}": ${refusal}`);
 }
 
@@ -208,6 +226,37 @@ export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | und
         labels: { axis: axisTitles(spec), title: spec.title },
         ...(colorMap && { style: { colorMap } }),
         ...(spec.tickFormats !== undefined && { ticks: ticksOf(spec, spec.tickFormats) }),
+    };
+}
+
+/** What a plot spec sets of autk-plot's size. */
+export type PlotSize = Pick<PlotConfig, 'width' | 'height' | 'preserveBrushOnResize'>;
+
+/** The kinds of brush a plot's `events` can list. */
+const BRUSHES = new Set<string>(['brush', 'brushX', 'brushY']);
+
+/**
+ * The size of autk-plot's config a plot spec sets: its `width`, in pixels or `'auto'`, and its `height`. A plot of width
+ * `'auto'` follows the width of its element, and autk-plot clears a brush drawn on it at each new width unless it is
+ * told to scale the brush to it (`preserveBrushOnResize`), which suits a plot whose rows and axes stay as they were at
+ * any width. A plot of the grammar draws the same rows on the same axes at any width, since none of its marks takes its
+ * transform from its size, as autk-plot's hexbin does: so a plot of width `'auto'` keeps its brush. Unless its `events`
+ * list two kinds of brush: autk-plot draws the brush of the last kind listed, and scales a brush back as a `brush`, else
+ * a `brushX`, else a `brushY`, which would place another kind wrongly, or nowhere. Such a plot's brush is cleared.
+ *
+ * A table is handed no width for `'auto'`: it fills its element at any width, so autk-plot would only draw it again at
+ * each new width, rebuilding its rows scrolled back to the first.
+ *
+ * A `width` or `height` that JavaScript reads as false, such as `null` or `NaN`, is left out, so autk-plot draws the plot
+ * at its default size, and any other value a run takes goes to autk-plot as it is (see `sizeRefusal`).
+ */
+export function plotSize(spec: PlotSpec): PlotSize {
+    const width = spec.mark === 'table' && spec.width === 'auto' ? undefined : spec.width;
+    const brushKinds = new Set((spec.events ?? []).filter((event) => BRUSHES.has(event)));
+    return {
+        ...(width && { width }),
+        ...(spec.height && { height: spec.height }),
+        ...(width === 'auto' && brushKinds.size <= 1 && { preserveBrushOnResize: true }),
     };
 }
 

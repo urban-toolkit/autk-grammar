@@ -469,6 +469,15 @@ expect('plot mark and highlight colors', plotWith({ markColor: '#2ca02c', highli
 expect('plot mark color by name', plotWith({ markColor: 'red' }), false);
 expect('plot highlight color as short hex', plotWith({ highlightColor: '#f00' }, 'table'), false);
 expect('plot mark color as a number', plotWith({ markColor: 3 }, 'scatter'), false);
+expect('plot width in pixels', plotWith({ width: 420, height: 300 }), true);
+expect("plot width 'auto', the width of its element", plotWith({ width: 'auto', height: 300 }, 'scatter'), true);
+expect('plot width of another word', plotWith({ width: 'full' }), false);
+expect('plot width in pixels written as a string', plotWith({ width: '420' }, 'table'), false);
+expect('plot width of 0', plotWith({ width: 0 }), false);
+expect('plot width below 0', plotWith({ width: -120, height: 300 }, 'scatter'), false);
+expect('plot height of 0', plotWith({ height: 0 }), false);
+expect('plot height below 0', plotWith({ width: 'auto', height: -1 }, 'table'), false);
+expect('plot height under a pixel, above 0', plotWith({ width: 'auto', height: 0.5 }), true);
 
 // Each layer styling option is documented in the schema.
 const layerProperties = schema.definitions?.MapLayerSpec?.properties ?? {};
@@ -543,6 +552,7 @@ const newKeys: Array<[string, string[]]> = [
     ['UrbanSpec', ['plot.axisLabels']],
     ['UrbanSpec', ['plot.selection']],
     ['UrbanSpec', ['plot.markColor', 'plot.highlightColor']],
+    ['UrbanSpec', ['plot.width', 'plot.height']],
     ['UrbanSpec', ['map.terrain', 'map.terrain.dataRef', 'map.terrain.band']],
     ['TerrainSpec', ['']],
     ['MapLayerSpec', ['pickedComps', 'isPick']],
