@@ -1,6 +1,7 @@
 import type { MapSpec } from '@urban-toolkit/the-urban-grammar';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { AutkMap } from '@urban-toolkit/autk-map';
+import type { AutkPlot } from '@urban-toolkit/autk-plot';
 import type { FeatureCollection } from 'geojson';
 import type { MapId } from './types';
 import { layerOf } from './workspace';
@@ -34,6 +35,12 @@ export type PlotRows = Map<string, readonly string[]>;
 
 /** The collection the plot adapter handed autk-plot for each plot, keyed by the plot's `id`, else its `dataRef`. */
 export type PlotCollections = Map<string, FeatureCollection>;
+
+/**
+ * The element each plot of width `'auto'` draws in, keyed by the plot: autk-plot draws such a plot again at each new
+ * width of its element until the plot is destroyed, which `AutkGrammar.destroy` does.
+ */
+export type AutoPlots = Map<AutkPlot, HTMLElement>;
 
 /** The export of each table a map or a plot of the last run read, by its `tableKey`. */
 export type LayerExports = Map<string, Promise<FeatureCollection>>;

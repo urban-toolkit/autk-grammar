@@ -1033,6 +1033,55 @@ test("draws a plot of width 'auto' at its element's width and again at each new 
     expect(await svgWidth()).toBe('400');
 });
 
+test("stops a plot of width 'auto' at destroy(), so it draws nothing over what the page then puts in its element", async ({ page }) => {
+    // autk-plot draws a plot of width 'auto' again at each new width of its element, in the first <svg> the element
+    // holds, until the plot is destroyed.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    await runSpec(page, { data: [area, zones], plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width: 'auto', height: 300 } }, 'each');
+    expect(await page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'))).toBe('520');
+
+    // The page destroys the grammar and puts a drawing of its own in the plot's element, which then widens.
+    await page.evaluate(() => {
+        window.grammar.destroy();
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.id = 'other';
+        svg.append(document.createElementNS('http://www.w3.org/2000/svg', 'circle'));
+        document.getElementById('plot0')!.replaceChildren(svg);
+    });
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    // The page's drawing stays as it put it: no plot took it over, emptied it and added its HTML beside it.
+    expect(await page.evaluate(() => {
+        const other = document.getElementById('other')!;
+        return {
+            circles: other.querySelectorAll('circle').length,
+            plotClass: other.classList.contains('autk-plot'),
+            plotHtml: document.querySelectorAll('#plot0 div.autk-registered-html').length,
+        };
+    })).toEqual({ circles: 1, plotClass: false, plotHtml: 0 });
+});
+
+test("leaves the plots drawn at destroy(), and a plot of width 'auto' at its last width as its element widens", async ({ page }) => {
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of the plot each element draws, and how many marks it draws. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) => ({
+        width: document.querySelector(`#${id} svg.autk-plot`)?.getAttribute('width'),
+        marks: document.querySelectorAll(`#${id} .autkMark`).length,
+    })));
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('fixed', 400), zonesPlot('auto', 'auto')] }, 'each');
+    const plots = [{ width: '400', marks: 4 }, { width: '520', marks: 4 }];
+    expect(await drawn()).toEqual(plots);
+
+    // destroy() leaves both plots as they were drawn, and the plot of width 'auto' no longer follows its element.
+    await page.evaluate(() => window.grammar.destroy());
+    expect(await drawn()).toEqual(plots);
+    await page.evaluate(() => { document.getElementById('plot1')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual(plots);
+});
+
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
     // A plot without an id is known by its dataRef. The second such plot of a table replaced the first in the registry,
     // so links, events and calls reached only the second.

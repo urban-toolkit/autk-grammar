@@ -17,7 +17,7 @@ import { tourOf } from "./camera";
 import type { CameraTour } from "./camera";
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache, ComputeLayerTypes, GrammarEventEmitter } from "./types";
 import type { AutkGrammarOptions, GrammarMapLayer, GrammarPlotSelectionEvent, MapId } from "./types";
-import { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
+import { AutoPlots, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
 import { translateIds } from "./rows";
 
 function asList<T>(value: T[] | T | undefined): T[] {
@@ -80,6 +80,8 @@ export class AutkGrammar {
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
     private _plotCollections: PlotCollections = new Map();
+    /** Each plot of width 'auto' of the last run, with the element whose width it follows until `destroy` stops it. */
+    private _autoPlots: AutoPlots = new Map();
     private _exports: LayerExports = new Map();
     /** Each GeoJSON table a run loaded and each table a join wrote, which its plots read before the database. */
     private _geojsonCache: GeoJsonCache = new Map();
@@ -100,7 +102,7 @@ export class AutkGrammar {
         this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
         this.mapAdapter = createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports);
-        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors);
+        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._autoPlots);
     }
 
     /**
@@ -200,9 +202,10 @@ export class AutkGrammar {
     /**
      * Releases what the last run created: every map (its layers' GPU buffers, its textures, its canvas context, the
      * controls it adds to the page and its event handlers) and the grammar's own registries, caches and event
-     * forwarding. autk-map's maps share one GPU device, which stays for the maps of the next run. Call it before the
-     * page or the container goes away; `run` calls it before it starts, so running a new spec on the same instance
-     * does not leak the maps of the old one.
+     * forwarding, and stops each plot of width `'auto'` following its element's width. The plots stay drawn as they
+     * are until the next run draws in their elements. autk-map's maps share one GPU device, which stays for the maps of
+     * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
+     * new spec on the same instance does not leak the maps of the old one.
      */
     destroy(): void {
         for (const cleanup of this._fwdCleanups) cleanup();
@@ -213,6 +216,14 @@ export class AutkGrammar {
         }
         this._maps.length = 0;
         this._layers.length = 0;
+        // Destroying a plot of width 'auto' stops it following its element's width, and empties the element while the
+        // plot still owns it: what the element held goes back in, so the plot stays drawn, as every plot does.
+        for (const [plot, element] of this._autoPlots) {
+            const drawn = [...element.childNodes];
+            plot.destroy();
+            if (!element.hasChildNodes()) element.append(...drawn);
+        }
+        this._autoPlots.clear();
         this._plotRegistry.clear();
         this._plotLinks.clear();
         this._plotRows.clear();

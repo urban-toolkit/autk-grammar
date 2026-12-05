@@ -865,15 +865,19 @@ const grammar = new AutkGrammar({ map: ['before', 'after'], plot: ['heights', 'a
 
 ### A plot's `width`
 
-A plot's `width` is its width in pixels, or `'auto'`: the plot then fills the content width of the element it draws in, and is drawn again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A brush drawn on it is kept too, scaled to the new width, so it covers the same values: the grammar hands autk-plot `preserveBrushOnResize`, since its plots draw the same rows on the same axes at any width. So a plot in a pane that the page resizes follows the pane. autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too while its element has no layout, as when it is hidden. `height` stays a number of pixels. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
+A plot's `width` is its width in pixels, or `'auto'`: the plot then fills the content width of the element it draws in, and is drawn again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does, until `destroy()`, which the next run calls first: the plot then stays drawn at its last width (see [Lifecycle](#lifecycle)). A brush drawn on it is kept too, scaled to the new width, so it covers the same values: the grammar hands autk-plot `preserveBrushOnResize`, since its plots draw the same rows on the same axes at any width. So a plot in a pane that the page resizes follows the pane. `height` stays a number of pixels. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
 
 ```ts
 plot: { id: 'sizes', dataRef: 'parcels', mark: 'scatter', axis: ['area', 'perimeter'], events: ['brush'], width: 'auto', height: 300 }
 ```
 
+A plot of width `'auto'` narrows only as far as its element does. A flex item in a row, or an item in a grid track whose minimum is `auto` (as in `1fr`), is never narrower than its content, the plot, unless it has `min-width: 0` or an `overflow` of `hidden`, `auto` or `scroll`: give it one, on the plot's element and on each such item around it.
+
+autk-plot never draws a plot of width `'auto'` narrower than 160 pixels. It draws one 800 pixels wide, as a plot without a width, only when it first draws it while its element has no layout, as when it is hidden. A plot already drawn keeps its last width while its element is hidden.
+
 ## Lifecycle
 
-`destroy()` releases what the last run made: it stops each map's camera tour, destroys each map (its layers' GPU buffers, its textures, its canvas context, the controls it adds to the page and its event handlers) and clears the grammar's registries, caches and event forwarding. autk-map's maps share one GPU device, which stays for the maps of the next run. `run()` calls it before it starts, so running a new spec on the same instance does not leak the maps of the old one, and its maps and plots draw only its own tables. Call it yourself before the page or the canvases go away. A map whose layers fail to load is destroyed as the run fails, so it leaves nothing on the page. `destroy()` leaves the plots drawn, and a plot of width `'auto'` keeps following its element's width until a plot of another run is drawn in that element.
+`destroy()` releases what the last run made: it stops each map's camera tour, destroys each map (its layers' GPU buffers, its textures, its canvas context, the controls it adds to the page and its event handlers), stops each plot of width `'auto'` following its element's width, and clears the grammar's registries, caches and event forwarding. autk-map's maps share one GPU device, which stays for the maps of the next run. `run()` calls it before it starts, so running a new spec on the same instance does not leak the maps of the old one, and its maps and plots draw only its own tables. Call it yourself before the page or the canvases go away. A map whose layers fail to load is destroyed as the run fails, so it leaves nothing on the page. `destroy()` leaves the plots drawn as they are until the next run draws in their elements: a plot of width `'auto'` stays at its last width, and draws nothing over what the page puts in its element after `destroy()`.
 
 ## JSON Schema
 
