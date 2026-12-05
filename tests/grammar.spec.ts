@@ -1487,7 +1487,9 @@ test('hides the legend alone or the menu alone of a map whose showUi is an objec
     await runSpec(page, zonesWith({ menu: false, legend: false }));
     expect(await ui()).toEqual({ menu: false, legend: false, credit: true });
 
-    // Refused before the map is made: a control the grammar does not set, and a value that is not true or false.
+    // Refused: a control the grammar does not set, and a value that is not true or false. The map adapter's
+    // resolveMap checks showUiRefusal before new AutkMap makes the map. That grammar.maps is empty shows only that the
+    // last refused run kept no map: a map that fails once made is destroyed and never kept either.
     await expect(runSpec(page, zonesWith({ legend: false, selection: true } as never)))
         .rejects.toThrow('Map 0: showUi sets menu and legend, not "selection".');
     await expect(runSpec(page, zonesWith({ legend: 'no' } as never)))
