@@ -115,9 +115,12 @@ export function stopFollowing(plot: AutkPlot, element: HTMLElement): void {
 /** Takes a plot of width `'auto'` as soon as autk-plot has drawn it, with the element whose width it follows. */
 export type FollowPlot = (plot: AutkPlot, element: HTMLElement) => void;
 
-/** The plot adapter `AutkGrammar` runs: a run hands `resolvePlot` its own `follow` (see {@link createPlotAdapter}). */
+/**
+ * The plot adapter `AutkGrammar` runs: a run hands `resolvePlot` its own `follow` and `live` (see
+ * {@link createPlotAdapter}).
+ */
 export interface AutkPlotAdapter extends PlotAdapter {
-    resolvePlot(context: unknown, spec: PlotSpec, index?: number, follow?: FollowPlot): Promise<void>;
+    resolvePlot(context: unknown, spec: PlotSpec, index?: number, follow?: FollowPlot, live?: () => boolean): Promise<void>;
 }
 
 /**
@@ -125,15 +128,17 @@ export interface AutkPlotAdapter extends PlotAdapter {
  * `plotRows`, and the collection it handed autk-plot in `plotCollections`, by the plot's `id`, else its `dataRef`. A table
  * it reads from autk-db is the export the maps of the run draw, from `exports`. `colors` gives the page's plot colors the
  * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). `resolvePlot` hands each
- * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it.
+ * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it,
+ * and draws no plot once the `live` its run passes says `AutkGrammar` let the run go: the next run's plots, rows and
+ * links are in place of its own.
  * What removes the handlers of a plot's links by its `mapRef` goes in `handlerCleanups`, which `AutkGrammar.destroy`
  * calls.
  */
 export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, handlerCleanups?: Array<() => void>): AutkPlotAdapter {
 
     return {
-        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot): Promise<void> {
-            if(!targets || !targets.plot) return;
+        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot, live: () => boolean = () => true): Promise<void> {
+            if(!live() || !targets || !targets.plot) return;
 
             // One id holds every plot; a list gives each plot its own, in the order of the plots.
             const target = Array.isArray(targets.plot) ? targets.plot[index] : targets.plot;
@@ -152,6 +157,8 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             const elements = spec.osmElements === true && computeCache?.has(key) ? await osmElementsOf(db, spec.dataRef, key, exports) : undefined;
             const cached = spec.osmElements === true ? undefined : cache?.get(key);
             const geojson: FeatureCollection = elements ?? computeCache?.get(key) ?? cached ?? await tableRows(db, spec.dataRef, key, exports, spec.osmElements);
+            // AutkGrammar may have let the run go while it waited: from here on the plot is made, without a wait.
+            if(!live()) return;
             // Refused before the plot is made, so a refused selection leaves no plot on the page.
             checkPlotSelection(spec, geojson.features?.length ?? 0);
             // mapRef names the table of the layers to link to: every layer that draws it, in every map. The maps are

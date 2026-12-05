@@ -704,12 +704,28 @@ function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
     });
 }
 
+/** Destroys a map a run made and does not keep: its layers failed to load, or `AutkGrammar` let the run go. */
+function destroyUnkept(map: AutkMap): void {
+    try {
+        map.destroy();
+    } catch {
+        // The run reports its own error, or none, not the teardown's.
+    }
+}
+
+/** The map adapter `AutkGrammar` runs: a run hands `resolveMap` its own `live` (see {@link createMapAdapter}). */
+export interface AutkMapAdapter extends MapAdapter {
+    resolveMap(context: AutkDb | undefined, spec: MapSpec, index?: number, live?: () => boolean): Promise<void>;
+}
+
 /**
  * The map adapter `AutkGrammar` runs. Each map it draws goes in `maps` at its index, and each of its layers in `layers`,
  * with the rows it draws, so every map stays known, though several draw one table. A table's export is taken once a
- * run, in `exports`, which the plot adapter reads too.
+ * run, in `exports`, which the plot adapter reads too. `resolveMap` makes no map once the `live` its run passes says
+ * `AutkGrammar` let the run go, and destroys a map it was loading then, so the run leaves nothing on the page and in the
+ * grammar.
  */
-export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports): MapAdapter {
+export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports): AutkMapAdapter {
 
     /**
      * Loads each layer of `spec` on `map`, and gives, in the order of the layers, the keys of the rows each draws and the
@@ -904,7 +920,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
     }
 
     return {
-        async resolveMap(context: AutkDb | undefined, spec: MapSpec, index: number = 0): Promise<void> {
+        async resolveMap(context: AutkDb | undefined, spec: MapSpec, index: number = 0, live: () => boolean = () => true): Promise<void> {
+            if(!live()) return;
             if(targets && targets.map && context){
 
                 checkLayerIds(spec, index);
@@ -946,6 +963,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const refusedTerrain = spec.terrain && (terrainCrsRefusal(crs) ?? await terrainUnitRefusal(context, spec.terrain, crs));
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // AutkGrammar may have let the run go while it waited.
+                if(!live()) return;
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
                 // DuckDB: it is not handed one, and keeps its default, EPSG:3395. autk-map reads its CRS only to set a view
                 // by longitude and latitude and to reproject a collection handed with a sourceCrs, neither of which the
@@ -974,12 +993,14 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         await resolveCameraCenter(context, map, spec.camera.center)
                             .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                 } catch(error) {
-                    try {
-                        map.destroy();
-                    } catch {
-                        // The run reports the load's error, not the teardown's.
-                    }
+                    destroyUnkept(map);
                     throw error;
+                }
+                // A run AutkGrammar let go while the map loaded keeps no map either: the grammar, which destroyed the
+                // run's maps, never knew this one, and the next run's are in its place.
+                if(!live()) {
+                    destroyUnkept(map);
+                    return;
                 }
 
                 const mapId = mapIdOf(spec, index);

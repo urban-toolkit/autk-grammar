@@ -1203,9 +1203,10 @@ test("draws only the next run's plots in the elements of the last run's plots of
     expect(await drawn()).toEqual([[], []]);
 });
 
-test("stops a plot of width 'auto' that a run still loading at destroy() draws, leaves it drawn, and ends the run", async ({ page }) => {
+test("draws no plot of a run still loading at destroy(), so none of width 'auto' follows its element, and ends the run", async ({ page }) => {
     // A run draws its plots once its tables have loaded. destroy() stopped only the plots drawn before it, so a plot of
-    // width 'auto' drawn after it followed its element, and the run then failed reading the engine destroy() let go.
+    // width 'auto' drawn after it followed its element, and the run then failed reading the engine destroy() let go. The
+    // run then drew its plot and stopped it at once; now it draws none.
     await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
     const zonesPlot = (width: number | 'auto'): PlotSpec =>
         ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
@@ -1214,20 +1215,60 @@ test("stops a plot of width 'auto' that a run still loading at destroy() draws, 
     await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
 
     // The page empties the plot's element, runs a spec whose plot has width 'auto' on the same grammar, and destroys the
-    // grammar while the run loads its tables. The run still draws its plot, at 520 pixels, and then ends.
+    // grammar while the run loads its tables. The run draws no plot, sets no data, and ends.
     expect(await page.evaluate(async (spec) => {
         document.getElementById('plot0')!.replaceChildren();
         const running = window.grammar.run(spec);
         window.grammar.destroy();
         await running;
-        return document.querySelectorAll('#plot0 .autkMark').length;
-    }, { data: [area, zones], plot: zonesPlot('auto') } as UrbanSpec)).toBe(4);
-    expect(await svgWidths()).toEqual(['520']);
+        return { marks: document.querySelectorAll('#plot0 .autkMark').length, tables: Object.keys(window.grammar.data) };
+    }, { data: [area, zones], plot: zonesPlot('auto') } as UrbanSpec)).toEqual({ marks: 0, tables: [] });
+    expect(await svgWidths()).toEqual([]);
 
-    // The element widens, and the plot stays as it was drawn.
+    // The element widens, and stays empty.
     await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect(await svgWidths()).toEqual(['520']);
+    expect(await svgWidths()).toEqual([]);
+});
+
+test("destroys the map a run was loading at destroy(), so it leaves nothing on the page", async ({ page }) => {
+    // A map a run still loading at destroy() made went on loading, joined the grammar's maps, which destroy() had emptied,
+    // and stayed on the page, with its controls, its event handlers and its GPU buffers, until the next destroy().
+    const spec: UrbanSpec = { data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }] } };
+    // A first run makes the grammar and its canvas.
+    await runSpec(page, spec);
+
+    // A run of the same spec on the same grammar makes its map, which the page holds as it starts, destroys the grammar,
+    // and lets the map go on.
+    expect(await page.evaluate(async (s) => {
+        const hold = window.holdNextMapInit();
+        const running = window.grammar.run(s).then(() => null, (error: Error) => error.message);
+        await Promise.race([hold.reached, running]);
+        window.grammar.destroy();
+        hold.release();
+        return {
+            run: await running,
+            maps: window.grammar.maps.length,
+            controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
+        };
+    }, spec)).toEqual({ run: null, maps: 0, controls: 0 });
+});
+
+test("makes and draws nothing more for a run the next run let go as it loaded, so the next run's map, plot and links stay its own", async ({ page }) => {
+    // A run still loading as the next run started went on once its tables had loaded: it made its map on the same canvas
+    // and put it in place of the next run's in grammar.maps, drew its plot over the next run's and put its rows in their
+    // place, and linked its plot, by its mapRef, to the next run's layer as well as to its own.
+    const spec = (rows: DataSourceSpec): UrbanSpec => ({
+        data: [area, rows],
+        map: { layerRefs: [{ dataRef: 'zones' }] },
+        plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click'], mapRef: 'zones' },
+    });
+    // Both runs draw a table named zones: the first's values are 0, 10, 20 and 30, the second's 0, 20, 40 and 60. The
+    // first run is held at its last source until the second has run.
+    const outcome = await page.evaluate(([first, second]) => window.runPastAnother(first, second, 'p'),
+        [spec(squares('zones', 40.75)), spec(squares('zones', 40.75, 20))] as const);
+    expect(outcome).toEqual({ firstRun: null, secondMap: true, secondCollection: true, addedHandlers: 0 });
+    expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
 });
 
 test('removes the links between plots and maps at destroy(), so a click on a plot left drawn reaches no map', async ({ page }) => {
