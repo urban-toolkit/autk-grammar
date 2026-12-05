@@ -92,10 +92,13 @@ function hexColorRefusal(key: 'markColor' | 'highlightColor', color: unknown): s
 
 /**
  * Why a plot refuses its `width` or `height`, or `undefined` when it takes it: a number of 0 or less, which the schema
- * refuses too. autk-plot draws a plot of size 0 at its default size, and breaks the drawing of a negative one. Any other
- * value is taken, though the schema refuses one that is neither a number above 0 nor, for the width, `'auto'`: a spec
- * not checked against the schema can carry such a value, `null`, `NaN` or a number written as a string, and it drew
- * before a run checked sizes, so `plotSize` hands it to autk-plot as it did then.
+ * refuses too, and which autk-plot draws at its default size when it is 0. autk-plot draws a plot in its width less its
+ * left and right margins and in its height less its top and bottom margins (40, 20, 80 and 50 pixels by default), so
+ * any size up to those leaves the plot no room to draw in, a negative one among them. A run takes such a size above 0,
+ * as a host that fits its plots to its panes hands one for a small pane. Any other value is taken too, though the
+ * schema refuses one that is neither a number above 0 nor, for the width, `'auto'`: a spec not checked against the
+ * schema can carry such a value, `null`, `NaN` or a number written as a string, and it drew before a run checked
+ * sizes, so `plotSize` hands it to autk-plot as it did then.
  */
 function sizeRefusal(key: 'width' | 'height', size: unknown): string | undefined {
     if (typeof size !== 'number' || Number.isNaN(size) || size > 0) return undefined;

@@ -1089,14 +1089,18 @@ export interface PlotBase {
      * width. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one. A run
      * refuses a width that is a number of 0 or less, as the schema does, and no other value: of the others the schema
      * refuses, one that JavaScript reads as false, such as `null` or `NaN`, draws the plot at autk-plot's default width,
-     * and any other goes to autk-plot as it is.
+     * and any other goes to autk-plot as it is. autk-plot draws in the width less the plot's left and right `margins`,
+     * 40 and 20 pixels by default, so a plot needs a width above those, above 60 pixels by default: a run takes a smaller
+     * width above 0, which leaves the plot no room to draw in.
      */
     width?: PlotPixels | 'auto',
     /**
      * Height of the plot in pixels, above 0. autk-plot draws a plot without a height 500 pixels tall. A run refuses a
      * height that is a number of 0 or less, as the schema does, and no other value: of the others the schema refuses, one
      * that JavaScript reads as false, such as `null` or `NaN`, draws the plot 500 pixels tall, and any other goes to
-     * autk-plot as it is.
+     * autk-plot as it is. autk-plot draws in the height less the plot's top and bottom `margins`, 80 and 50 pixels by
+     * default, so a plot needs a height above those, above 130 pixels by default: a run takes a smaller height above 0,
+     * which leaves the plot no room to draw in.
      */
     height?: PlotPixels,
     margins?: { left: number; right: number; top: number; bottom: number },
