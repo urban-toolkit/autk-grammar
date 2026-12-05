@@ -134,7 +134,9 @@ export class AutkGrammar {
     /**
      * Counts each stop of the plots of width 'auto' (`_stopAutoPlots`): at each `destroy`, and as each run starts. A run
      * draws its plots for the count its own `destroy` left: a plot of width 'auto' it draws once the count has moved on
-     * is stopped as soon as it is drawn.
+     * is stopped as soon as it is drawn. The count moves on without a `destroy` when `run` refuses a spec: a run still
+     * loading then stays live and goes on to its end, but each plot of width 'auto' it draws from then on stays at the
+     * width it is drawn at, and those it drew before at their last.
      */
     private _generation = 0;
     private _exports: LayerExports = new Map();
