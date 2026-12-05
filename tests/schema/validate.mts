@@ -401,7 +401,7 @@ expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
 expect('map without its legend, with its menu', { map: { ...layers, showUi: { legend: false } } }, true);
 expect('map without its menu, with its legend', { map: { ...layers, showUi: { menu: false, legend: true } } }, true);
 expect('map showUi as an empty object', { map: { ...layers, showUi: {} } }, true);
-expect('map showUi with another control',{ map: { ...layers, showUi: { legend: false, selection: true } } }, false);
+expect('map showUi with another control', { map: { ...layers, showUi: { legend: false, selection: true } } }, false);
 expect('map showUi legend as a string', { map: { ...layers, showUi: { legend: 'no' } } }, false);
 expect('map showUi menu as a number', { map: { ...layers, showUi: { menu: 0 } } }, false);
 const styleColors = {
