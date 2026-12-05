@@ -1081,7 +1081,8 @@ export interface PlotBase {
      * Width of the plot in pixels, above 0, or `'auto'` to fill the content width of the element the plot draws in and
      * draw it again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A
      * brush drawn on the plot is kept too, scaled to the new width, so it covers the same values (autk-plot's
-     * `preserveBrushOnResize`). autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too
+     * `preserveBrushOnResize`), unless `events` lists two kinds of brush, of which autk-plot draws the last: that brush is
+     * cleared at each new width. autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too
      * when it first draws it while its element has no layout, as when it is hidden: a plot already drawn keeps its last
      * width while its element is hidden. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width,
      * as a plot without one.

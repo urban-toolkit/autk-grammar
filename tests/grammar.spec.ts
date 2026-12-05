@@ -987,7 +987,7 @@ test("draws a plot of width 'auto' at its element's width and again at each new 
     const zonesPlot = (width: number | 'auto'): PlotSpec =>
         ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['brush'], width, height: 300 });
     const svgWidth = () => page.evaluate(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width'));
-    const widen = (width: number) => page.evaluate((w) => { document.getElementById('plot0')!.style.width = `${w}px`; }, width);
+    const resize = (width: number) => page.evaluate((w) => { document.getElementById('plot0')!.style.width = `${w}px`; }, width);
     await runSpec(page, { data: [area, zones], plot: zonesPlot('auto') }, 'each');
     expect(await svgWidth()).toBe('520');
 
@@ -1015,7 +1015,7 @@ test("draws a plot of width 'auto' at its element's width and again at each new 
         (window as any).selectionEvents = 0;
         window.grammar.interactions.on('plot:selection', () => { (window as any).selectionEvents += 1; });
     });
-    await widen(720);
+    await resize(720);
     await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '720');
     const widened = await brush();
     expect(widened.area).toBeGreaterThan(brushed.area);
@@ -1025,12 +1025,54 @@ test("draws a plot of width 'auto' at its element's width and again at each new 
     expect(await selection()).toEqual(selected);
     expect(await page.evaluate(() => (window as any).selectionEvents)).toBe(0);
 
+    // The element narrows to 400 pixels: the plot is drawn again at that width, narrower than it first was, and the
+    // brush and the selection stay as they were.
+    await resize(400);
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '400');
+    const narrowed = await brush();
+    expect(narrowed.area).toBeLessThan(brushed.area);
+    expect(narrowed.shown).toBe(true);
+    expect(narrowed.left).toBeCloseTo(brushed.left, 3);
+    expect(narrowed.width).toBeCloseTo(brushed.width, 3);
+    expect(await selection()).toEqual(selected);
+    expect(await page.evaluate(() => (window as any).selectionEvents)).toBe(0);
+
     // A plot of a width in pixels keeps it, whatever the width of its element.
     await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
     expect(await svgWidth()).toBe('400');
-    await widen(640);
+    await resize(640);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     expect(await svgWidth()).toBe('400');
+});
+
+test("clears, rather than misplaces, the brush of a plot of width 'auto' whose events list two kinds of brush, at a new width", async ({ page }) => {
+    // autk-plot draws the brush of the last kind events lists, here a brushX, and scaled a brush back to a new width as a
+    // brush, else a brushX: the brushX came back with no position, its rectangle shown at x="NaN".
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    await runSpec(page, {
+        data: [area, zones],
+        plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['brush', 'brushX'], width: 'auto', height: 300 },
+    }, 'each');
+    const overlay = (await page.locator('#plot0 .autkBrush .overlay').boundingBox())!;
+    await page.mouse.move(overlay.x + overlay.width * 0.2, overlay.y + overlay.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(overlay.x + overlay.width * 0.8, overlay.y + overlay.height * 0.5, { steps: 8 });
+    await page.mouse.up();
+    /** Whether the brush's rectangle shows, and where it starts. */
+    const brush = () => page.evaluate(() => {
+        const rect = document.querySelector<SVGRectElement>('#plot0 .autkBrush .selection')!;
+        return { shown: rect.style.display !== 'none', x: rect.getAttribute('x') };
+    });
+    const selection = () => page.evaluate(() => [...(window.grammar as any)._plotRegistry.get('p').selection].sort());
+    expect((await brush()).shown).toBe(true);
+    const selected = await selection();
+    expect(selected.length).toBeGreaterThan(0);
+
+    // The element grows to 720 pixels: the plot is drawn again with no brush, and its rows stay selected.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.waitForFunction(() => document.querySelector('#plot0 svg.autk-plot')?.getAttribute('width') === '720');
+    expect((await brush()).shown).toBe(false);
+    expect(await selection()).toEqual(selected);
 });
 
 test("stops a plot of width 'auto' at destroy(), so it draws nothing over what the page then puts in its element", async ({ page }) => {

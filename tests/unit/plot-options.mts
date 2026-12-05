@@ -235,6 +235,16 @@ test("hands autk-plot a plot's width and height as the spec gives them, and a br
     assert.deepEqual(plotSize(plot({ mark: 'parallel-coordinates', width: 'auto' })), { width: 'auto', preserveBrushOnResize: true });
 });
 
+test("keeps the brush of a plot of width 'auto' across a new width only when its events list at most one kind of brush", () => {
+    // autk-plot draws the brush of the last kind listed, and scaled a brush back as a brush, else a brushX, else a brushY:
+    // the brushX of a plot with ['brush', 'brushX'] came back with no position, and a brushY as a brushX.
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['brush', 'brushX'] })), { width: 'auto' });
+    assert.deepEqual(plotSize(plot({ width: 'auto', height: 300, events: ['click', 'brushX', 'brushY'] })), { width: 'auto', height: 300 });
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['click', 'brushY'] })), { width: 'auto', preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ width: 'auto', events: ['brushX', 'brushX'] })), { width: 'auto', preserveBrushOnResize: true });
+    assert.deepEqual(plotSize(plot({ width: 420, events: ['brush', 'brushX'] })), { width: 420 });
+});
+
 test("refuses a width or height of 0 or less, or a width that is neither a number nor 'auto'", () => {
     // autk-plot drew a plot of width 0 800 pixels wide, and one of height 0 500 tall, and broke the drawing of a negative
     // size.
