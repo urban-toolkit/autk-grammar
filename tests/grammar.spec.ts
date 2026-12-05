@@ -1171,6 +1171,36 @@ test("stops the last run's plot of width 'auto' before run() checks the next spe
     expect(await children()).toBe(0);
 });
 
+test("stops a plot of width 'auto' that a run still loading draws after run() refused a spec, at the width it is drawn at", async ({ page }) => {
+    // run() moves the generation on before it checks a spec, and a spec it refuses calls no destroy(), so a run still
+    // loading then goes on to its end, and each plot of width 'auto' it draws from then on is stopped as soon as it is
+    // drawn (_follow): it stays drawn at that width.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (fields: Record<string, unknown>) => plotOf({ dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], height: 300, ...fields });
+    /** The width of each plot #plot0 holds, and how many marks it draws. */
+    const drawn = () => page.evaluate(() => ({
+        widths: [...document.querySelectorAll('#plot0 svg.autk-plot')].map((svg) => svg.getAttribute('width')),
+        marks: document.querySelectorAll('#plot0 .autkMark').length,
+    }));
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot({ id: 'p', width: 400 }) }, 'each');
+
+    // A run of a plot of width 'auto' starts, and runAgain, which empties the plot's element, runs a spec run() refuses
+    // while that run loads. The run goes on to its end, and draws its plot.
+    const loading: UrbanSpec = { data: [area, zones], plot: zonesPlot({ id: 'p', width: 'auto' }) };
+    const refused: UrbanSpec = { data: [area, zones], plot: [zonesPlot({ id: 'a', markColor: '#2ca02c' }), zonesPlot({ id: 'b', markColor: '#1f77b4' })] };
+    expect(await page.evaluate(([first, second]) => {
+        const runs = [window.grammar.run(first), window.runAgain(second)];
+        return Promise.all(runs.map((run) => run.then(() => null, (error: Error) => error.message)));
+    }, [loading, refused] as const)).toEqual([null, 'Plots "a" and "b" set different markColor values, "#2ca02c" and "#1f77b4": autk-plot draws every plot of a page in one mark color.']);
+    expect(await drawn()).toEqual({ widths: ['520'], marks: 4 });
+
+    // The element widens, and the plot stays at the width it was drawn at.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual({ widths: ['520'], marks: 4 });
+});
+
 test("draws only the next run's plots in the elements of the last run's plots of width 'auto' as they widen", async ({ page }) => {
     // The next run stops the last run's plots of width 'auto', as destroy() does. runAgain empties the plot elements and
     // runs a spec on the same grammar, as a host that keeps one does.
