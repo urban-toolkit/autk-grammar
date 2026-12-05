@@ -13,6 +13,7 @@ import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } 
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
+import { hiddenLegendRefusal, mapUiOf, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter, transformPoint } from '../camera';
 
@@ -332,8 +333,9 @@ function checkLegend(spec: MapSpec, index: number): void {
     const legends = spec.layerRefs.filter((layerRef) => layerRef.legend === true).map(layerIdOf);
     if (legends.length > 1)
         throw new Error(`Map ${index}: layers ${legends.map((id) => `"${id}"`).join(' and ')} each set legend: a map shows one legend.`);
-    if (legends.length === 1 && spec.showUi === false)
-        throw new Error(`Layer "${legends[0]}": legend shows the layer in the map's legend, and the map's showUi is false, which hides the legend.`);
+    const hidden = legends.length === 1 ? hiddenLegendRefusal(spec.showUi, legends[0]) : undefined;
+    if (hidden)
+        throw new Error(hidden);
 }
 
 /**
@@ -918,6 +920,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 }
                 checkPickedComps(spec);
                 checkMapColors(spec, index);
+                const refusedUi = showUiRefusal(spec.showUi);
+                if(refusedUi)
+                    throw new Error(`Map ${index}: ${refusedUi}`);
                 checkLegend(spec, index);
                 // Refused before the map is made, so a refused camera leaves nothing on the page.
                 const refusedCamera = spec.camera && cameraRefusal(spec.camera);
@@ -952,8 +957,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // grammar asks of it, for tiles, which checkBasemapCrs refuses in such a CRS, and for a terrain, whose
                 // heights keep the workspace's units in EPSG:3395 (see terrainCrsRefusal), so the layers and a terrain
                 // draw as in any CRS, a terrain in a projected one (see terrainUnitRefusal).
-                // autk-map builds its floating menu and legend as the map starts, unless it is told not to.
-                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: spec.showUi !== false });
+                // autk-map builds its floating menu and legend as the map starts, unless it is told not to. It is handed
+                // each control, shown or hidden, since it hides one an object leaves out.
+                const map = new AutkMap(canvas, { ...(isSupportedCrs(crs) && { crs }), showUi: mapUiOf(spec.showUi) });
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.

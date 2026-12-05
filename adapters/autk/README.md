@@ -563,6 +563,12 @@ autk-map puts a menu of the map's layers at the map's top left and a legend at i
 map: { showUi: false, layerRefs: [{ dataRef: 'parcels', getFnv: 'area' }] }
 ```
 
+An object sets each control apart: `menu` and `legend`, each `true` or `false`. A control it sets to `false` is hidden, and one it leaves out is shown, so `{ legend: false }` hides the legend and keeps the menu, and `{ menu: false }` hides the menu and keeps the legend. A run refuses another key, and a value that is not `true` or `false`.
+
+```ts
+map: { showUi: { legend: false }, layerRefs: [{ dataRef: 'parcels', getFnv: 'area' }] }
+```
+
 ### `basemap`
 
 A map's `basemap` draws web map tiles under its layers, fetched as the camera moves. The adapter loads them with autk-map's `loadTiles` once the layers (and a `terrain`, which drapes the tiles) are loaded, since autk-map places the tiles from the map's origin, which the first layer sets, else the terrain: a run refuses a basemap on a map that draws no layer and no terrain. autk-map draws the tiles in the CRS of the map's workspace, as it draws the layers: each tile, a square of the Web Mercator grid, is projected into it, so the tiles line up with the layers in World Mercator, Web Mercator or a UTM zone alike. The map's CRS is the workspace's only when autk-core knows it (`isSupportedCrs`): proj4's own codes, such as `EPSG:4326`, `EPSG:3857` and the UTM zones, and `EPSG:3395`. A run refuses a basemap on a map whose workspace is in another CRS, such as `EPSG:2263`.
@@ -629,7 +635,7 @@ map: { layerRefs: [{ dataRef: 'downtown_buildings', buildingsZeroHeight: true }]
 
 A map's legend shows the color scale of one layer: the last layer whose colors autk-map set, about the last layer colored by value. A layer with `legend: true` is the one it shows, and on a raster layer, whose legend autk-map hides without a scale of its own, it shows it. Picking stays as the layers' `isPick` sets it: autk-map's own legend choice, `changeActiveLayer`, would also make the layer the only one of the map that picks.
 
-A run refuses `legend` on two layers of a map, on a layer drawn in one color, and on a map whose `showUi` is `false`, which has no legend.
+A run refuses `legend` on two layers of a map, on a layer drawn in one color, and on a map whose `showUi` hides the legend: `false`, or an object whose `legend` is `false`.
 
 ```ts
 map: { layerRefs: [{ dataRef: 'income', getFnv: 'median', legend: true }, { dataRef: 'schools', getFnv: 'enrollment', isPick: true }] }
