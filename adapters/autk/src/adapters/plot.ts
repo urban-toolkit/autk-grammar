@@ -2,7 +2,7 @@ import { PlotAdapter, PlotSpec, PlotMark } from '@urban-toolkit/the-urban-gramma
 import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
-import type { AutoPlots, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
+import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
 import { rowKeys, translateIds } from '../rows';
 import { checkPlotSelection, plotKey, plotOptions, plotSize } from '../plot-options';
 import type { PlotColors } from '../plot-options';
@@ -86,16 +86,35 @@ async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerE
 }
 
 /**
+ * Stops a plot of width `'auto'` following its element's width, and leaves it drawn. autk-plot's `destroy()` disconnects
+ * the plot's observer and, while the plot still owns its element, empties the element: what the element held goes back
+ * in.
+ */
+export function stopFollowing(plot: AutkPlot, element: HTMLElement): void {
+    const drawn = [...element.childNodes];
+    plot.destroy();
+    if (!element.hasChildNodes()) element.append(...drawn);
+}
+
+/** Takes a plot of width `'auto'` as soon as autk-plot has drawn it, with the element whose width it follows. */
+export type FollowPlot = (plot: AutkPlot, element: HTMLElement) => void;
+
+/** The plot adapter `AutkGrammar` runs: a run hands `resolvePlot` its own `follow` (see {@link createPlotAdapter}). */
+export interface AutkPlotAdapter extends PlotAdapter {
+    resolvePlot(context: unknown, spec: PlotSpec, index?: number, follow?: FollowPlot): Promise<void>;
+}
+
+/**
  * The plot adapter `AutkGrammar` runs. Each plot it draws goes in `plotRegistry`, the keys of the rows it draws in
  * `plotRows`, and the collection it handed autk-plot in `plotCollections`, by the plot's `id`, else its `dataRef`. A table
  * it reads from autk-db is the export the maps of the run draw, from `exports`. `colors` gives the page's plot colors the
- * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). A plot of width `'auto'`
- * goes in `autoPlots` too, with the element it draws in, as soon as autk-plot has drawn it.
+ * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). `resolvePlot` hands each
+ * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it.
  */
-export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, autoPlots?: AutoPlots): PlotAdapter {
+export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors): AutkPlotAdapter {
 
     return {
-        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0): Promise<void> {
+        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot): Promise<void> {
             if(!targets || !targets.plot) return;
 
             // One id holds every plot; a list gives each plot its own, in the order of the plots.
@@ -138,9 +157,9 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
             });
-            // A plot of width 'auto' follows its element's width from its first drawing until it is destroyed, which
-            // AutkGrammar.destroy does.
-            if(spec.width === 'auto') autoPlots?.set(plot, div);
+            // A plot of width 'auto' follows its element's width from its first drawing until it is destroyed: its run's
+            // follow hands it to AutkGrammar, whose destroy(), and next run(), stop it.
+            if(spec.width === 'auto') follow?.(plot, div);
             // autk-plot's scatter plot draws every point in its mark color, and colors the points by `color` only when it
             // styles them for a selection: style them once, with nothing selected.
             if(spec.mark === 'scatter' && spec.color !== undefined)

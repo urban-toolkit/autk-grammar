@@ -1,13 +1,14 @@
-import { DataAdapter, MapAdapter, PlotAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
+import { DataAdapter, MapAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
 import { AutkDb, DEFAULT_WORKSPACE_CRS } from "@urban-toolkit/autk-db";
 import { MapEvent } from "@urban-toolkit/autk-map";
 import type { AutkMap } from "@urban-toolkit/autk-map";
 import type { MapEventData } from "@urban-toolkit/autk-map";
 import { PlotEvent } from "@urban-toolkit/autk-plot";
-import type { PlotEventData } from "@urban-toolkit/autk-plot";
+import type { AutkPlot, PlotEventData } from "@urban-toolkit/autk-plot";
 import { FeatureCollection } from "geojson";
 import { createMapAdapter } from "./adapters/map";
-import { createPlotAdapter, linkPlotToLayer, setPlotColors } from "./adapters/plot";
+import { createPlotAdapter, linkPlotToLayer, setPlotColors, stopFollowing } from "./adapters/plot";
+import type { AutkPlotAdapter } from "./adapters/plot";
 import { checkPlotKeys, plotColorsOf, plotKey } from "./plot-options";
 import type { PlotColors } from "./plot-options";
 import { layerIdOf, shownPicks } from "./adapters/map";
@@ -66,7 +67,7 @@ function hostComputeAdapter(adapter: ComputeAdapter | undefined): ComputeAdapter
 export class AutkGrammar {
     private dataAdapter?: DataAdapter;
     private mapAdapter?: MapAdapter;
-    private plotAdapter?: PlotAdapter;
+    private plotAdapter?: AutkPlotAdapter;
     private computeAdapter?: ComputeAdapter;
     private grammarEngine?: IEngine;
     private _computeCache: ComputeCache = new Map();
@@ -85,6 +86,12 @@ export class AutkGrammar {
      * `destroy`, stops it.
      */
     private _autoPlots: AutoPlots = new Map();
+    /**
+     * Counts each stop of the plots of width 'auto' (`_stopAutoPlots`): at each `destroy`, and as each run starts. A run
+     * draws its plots for the count its own `destroy` left: a plot of width 'auto' it draws once the count has moved on,
+     * as a run still loading at `destroy` or at the next run does, is stopped as soon as it is drawn.
+     */
+    private _generation = 0;
     private _exports: LayerExports = new Map();
     /** Each GeoJSON table a run loaded and each table a join wrote, which its plots read before the database. */
     private _geojsonCache: GeoJsonCache = new Map();
@@ -105,7 +112,7 @@ export class AutkGrammar {
         this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
         this.mapAdapter = createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports);
-        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors, this._autoPlots);
+        this.plotAdapter = createPlotAdapter(targets, this._layers, this._plotRegistry, this._plotLinks, this._geojsonCache, this._computeCache, this._plotRows, this._exports, this._plotCollections, () => this._plotColors);
     }
 
     /**
@@ -209,7 +216,9 @@ export class AutkGrammar {
      * are until the next run draws in their elements. autk-map's maps share one GPU device, which stays for the maps of
      * the next run. Call it before the page or the container goes away; `run` calls it before it starts, so running a
      * new spec on the same instance does not leak the maps of the old one. `run` stops the plots of width `'auto'`
-     * before it checks its spec, so a spec it refuses leaves none following its element.
+     * before it checks its spec, so a spec it refuses leaves none following its element. A run still loading when
+     * `destroy`, or the next run, starts draws its plots of width `'auto'` stopped, and ends as soon as its views are
+     * drawn.
      */
     destroy(): void {
         // First: autk-plot's destroy never throws, so the plots stop even when a map's destroy throws.
@@ -236,17 +245,24 @@ export class AutkGrammar {
     }
 
     /**
-     * Stops each plot of width 'auto' of the last run following its element's width. Destroying such a plot empties the
-     * element while the plot still owns it: what the element held goes back in, so the plot stays drawn, as every plot
-     * does. A plot of a width in pixels never follows its element, so it is left as it is.
+     * Stops each plot of width 'auto' of the last run following its element's width, and leaves it drawn, as every plot
+     * stays (see {@link stopFollowing}). A plot of a width in pixels never follows its element, so it is left as it is.
+     * Counts one more generation, so a plot of width 'auto' that a run still loading draws from now on is stopped too.
      */
     private _stopAutoPlots(): void {
-        for (const [plot, element] of this._autoPlots) {
-            const drawn = [...element.childNodes];
-            plot.destroy();
-            if (!element.hasChildNodes()) element.append(...drawn);
-        }
+        this._generation += 1;
+        for (const [plot, element] of this._autoPlots) stopFollowing(plot, element);
         this._autoPlots.clear();
+    }
+
+    /**
+     * Takes a plot of width 'auto' that the run of `generation` drew, which follows its element until the next run, or
+     * `destroy`, stops it. A run still loading when they stopped the plots draws for an older generation: its plot is
+     * stopped at once, and stays drawn.
+     */
+    private _follow(plot: AutkPlot, element: HTMLElement, generation: number): void {
+        if (generation === this._generation) this._autoPlots.set(plot, element);
+        else stopFollowing(plot, element);
     }
 
     async run(spec: UrbanSpec) {
@@ -271,28 +287,38 @@ export class AutkGrammar {
         const plotColors = plotColorsOf(asList(spec.plot));
 
         this.destroy();
+        // The generation this run draws its plots for, until destroy(), or the next run, moves it on.
+        const generation = this._generation;
+        const plotAdapter = this.plotAdapter;
         // autk-plot keeps one mark color and one highlight color for the page, which a plot reads as it draws. The plot
         // adapter sets the run's just before it draws each plot (setPlotColors), so a run that draws no plot, or fails
         // before it draws one, leaves them as they are.
         this._plotColors = plotColors;
 
-        this.grammarEngine = createEngine({
+        const engine = createEngine({
             spec,
             adapters: {
                 db: this.dataAdapter,
                 map: this.mapAdapter,
-                plot: this.plotAdapter,
+                // Each plot of width 'auto' this run draws follows its element, unless destroy(), or the next run, has
+                // moved the generation on before it is drawn (_follow).
+                plot: {
+                    resolvePlot: (context, plot, index) =>
+                        plotAdapter.resolvePlot(context, plot, index, (drawn, element) => this._follow(drawn, element, generation)),
+                },
                 compute: this.computeAdapter
             }
         });
+        this.grammarEngine = engine;
 
-        await this.grammarEngine.run();
-        const db = this.grammarEngine.context as AutkDb | undefined;
+        await engine.run();
+        const db = engine.context as AutkDb | undefined;
         // Leave the database in the default workspace, whose tables `data` lists, in the CRS `workspaceCrs` gives.
-        if (db) {
-            await enterWorkspace(db);
-            this._workspaceCrs = db.getWorkspaceConfiguration().crs;
-        }
+        if (db) await enterWorkspace(db);
+        // destroy(), or a later run, let this run's engine go while it ran: they released what it made, and stopped its
+        // plots of width 'auto' as they were drawn, so it sets up nothing more on the grammar.
+        if (this.grammarEngine !== engine) return;
+        if (db) this._workspaceCrs = db.getWorkspaceConfiguration().crs;
         this._wireLinks(spec);
         // The plots show their first selections in the run's colors too, though another run drew its plots since.
         if (this._plotRegistry.size > 0) setPlotColors(plotColors);

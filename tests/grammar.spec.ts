@@ -1105,6 +1105,33 @@ test("stops the last run's plot of width 'auto' before run() checks the next spe
     expect(await children()).toBe(0);
 });
 
+test("stops a plot of width 'auto' that a run still loading at destroy() draws, leaves it drawn, and ends the run", async ({ page }) => {
+    // A run draws its plots once its tables have loaded. destroy() stopped only the plots drawn before it, so a plot of
+    // width 'auto' drawn after it followed its element, and the run then failed reading the engine destroy() let go.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    const zonesPlot = (width: number | 'auto'): PlotSpec =>
+        ({ id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    const svgWidths = () => page.evaluate(() => [...document.querySelectorAll('#plot0 svg.autk-plot')].map((svg) => svg.getAttribute('width')));
+    // A first run makes the grammar and its plot element.
+    await runSpec(page, { data: [area, zones], plot: zonesPlot(400) }, 'each');
+
+    // The page empties the plot's element, runs a spec whose plot has width 'auto' on the same grammar, and destroys the
+    // grammar while the run loads its tables. The run still draws its plot, at 520 pixels, and then ends.
+    expect(await page.evaluate(async (spec) => {
+        document.getElementById('plot0')!.replaceChildren();
+        const running = window.grammar.run(spec);
+        window.grammar.destroy();
+        await running;
+        return document.querySelectorAll('#plot0 .autkMark').length;
+    }, { data: [area, zones], plot: zonesPlot('auto') } as UrbanSpec)).toBe(4);
+    expect(await svgWidths()).toEqual(['520']);
+
+    // The element widens, and the plot stays as it was drawn.
+    await page.evaluate(() => { document.getElementById('plot0')!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await svgWidths()).toEqual(['520']);
+});
+
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
     // A plot without an id is known by its dataRef. The second such plot of a table replaced the first in the registry,
     // so links, events and calls reached only the second.
