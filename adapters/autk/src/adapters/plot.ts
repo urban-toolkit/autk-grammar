@@ -95,12 +95,21 @@ async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerE
 /**
  * Stops a plot of width `'auto'` following its element's width, and leaves it drawn. autk-plot's `destroy()` disconnects
  * the plot's observer and, while the plot still owns its element, empties the element: what the element held goes back
- * in.
+ * in, and each box in it that was scrolled is scrolled back where it was, since a box taken out of the page and put
+ * back starts at its top.
  */
 export function stopFollowing(plot: AutkPlot, element: HTMLElement): void {
     const drawn = [...element.childNodes];
+    const scrolled = [...element.querySelectorAll('*')]
+        .filter((box) => box.scrollTop !== 0 || box.scrollLeft !== 0)
+        .map((box) => ({ box, top: box.scrollTop, left: box.scrollLeft }));
     plot.destroy();
-    if (!element.hasChildNodes()) element.append(...drawn);
+    if (element.hasChildNodes()) return;
+    element.append(...drawn);
+    for (const { box, top, left } of scrolled) {
+        box.scrollTop = top;
+        box.scrollLeft = left;
+    }
 }
 
 /** Takes a plot of width `'auto'` as soon as autk-plot has drawn it, with the element whose width it follows. */
