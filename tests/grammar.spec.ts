@@ -1320,6 +1320,35 @@ test("keeps what a run let go loads or computes out of the next run's caches, so
         .sort((a, b) => a - b))).toEqual([0, 20, 40, 60]);
 });
 
+test("draws no plot of a run the next run let go as it loaded, so none of width 'auto' stays in an element the next run leaves alone", async ({ page }) => {
+    // A run let go went on loading, then drew its plots, and a plot of width 'auto' of it, though stopped at once, stayed
+    // drawn in an element the next run drew nothing in.
+    await page.addStyleTag({ content: '#plot0, #plot1 { width: 520px; }' });
+    const zonesPlot = (id: string, width: number | 'auto'): PlotSpec =>
+        ({ id, dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width, height: 300 });
+    /** The width of each plot each element holds. */
+    const drawn = () => page.evaluate(() => ['plot0', 'plot1'].map((id) =>
+        [...document.querySelectorAll(`#${id} svg.autk-plot`)].map((svg) => svg.getAttribute('width'))));
+    // A first run makes the grammar and its two plot elements.
+    await runSpec(page, { data: [area, zones], plot: [zonesPlot('a', 400), zonesPlot('b', 400)] }, 'each');
+
+    // The page empties the plot elements and runs a spec of two plots, the second of width 'auto' in #plot1, without
+    // waiting for it, then a spec of one plot on the same grammar, which lets the first run go as it loads.
+    const first: UrbanSpec = { data: [area, zones], plot: [zonesPlot('a', 400), zonesPlot('b', 'auto')] };
+    const second: UrbanSpec = { data: [area, zones], plot: zonesPlot('c', 300) };
+    expect(await page.evaluate(([one, two]) => {
+        document.querySelectorAll('#stage [id^="plot"]').forEach((element) => element.replaceChildren());
+        const runs = [window.grammar.run(one), window.grammar.run(two)];
+        return Promise.all(runs.map((run) => run.then(() => null, (error: Error) => error.message)));
+    }, [first, second] as const)).toEqual([null, null]);
+    expect(await drawn()).toEqual([['300'], []]);
+
+    // The elements widen, and nothing is drawn in #plot1.
+    await page.evaluate(() => { for (const id of ['plot0', 'plot1']) document.getElementById(id)!.style.width = '720px'; });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(await drawn()).toEqual([['300'], []]);
+});
+
 test('removes the links between plots and maps at destroy(), so a click on a plot left drawn reaches no map', async ({ page }) => {
     // A link's handlers stayed on its plot, which destroy() leaves drawn: a click on the plot then set a selection on the
     // destroyed map.
