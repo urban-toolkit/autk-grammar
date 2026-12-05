@@ -986,6 +986,12 @@ type TickFormat = string;
  */
 type RowPosition = number;
 
+/**
+ * A plot's width or height in pixels, above 0.
+ * @exclusiveMinimum 0
+ */
+type PlotPixels = number;
+
 export interface PlotBase {
     /**
      * Name of the plot, which a link in `links` uses as its `source`. Unique among the ids of the maps and plots.
@@ -1090,8 +1096,32 @@ export interface PlotBase {
      * @minItems 1
      */
     selectFields?: string[],
-    width?: number,
-    height?: number,
+    /**
+     * Width of the plot in pixels, above 0, or `'auto'` to fill the content width of the element the plot draws in and
+     * draw it again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does. A
+     * brush drawn on the plot is kept too, scaled to the new width, so it covers the same values (autk-plot's
+     * `preserveBrushOnResize`), unless `events` lists two kinds of brush, of which autk-plot draws the last: that brush is
+     * cleared at each new width. autk-plot draws a plot without a width 800 pixels wide, and a plot of width `'auto'` too
+     * when it draws it while its element has no content width, as at its first drawing in a hidden element, or once the
+     * element's padding takes all its width: a plot already drawn keeps its last width while its element is hidden. A
+     * table fills the width of its element whatever its width: one of width `'auto'` is drawn once, as a table without a
+     * width. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one. A run
+     * refuses a width that is a number of 0 or less, as the schema does, and no other value: of the others the schema
+     * refuses, one that JavaScript reads as false, such as `null` or `NaN`, draws the plot at autk-plot's default width,
+     * and any other goes to autk-plot as it is. autk-plot draws in the width less the plot's left and right `margins`,
+     * 40 and 20 pixels by default, so a plot needs a width above those, above 60 pixels by default: a run takes a smaller
+     * width above 0, which leaves the plot no room to draw in.
+     */
+    width?: PlotPixels | 'auto',
+    /**
+     * Height of the plot in pixels, above 0. autk-plot draws a plot without a height 500 pixels tall. A run refuses a
+     * height that is a number of 0 or less, as the schema does, and no other value: of the others the schema refuses, one
+     * that JavaScript reads as false, such as `null` or `NaN`, draws the plot 500 pixels tall, and any other goes to
+     * autk-plot as it is. autk-plot draws in the height less the plot's top and bottom `margins`, 80 and 50 pixels by
+     * default, so a plot needs a height above those, above 130 pixels by default: a run takes a smaller height above 0,
+     * which leaves the plot no room to draw in.
+     */
+    height?: PlotPixels,
     margins?: { left: number; right: number; top: number; bottom: number },
     /** `dataRef` of the map layer this plot links its selection to. A shorthand for a link in `links`. */
     mapRef?: string,

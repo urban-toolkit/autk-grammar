@@ -4,7 +4,7 @@ import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
 import { rowKeys, translateIds } from '../rows';
-import { checkPlotSelection, plotKey, plotOptions } from '../plot-options';
+import { checkPlotSelection, plotKey, plotOptions, plotSize } from '../plot-options';
 import type { PlotColors } from '../plot-options';
 import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
 import { AutkPlot, PlotEvent as AutkPlotEvent, PlotStyle } from '@urban-toolkit/autk-plot';
@@ -52,21 +52,28 @@ export function setPlotColors(colors: PlotColors): void {
  * Links a plot to a layer of a map: picking on the layer selects the features in the plot, and a selection in
  * the plot highlights them on the layer. `rows` holds the key of the row the plot draws at each position: a selection
  * passes between the two by the rows each drew (see `translateIds`), since one position can be another row in each.
+ * Returns what removes the link's handlers, which `AutkGrammar.destroy` calls: the plot stays drawn after it, and a
+ * selection in it would still reach the destroyed map.
  */
-export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): void {
+export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): () => void {
     const { map, layerId } = layer;
     map.updateRenderInfo(layerId, { isClick: true });
 
     // A pick names the layer it was made on, so a pick on another layer of the map leaves the plot alone.
-    map.events.on(MapEvent.CLICK, ({ layerId: picked, selection }: MapEventData) => {
-        if (picked === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
-    });
+    const picked = ({ layerId: pickedLayer, selection }: MapEventData) => {
+        if (pickedLayer === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
+    };
+    map.events.on(MapEvent.CLICK, picked);
+    const offs = [() => map.events.off(MapEvent.CLICK, picked)];
 
     for(const event of events) {
-        plot.events.on(event, ({ selection }: PlotEventData) => {
+        const selected = ({ selection }: PlotEventData) => {
             map.setSelection(layerId, translateIds(selection, rows, layer.rows));
-        });
+        };
+        plot.events.on(event, selected);
+        offs.push(() => plot.events.off(event, selected));
     }
+    return () => { for (const off of offs) off(); };
 }
 
 /**
@@ -86,16 +93,49 @@ async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerE
 }
 
 /**
+ * Stops a plot of width `'auto'` following its element's width, and leaves it drawn. autk-plot's `destroy()` disconnects
+ * the plot's observer and, while the plot still owns its element, empties the element: what the element held goes back
+ * in, and the element and each box in it that was scrolled are scrolled back where they were, at once, though the page
+ * scrolls them smoothly. A box taken out of the page and put back starts at its top, and so can the element, emptied.
+ */
+export function stopFollowing(plot: AutkPlot, element: HTMLElement): void {
+    const drawn = [...element.childNodes];
+    const scrolled = [element, ...element.querySelectorAll('*')]
+        .filter((box) => box.scrollTop !== 0 || box.scrollLeft !== 0)
+        .map((box) => ({ box, top: box.scrollTop, left: box.scrollLeft }));
+    plot.destroy();
+    if (element.hasChildNodes()) return;
+    element.append(...drawn);
+    for (const { box, top, left } of scrolled) box.scrollTo({ top, left, behavior: 'instant' });
+}
+
+/** Takes a plot of width `'auto'` as soon as autk-plot has drawn it, with the element whose width it follows. */
+export type FollowPlot = (plot: AutkPlot, element: HTMLElement) => void;
+
+/**
+ * The plot adapter `AutkGrammar` runs: a run hands `resolvePlot` its own `follow` and `live` (see
+ * {@link createPlotAdapter}).
+ */
+export interface AutkPlotAdapter extends PlotAdapter {
+    resolvePlot(context: unknown, spec: PlotSpec, index?: number, follow?: FollowPlot, live?: () => boolean): Promise<void>;
+}
+
+/**
  * The plot adapter `AutkGrammar` runs. Each plot it draws goes in `plotRegistry`, the keys of the rows it draws in
  * `plotRows`, and the collection it handed autk-plot in `plotCollections`, by the plot's `id`, else its `dataRef`. A table
  * it reads from autk-db is the export the maps of the run draw, from `exports`. `colors` gives the page's plot colors the
- * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}).
+ * run's spec sets, which it sets just before it draws each plot (see {@link setPlotColors}). `resolvePlot` hands each
+ * plot of width `'auto'` to the `follow` its run passes, with the element it draws in, as soon as autk-plot has drawn it,
+ * and draws no plot once the `live` its run passes says `AutkGrammar` let the run go: the next run's plots, rows and
+ * links are in place of its own.
+ * What removes the handlers of a plot's links by its `mapRef` goes in `handlerCleanups`, which `AutkGrammar.destroy`
+ * calls.
  */
-export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors): PlotAdapter {
+export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotRegistry?: PlotRegistry, plotLinks?: PlotLinks, cache?: GeoJsonCache, computeCache?: ComputeCache, plotRows?: PlotRows, exports?: LayerExports, plotCollections?: PlotCollections, colors?: () => PlotColors, handlerCleanups?: Array<() => void>): AutkPlotAdapter {
 
     return {
-        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0): Promise<void> {
-            if(!targets || !targets.plot) return;
+        async resolvePlot(context: unknown, spec: PlotSpec, index: number = 0, follow?: FollowPlot, live: () => boolean = () => true): Promise<void> {
+            if(!live() || !targets || !targets.plot) return;
 
             // One id holds every plot; a list gives each plot its own, in the order of the plots.
             const target = Array.isArray(targets.plot) ? targets.plot[index] : targets.plot;
@@ -114,6 +154,8 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             const elements = spec.osmElements === true && computeCache?.has(key) ? await osmElementsOf(db, spec.dataRef, key, exports) : undefined;
             const cached = spec.osmElements === true ? undefined : cache?.get(key);
             const geojson: FeatureCollection = elements ?? computeCache?.get(key) ?? cached ?? await tableRows(db, spec.dataRef, key, exports, spec.osmElements);
+            // AutkGrammar may have let the run go while it waited: from here on the plot is made, without a wait.
+            if(!live()) return;
             // Refused before the plot is made, so a refused selection leaves no plot on the page.
             checkPlotSelection(spec, geojson.features?.length ?? 0);
             // mapRef names the table of the layers to link to: every layer that draws it, in every map. The maps are
@@ -127,17 +169,20 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             // autk-plot draws the plot as it makes it, in the page's colors: the run's, set here, after every wait of
             // the run, since another run may have set its own meanwhile.
             if (colors) setPlotColors(colors());
+            const size = plotSize(spec);
             const plot = new AutkPlot(div, {
                 type: grammarMarkToPlotType(spec.mark),
                 collection: geojson,
                 attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }) },
                 events,
                 ...plotOptions(spec, geojson.features ?? []),
-                ...(spec.width     && { width: spec.width }),
-                ...(spec.height    && { height: spec.height }),
+                ...size,
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
             });
+            // A plot handed width 'auto' follows its element's width from its first drawing until it is destroyed: its
+            // run's follow hands it to AutkGrammar, whose destroy(), and next run(), stop it. A table is handed none.
+            if(size.width === 'auto') follow?.(plot, div);
             // autk-plot's scatter plot draws every point in its mark color, and colors the points by `color` only when it
             // styles them for a selection: style them once, with nothing selected.
             if(spec.mark === 'scatter' && spec.color !== undefined)
@@ -150,7 +195,7 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             plotRows?.set(plotKey(spec), rows);
 
             for(const layer of linked) {
-                linkPlotToLayer(plot, rows, events, layer);
+                handlerCleanups?.push(linkPlotToLayer(plot, rows, events, layer));
                 addPlotLink(plotLinks, plotKey(spec), layer);
             }
         }

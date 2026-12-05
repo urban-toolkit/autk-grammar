@@ -1,6 +1,6 @@
 // Code a host writes against the grammar's types, which host-types.mts compiles: a patch keeps it compiling, as it did
 // with 5.6.0. It is never run.
-import type { HeatmapSourceSpec, JoinSourceSpec, MapSpec } from '../../grammar/src/types';
+import type { HeatmapSourceSpec, JoinSourceSpec, MapSpec, PlotSpec } from '../../grammar/src/types';
 import type { HeatmapAggregateFunction } from '../../grammar/src/constants';
 
 type HeatmapEntry = NonNullable<HeatmapSourceSpec['groupBy']>[number];
@@ -32,3 +32,13 @@ export const entries: [HeatmapEntry, JoinEntry] = [{ column: 'id' }, { column: '
 /** A heatmap refuses collect, which lists rows while a cell holds one value, and so does its type. */
 // @ts-expect-error collect is no aggregate of a heatmap.
 export const collected: HeatmapEntry = { column: 'id', aggregateFn: 'collect' };
+
+/** A plot that fills the width of its element, such as a host's pane, beside a plot of a width in pixels. */
+export const plots: PlotSpec[] = [
+    { id: 'pane', dataRef: 'spots', mark: 'scatter', axis: ['x', 'y'], width: 'auto', height: 300 },
+    { id: 'fixed', dataRef: 'spots', mark: 'bar', axis: ['x', 'y'], width: 420, height: 300 },
+];
+
+/** A plot's width is a number of pixels or 'auto', and no other word. */
+// @ts-expect-error full is no width of a plot.
+export const full: PlotSpec = { dataRef: 'spots', mark: 'bar', axis: ['x'], width: 'full' };
