@@ -15,8 +15,9 @@ function isUiObject(showUi: unknown): showUi is Record<string, unknown> {
 
 /**
  * Why a run refuses a map's `showUi`, or `undefined` when it takes it: an object that sets a control other than `menu`
- * and `legend`, or sets one to a value that is not `true` or `false`. A `showUi` that is not an object is taken as it
- * was before the object form: `false` hides both controls, and any other value shows them.
+ * and `legend`, or sets one to a value that is not `true` or `false`. A `showUi` that is not an object is not checked:
+ * `false` hides both controls, and any other value shows them. So every value the type and schema accepted before the
+ * object form draws as it did then; an object, which the schema refused then, is checked.
  */
 export function showUiRefusal(showUi: unknown): string | undefined {
     if (!isUiObject(showUi)) return undefined;
