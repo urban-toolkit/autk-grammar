@@ -584,7 +584,7 @@ export type MapLayerSpec = {
     /**
      * Show this layer's color scale in the map's legend, which otherwise shows the last layer whose colors autk-map set,
      * about the last layer colored by value. One layer of a map at most; a layer colored by value, or a raster, whose
-     * legend it shows; and a map that shows its controls. The layers pick as their `isPick` says. Read by the Autark
+     * legend it shows; and a map that shows its legend. The layers pick as their `isPick` says. Read by the Autark
      * adapter; the deck.gl adapter ignores it.
      */
     legend?: boolean,
@@ -897,6 +897,24 @@ export type BasemapSpec = {
 }
 
 /**
+ * The floating controls autk-map shows on a map, set apart: a control set to `false` is hidden, and one left out is
+ * shown. The "made with autark" credit stays. A run refuses another key, and a value that is not `true` or `false`.
+ * @propertyNames {"enum": ["menu", "legend"]}
+ */
+export type MapUiSpec = {
+    /**
+     * The menu of the map's layers, at the map's top left, where each layer can be hidden and shown. Defaults to
+     * `true`.
+     */
+    menu?: boolean,
+    /**
+     * The legend, at the map's bottom right, which shows the color scale of one layer (see a layer's `legend`). Defaults
+     * to `true`.
+     */
+    legend?: boolean,
+}
+
+/**
  * A map view.
  */
 export type MapSpec = {
@@ -929,10 +947,11 @@ export type MapSpec = {
     invalidValueColor?: HexColor,
     /**
      * Whether autk-map shows its floating controls on the map: the menu of its layers and the legend. `false` hides them,
-     * and the "made with autark" credit stays. Defaults to `true`. Read by the Autark adapter; the deck.gl adapter ignores
-     * it.
+     * and the "made with autark" credit stays. Defaults to `true`. An object sets each control apart: one it sets to
+     * `false` is hidden and one it leaves out is shown, so `{ legend: false }` hides the legend and keeps the menu. Read
+     * by the Autark adapter; the deck.gl adapter ignores it.
      */
-    showUi?: boolean,
+    showUi?: boolean | MapUiSpec,
     /** Where the map looks from. */
     camera?: CameraSpec,
     /**

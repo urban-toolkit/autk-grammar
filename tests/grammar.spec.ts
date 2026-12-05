@@ -1462,6 +1462,39 @@ test('hides the floating menu and legend of a map with showUi false, and keeps i
     expect(await ui()).toEqual({ menu: true, legend: true, credit: true });
 });
 
+test('hides the legend alone or the menu alone of a map whose showUi is an object, and keeps its credit', async ({ page }) => {
+    const zonesWith = (showUi: MapSpec['showUi']): UrbanSpec => ({
+        data: [area, zones],
+        map: { showUi, layerRefs: [{ dataRef: 'zones', title: 'Zones', getFnv: 'v' }] },
+    });
+    const ui = () => page.evaluate(() => window.mapUi('map0'));
+
+    // The legend hidden and the menu kept: autk-map builds no legend for the layer colored by value.
+    await runSpec(page, zonesWith({ legend: false }));
+    expect(await ui()).toEqual({ menu: true, legend: false, credit: true });
+    expect(await page.evaluate(() => window.legend())).toBeNull();
+    await expectDrawn(page, 'map0');
+
+    // The menu hidden and the legend kept, which shows the layer's scale.
+    await runSpec(page, zonesWith({ menu: false }));
+    expect(await ui()).toEqual({ menu: false, legend: true, credit: true });
+    expect((await page.evaluate(() => window.legend()))?.visible).toBe(true);
+    await expectDrawn(page, 'map0');
+
+    // A control the object leaves out is shown, as with showUi true, and both set to false hide both, as with false.
+    await runSpec(page, zonesWith({}));
+    expect(await ui()).toEqual({ menu: true, legend: true, credit: true });
+    await runSpec(page, zonesWith({ menu: false, legend: false }));
+    expect(await ui()).toEqual({ menu: false, legend: false, credit: true });
+
+    // Refused before the map is made: a control the grammar does not set, and a value that is not true or false.
+    await expect(runSpec(page, zonesWith({ legend: false, selection: true } as never)))
+        .rejects.toThrow('Map 0: showUi sets menu and legend, not "selection".');
+    await expect(runSpec(page, zonesWith({ legend: 'no' } as never)))
+        .rejects.toThrow('Map 0: showUi.legend must be true or false, not "no".');
+    expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
+});
+
 test("shows the color scale of the layer that sets legend in the map's legend, and leaves picking as the layers set it", async ({ page }) => {
     // Zones valued 0 to 30 and lots valued 0 to 60, both colored by value; the lots pick.
     const twoScales = (zonesOptions: Partial<MapLayerSpec> = {}, lotsOptions: Partial<MapLayerSpec> = {}, mapOptions: Partial<MapSpec> = {}): UrbanSpec => ({
@@ -1493,11 +1526,17 @@ test("shows the color scale of the layer that sets legend in the map's legend, a
     await runSpec(page, heatmapWith({ legend: true }));
     expect(await legend()).toMatchObject({ title: 'heatmap', visible: true });
 
+    // A map whose showUi hides its menu alone keeps the legend, which shows the layer that sets legend.
+    await runSpec(page, twoScales({ legend: true }, {}, { showUi: { menu: false } }));
+    expect(await legend()).toMatchObject({ title: 'Zones', visible: true });
+
     // Refused: two legends in a map, a legend the map's showUi hides, and a layer drawn in one color.
     await expect(runSpec(page, twoScales({ legend: true }, { legend: true })))
         .rejects.toThrow('Map 0: layers "Zones" and "Lots" each set legend: a map shows one legend.');
     await expect(runSpec(page, twoScales({ legend: true }, {}, { showUi: false })))
         .rejects.toThrow(`Layer "Zones": legend shows the layer in the map's legend, and the map's showUi is false, which hides the legend.`);
+    await expect(runSpec(page, twoScales({ legend: true }, {}, { showUi: { legend: false } })))
+        .rejects.toThrow(`Layer "Zones": legend shows the layer in the map's legend, and the map's showUi.legend is false, which hides the legend.`);
     await expect(runSpec(page, twoScales({ legend: true, color: '#1f77b4' })))
         .rejects.toThrow('Layer "Zones": legend shows the color scale of a layer colored by value, and the layer is drawn in one color.');
 });
