@@ -4,7 +4,7 @@ import type {
     CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec,
     MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
-import type { CameraView, DrawnMark, LayerState, PaneBox, RunSummary, TerrainState } from './app/main';
+import type { CameraView, DrawnMark, LayerState, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
@@ -1269,6 +1269,82 @@ test("makes and draws nothing more for a run the next run let go as it loaded, s
         [spec(squares('zones', 40.75)), spec(squares('zones', 40.75, 20))] as const);
     expect(outcome).toEqual({ firstRun: null, secondMap: true, secondCollection: true, addedHandlers: 0 });
     expect((await plotMarks(page, 'plot0')).map(({ datum }) => datum?.v)).toEqual([0, 20, 40, 60]);
+});
+
+test("keeps the next run's map drawn on the canvas where a map of a run it let go ends its load", async ({ page }) => {
+    // A run let go destroys the map it was loading once the map has loaded, or failed to. autk-map's destroy()
+    // unconfigures the WebGPU context of the canvas, which every map on the canvas shares, and only a resize of the window
+    // configures it again, so the next run's map on the canvas drew nothing more: its canvas read back blank.
+    const spec = (...dataRefs: string[]): UrbanSpec => ({
+        data: [area, zones],
+        map: { layerRefs: dataRefs.map((dataRef) => ({ dataRef, color: '#d62728' })) },
+    });
+    type Held = { held: Record<string, { hold: MapInitHold; run: Promise<string | null> }>; requested: number };
+    /** Runs `s` on the grammar as `name`, without waiting for it, and waits until its map waits in `init()` at `at`. */
+    const startHeld = (name: string, s: UrbanSpec, at?: 'start' | 'end') => page.evaluate(async ([n, run, where]) => {
+        const pending = window as unknown as Held;
+        const hold = window.holdNextMapInit(where);
+        pending.held = { ...pending.held, [n]: { hold, run: window.grammar.run(run).then(() => null, (error: Error) => error.message) } };
+        await Promise.race([hold.reached, pending.held[n].run]);
+    }, [name, s, at] as const);
+    /** Lets the map of the run `name` go on, and waits for the run's end: null, or its error's message. */
+    const release = (name: string) => page.evaluate((n) => {
+        const { hold, run } = (window as unknown as Held).held[n];
+        hold.release();
+        return run;
+    }, name);
+    /** autk-map's controls on the page, each map's own: by id, which names the map's controls, or by class. */
+    const controls = () => page.evaluate(() =>
+        [...document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]')]
+            .map((element) => element.id || element.className));
+    const runAgain = (s: UrbanSpec) => page.evaluate((run) => window.runAgain(run), s);
+    // A first run makes the grammar and its canvas.
+    await runSpec(page, spec('zones'));
+
+    // A run is let go as its map waits at the start of its init(), and the next run draws its map on the same canvas.
+    await startHeld('loaded', spec('zones'));
+    await runAgain(spec('zones'));
+    expect(await drawnPixels(page, "the next run's map")).toBeGreaterThan(0);
+    const nextControls = await controls();
+    // Counts the frames the next run's map asks for from here.
+    await page.evaluate(() => {
+        const map = window.grammar.maps[0];
+        const own = map.requestRender.bind(map);
+        (window as unknown as Held).requested = 0;
+        map.requestRender = () => {
+            (window as unknown as Held).requested += 1;
+            own();
+        };
+    });
+    // The first map then loads, and is destroyed. The next run's map draws again, and asks for that frame itself: the
+    // count is read first, since readMap, which drawnPixels calls, asks the map for a frame too.
+    expect(await release('loaded')).toBeNull();
+    const requested = await page.evaluate(() => (window as unknown as Held).requested);
+    expect(await drawnPixels(page, "the next run's map, once the map of the run let go is destroyed")).toBeGreaterThan(0);
+    expect(requested, "frames the next run's map asked for as the first map was destroyed").toBeGreaterThan(0);
+    // The first map's controls went with it.
+    expect(await controls()).toEqual(nextControls);
+    expect(await page.evaluate(() => window.grammar.maps.length)).toBe(1);
+
+    // The same, with a map of the run let go whose layers fail to load, which is destroyed as it fails. How that run's
+    // run() ends is another test's.
+    await startHeld('failing', spec('zones', 'nowhere'));
+    await runAgain(spec('zones'));
+    const failedNextControls = await controls();
+    await release('failing');
+    expect(await drawnPixels(page, "the next run's map, once the failed map of the run let go is destroyed")).toBeGreaterThan(0);
+    expect(await controls()).toEqual(failedNextControls);
+
+    // A run is let go as its map waits at the start of its init(), and the next run's map waits at the end of its own,
+    // which configured the canvas's context and drew a first frame. The first map loads, and is destroyed while the next
+    // one waits; then the next one loads, and is drawn.
+    await startHeld('letGo', spec('zones'));
+    await startHeld('next', spec('zones'), 'end');
+    const loadingNextControls = await controls();
+    expect(await release('letGo')).toBeNull();
+    expect(await release('next')).toBeNull();
+    expect(await drawnPixels(page, "the next run's map, loaded once the map of the run let go was destroyed")).toBeGreaterThan(0);
+    expect(await controls()).toEqual(loadingNextControls);
 });
 
 test("keeps what a run let go loads or computes out of the next run's caches, so the next run's plot and data are its own", async ({ page }) => {

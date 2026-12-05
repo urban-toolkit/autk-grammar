@@ -125,7 +125,7 @@ declare global {
         runWrapped: (spec: UrbanSpec) => Promise<WrappedRun>;
         runWrappedAgain: (spec: UrbanSpec) => Promise<WrappedRun>;
         runPastAnother: (first: UrbanSpec, second: UrbanSpec, plotId: string) => Promise<PastAnother>;
-        holdNextMapInit: () => MapInitHold;
+        holdNextMapInit: (at?: 'start' | 'end') => MapInitHold;
         handedToLayer: (canvasId: string, dataRef: string, layerId: string) => boolean;
         readMap: (canvasId: string) => Promise<string>;
         mapLayers: (canvasId: string) => LayerState[];
@@ -195,29 +195,32 @@ AutkMap.prototype.loadTerrain = function (this: AutkMap, ...args: Parameters<Aut
     return loadTerrain.apply(this, args);
 };
 
-/** The hold the next map's `init()` waits in, which `window.holdNextMapInit` sets, and that `init()` takes. */
-let mapInitHold: { reached: () => void; released: Promise<void> } | undefined;
+/**
+ * The hold the next map's `init()` waits in, which `window.holdNextMapInit` sets, and that `init()` takes: at its start,
+ * before autk-map's own `init()`, or at its end, after it. `wait` settles once the hold is released.
+ */
+let mapInitHold: { at: 'start' | 'end'; wait: () => Promise<void> } | undefined;
 const init = AutkMap.prototype.init;
 AutkMap.prototype.init = async function (this: AutkMap, ...args: Parameters<AutkMap['init']>) {
     const hold = mapInitHold;
     mapInitHold = undefined;
-    if (hold) {
-        hold.reached();
-        await hold.released;
-    }
-    return init.apply(this, args);
+    if (hold?.at === 'start') await hold.wait();
+    await init.apply(this, args);
+    if (hold?.at === 'end') await hold.wait();
 };
 
 /**
  * Holds the next map a run makes in its `init()`, which the map adapter awaits once it has made the map, before it
  * loads the map's layers, until `release()`: a test does what it does there, such as `destroy()`, once `reached`
- * settles.
+ * settles. The map waits at the start of its `init()`, before autk-map's own, or with `at` `'end'` once autk-map's own
+ * `init()` has run: the map has then configured its canvas's WebGPU context, drawn a first frame and built its controls.
  */
-window.holdNextMapInit = () => {
+window.holdNextMapInit = (at: 'start' | 'end' = 'start') => {
     let reached = () => {};
     let release = () => {};
     const atHold = new Promise<void>((resolve) => { reached = resolve; });
-    mapInitHold = { reached, released: new Promise<void>((resolve) => { release = resolve; }) };
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    mapInitHold = { at, wait: () => { reached(); return released; } };
     return { reached: atHold, release };
 };
 

@@ -704,13 +704,24 @@ function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
     });
 }
 
-/** Destroys a map a run made and does not keep: its layers failed to load, or `AutkGrammar` let the run go. */
-function destroyUnkept(map: AutkMap): void {
+/**
+ * Destroys a map a run made and does not keep: its layers failed to load, or `AutkGrammar` let the run go. autk-map's
+ * `destroy()` unconfigures the WebGPU context of the map's canvas, which every map drawn on that canvas shares, and only
+ * a resize of the window configures it again: each map of `kept` on the canvas, such as the next run's, configures it
+ * again and draws a frame, or it would draw nothing more. `kept` is the grammar's list of maps, which `destroy()` empties
+ * in place rather than replacing, so it holds the maps the grammar keeps now, though the run that made `map` was let go.
+ */
+function destroyUnkept(map: AutkMap, kept?: AutkMap[]): void {
     try {
         map.destroy();
     } catch {
         // The run reports its own error, or none, not the teardown's.
     }
+    kept?.forEach((other) => {
+        if (other.canvas !== map.canvas) return;
+        other.renderer.configureContext();
+        other.requestRender();
+    });
 }
 
 /** The map adapter `AutkGrammar` runs: a run hands `resolveMap` its own `live` (see {@link createMapAdapter}). */
@@ -993,13 +1004,13 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         await resolveCameraCenter(context, map, spec.camera.center)
                             .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                 } catch(error) {
-                    destroyUnkept(map);
+                    destroyUnkept(map, maps);
                     throw error;
                 }
                 // A run AutkGrammar let go while the map loaded keeps no map either: the grammar, which destroyed the
                 // run's maps, never knew this one, and the next run's are in its place.
                 if(!live()) {
-                    destroyUnkept(map);
+                    destroyUnkept(map, maps);
                     return;
                 }
 
@@ -1018,6 +1029,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(spec.camera)
                     applyCamera(map, spec.camera);
 
+                // A map of a run let go that was destroyed on this canvas while this one loaded unconfigured the WebGPU
+                // context the two share, and destroyUnkept configured it again only for the maps the grammar kept then.
+                map.renderer.configureContext();
                 map.draw();
 
                 // The camera tour starts from the view just drawn; the run does not wait for it.
