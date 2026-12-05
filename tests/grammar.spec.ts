@@ -1355,29 +1355,41 @@ test('removes the links between plots and maps at destroy(), so a click on a plo
     expect(await selections()).toBe(2);
 });
 
-test("keeps each box in the element of a plot of width 'auto' scrolled where it was as destroy() stops the plot", async ({ page }) => {
+test("keeps the element of a plot of width 'auto', and each box in it, scrolled where it was as destroy() stops the plot, at once", async ({ page }) => {
     // destroy() stops such a plot with autk-plot's destroy(), which empties the plot's element, and then puts back what the
-    // element held. A box taken out of the page and put back starts at its top.
-    await page.addStyleTag({ content: '#plot0 { width: 520px; }' });
+    // element held. A box taken out of the page and put back starts at its top. On a page that scrolls the boxes
+    // smoothly, destroy() scrolled such a box back over the next frames, and before those it was still at its top.
+    await page.addStyleTag({ content: '#plot0 { width: 520px; height: 200px; overflow: auto; }' });
     await runSpec(page, { data: [area, zones], plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], width: 'auto', height: 300 } }, 'each');
-    // The page keeps a box of notes in the plot's element, under the plot, scrolled down and to the right.
-    const notes = () => page.evaluate(() => {
-        const box = document.getElementById('notes')!;
-        return { top: box.scrollTop, left: box.scrollLeft, element: box.parentElement?.id, plots: document.querySelectorAll('#plot0 svg.autk-plot').length };
-    });
+    // The page keeps a box of notes in the plot's element, under the plot, scrolled down and to the right, and scrolls the
+    // element down, past the top of the plot.
+    type Scrolled = { scrolled: () => { element: number[]; notes: number[]; parent?: string; plots: number } };
     await page.evaluate(() => {
+        const element = document.getElementById('plot0')!;
         const box = document.createElement('div');
         box.id = 'notes';
         Object.assign(box.style, { width: '200px', height: '60px', overflow: 'auto', whiteSpace: 'pre', font: '12px monospace' });
         box.textContent = Array.from({ length: 30 }, (_, line) => `note ${line} `.repeat(12)).join('\n');
-        document.getElementById('plot0')!.append(box);
+        element.append(box);
         box.scrollTop = 120;
         box.scrollLeft = 80;
+        element.scrollTop = 100;
+        (window as unknown as Scrolled).scrolled = () => ({
+            element: [element.scrollTop, element.scrollLeft],
+            notes: [box.scrollTop, box.scrollLeft],
+            parent: box.parentElement?.id,
+            plots: element.querySelectorAll('svg.autk-plot').length,
+        });
     });
-    expect(await notes()).toEqual({ top: 120, left: 80, element: 'plot0', plots: 1 });
+    const where = { element: [100, 0], notes: [120, 80], parent: 'plot0', plots: 1 };
+    expect(await page.evaluate(() => (window as unknown as Scrolled).scrolled())).toEqual(where);
 
-    await page.evaluate(() => window.grammar.destroy());
-    expect(await notes()).toEqual({ top: 120, left: 80, element: 'plot0', plots: 1 });
+    // From here on the page scrolls both smoothly. They are read before the next frame.
+    await page.addStyleTag({ content: '#plot0, #notes { scroll-behavior: smooth; }' });
+    expect(await page.evaluate(() => {
+        window.grammar.destroy();
+        return (window as unknown as Scrolled).scrolled();
+    })).toEqual(where);
 });
 
 test('refuses two plots known by one name: two of a table without ids, or an id that is the dataRef of another plot', async ({ page }) => {
