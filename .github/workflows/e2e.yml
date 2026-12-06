@@ -31,10 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         # locked: the versions in package-lock.json
-        # next: the newest Autark release candidates on npm (its `next` tag), to catch one that breaks the grammar.
-        # npm's `latest` is still Autark 4.1.1, which this grammar does not run on; at Autark 5.0.0 this leg goes back
-        # to `latest`.
-        autark: [locked, next]
+        # latest: the newest Autark releases on npm, to catch releases that break the grammar
+        autark: [locked, latest]
 
     steps:
       - name: Checkout
@@ -50,15 +48,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Use the newest Autark release candidates
-        if: matrix.autark == 'next'
+      - name: Use the latest Autark releases
+        if: matrix.autark == 'latest'
         run: |
           npm install --no-save \
-            @urban-toolkit/autk-core@next \
-            @urban-toolkit/autk-db@next \
-            @urban-toolkit/autk-map@next \
-            @urban-toolkit/autk-plot@next \
-            @urban-toolkit/autk-compute@next
+            @urban-toolkit/autk-core@latest \
+            @urban-toolkit/autk-db@latest \
+            @urban-toolkit/autk-map@latest \
+            @urban-toolkit/autk-plot@latest \
+            @urban-toolkit/autk-compute@latest
 
       - name: Show Autark versions
         run: npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true
