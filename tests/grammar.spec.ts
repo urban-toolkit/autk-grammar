@@ -3843,7 +3843,7 @@ test('accepts useCentroid on a heatmap', async ({ page }) => {
 test('builds a heatmap band with normalize: from the raw counts on autk-db 4.1.1, rescaled from 0 to 1 with autark#132', async ({ page }) => {
     // autk-db 4.1.1 builds a normalized band from the values as they are, under the label it has without normalize.
     // urban-toolkit/autark#132, on Autark's main, rescales it from 0 to 1 across the cells and adds _norm to its label.
-    // The label tells which of the two built the band. Autark 5.0.0-rc.2 holds #132, so both E2E legs check the rescaled
+    // The label tells which of the two built the band. Autark 5.0.0 holds #132, so both E2E legs check the rescaled
     // one.
     const [neighborhoods, noise, source] = heatmapGeojson.data!;
     const heatmap = source as HeatmapSourceSpec;
@@ -3983,7 +3983,7 @@ test('autk-db 4.1.1, handed the jsonObject rows of an update as 5.6.0 handed the
     // its jsonObject to updateTable unchanged (window.dbUpdate). autk-db stages the rows with DuckDB's read_json_auto,
     // deletes the table's rows whose idColumn value a staged row has, then inserts every staged row by position. The
     // grammar writes such rows as autk-db wrote these, each with its keys in the table's column order (the next test).
-    // Both E2E legs run autk-db 5.0.0-rc.2, which writes them as 4.1.1 did, so a later autk-db that writes them
+    // Both E2E legs run autk-db 5.0.0, which writes them as 4.1.1 did, so a later autk-db that writes them
     // otherwise fails here.
     const zoneCounts = (zone: string, count: string): DataSourceSpec => ({ type: 'csv', outputTableName: 'zones', csvObject: [[zone, count], [1, 10], [2, 20]] });
     const sales: DataSourceSpec = { type: 'csv', outputTableName: 'sales', csvObject: [['month', 'total'], ['Jan', 3], ['Feb', 5]] };
