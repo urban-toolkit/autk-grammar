@@ -68,14 +68,19 @@ expect('line with binning-events', { plot: { ...plot, mark: 'line', transform: {
 expect('table with sort', { plot: { ...plot, mark: 'table', transform: { preset: 'sort' } } }, true);
 expect('heatmatrix with binning-2d', { plot: { ...plot, mark: 'heatmatrix', transform: { preset: 'binning-2d' } } }, true);
 expect('parallel coordinates with any preset', { plot: { ...plot, mark: 'parallel-coordinates', transform: { preset: 'binning-1d' } } }, true);
+expect('fit flat map', { map: { ...layers, camera: { fitBounds: true } } }, true);
 expect('map camera', { map: { ...layers, camera: { zoom: 14, pitch: 60, bearing: 90 } } }, true);
 expect('map camera with one field', { map: { ...layers, camera: { pitch: 45 } } }, true);
 expect('layout grid', { map: layers, layout: { type: 'grid', columns: 3, gap: 8 } }, true);
 expect('layout without fields', { map: layers, layout: {} }, true);
 expect('ids and a link', { map: { ...layers, id: 'm' }, plot: { ...plot, mark: 'scatter', id: 'p' }, links: [{ source: 'p', target: 'm' }] }, true);
 expect('link naming a layer', { map: { ...layers, id: 'm' }, plot: { ...plot, mark: 'scatter', id: 'p' }, links: [{ source: 'p', target: 'm', layer: 'Roads' }] }, true);
+expect('filter link', { map: layers, links: [{ source: 'a', target: 'b', action: 'filter' }] }, true);
+expect('unknown link action', { map: layers, links: [{ source: 'a', target: 'b', action: 'hide' }] }, false);
 expect('no links', { map: layers, links: [] }, true);
 expect('layer selectFields', { map: { layerRefs: [{ dataRef: 't', isPick: true, selectFields: ['id'] }] } }, true);
+expect('brush and hover', { plot: { ...plot, mark: 'scatter', events: ['brush', 'hover'] } }, true);
+expect('unknown plot event', { plot: { ...plot, mark: 'scatter', events: ['mouseover'] } }, false);
 expect('scatter selectFields', { plot: { ...plot, mark: 'scatter', events: ['click'], selectFields: ['city', 'id'] } }, true);
 expect('bar selectFields', { plot: { ...plot, mark: 'bar', events: ['brushX'], selectFields: ['id'] } }, true);
 expect('layer title, color, outline and width', { map: { layerRefs: [{ dataRef: 't', title: 'Trees', color: '#1f77b4', stroke: '#D62728', width: 2.5 }] } }, true);
@@ -84,6 +89,8 @@ expect('points layer pointSize in meters', { map: { layerRefs: [{ dataRef: 't', 
 expect('points layer pointSize below a meter', { map: { layerRefs: [{ dataRef: 't', pointSize: 0.5 }] } }, true);
 expect('raster scale centered and reversed', { map: { layerRefs: [{ dataRef: 'r', colorMapInterpolator: 'interpolateRdBu', colorMapCenter: -1.5, colorMapReverse: true }] } }, true);
 expect('raster transfer function', { map: { layerRefs: [{ dataRef: 'r', transferFunction: { mode: 'linear', opacityMin: 0, opacityMax: 1, gamma: 2, zeroCenter: 5 } }] } }, true);
+expect('RGB raster', { map: { layerRefs: [{ dataRef: 'r', rgbBands: ['r', 'g', 'b'] }] } }, true);
+expect('missing blue band', { map: { layerRefs: [{ dataRef: 'r', rgbBands: ['r', 'g'] }] } }, false);
 expect('raster cells opaque', { map: { layerRefs: [{ dataRef: 'r', transferFunction: { opacityMin: 1, opacityMax: 1 } }] } }, true);
 expect('layer color range', { map: { layerRefs: [{ dataRef: 't', getFnv: 'v', colorMapRange: [0, 11] }] } }, true);
 expect('raster color range centered and reversed', {
@@ -105,6 +112,7 @@ expect('osm tag sets of each geometry type, without autoLoadLayers', withTagSets
     tagSet({ name: 'parks', type: 'polygons', tags: [{ key: 'leisure', value: 'park' }, { key: 'addr:street' }] }),
 ]), true);
 expect('osm tag sets with layers', withTagSets([tagSet({})], { autoLoadLayers: { layers: ['roads'] } }), true);
+expect('osm tag sets with a pbf', withTagSets([tagSet({})], { pbfFileUrl: 'downtown.osm.pbf' }), true);
 expect('osm with a pbf and no tag sets', withTagSets([], { pbfFileUrl: 'downtown.osm.pbf' }), true);
 expect('osm with forceRefresh', { data: [{ ...osm, forceRefresh: true }] }, true);
 expect('osm with forceRefresh as a string', { data: [{ ...osm, forceRefresh: 'yes' }] }, false);
@@ -123,7 +131,28 @@ expect('join without joinDataRef', { data: [{ type: 'join', dataRef: 't' }] }, f
 expect('map without layerRefs', { map: {} }, false);
 expect('layer without dataRef', { map: { layerRefs: [{ opacity: 1 }] } }, false);
 expect('unknown color scheme', { map: { layerRefs: [{ dataRef: 't', colorMapInterpolator: 'rainbow' }] } }, false);
-expect('plot with unknown mark', { plot: { dataRef: 't', mark: 'pie', axis: ['a'] } }, false);
+expect('grouped bars', { plot: { ...plot, mark: 'bar', series: 'city', scales: { y: { domain: [0, 1] } },
+    annotations: [{ id: 'mean', type: 'line', y: 'mean' }] } }, true);
+expect('filtered top bars', { plot: { ...plot, mark: 'bar', filter: [{ attribute: 'x', op: 'in', value: ['a'] }],
+    topK: { k: 2, others: 'Rest' } } }, true);
+expect('negative k', { plot: { ...plot, mark: 'bar', topK: { k: -1 } } }, false);
+expect('invalid operator', { plot: { ...plot, mark: 'bar', filter: { attribute: 'x', op: 'bad', value: 1 } } }, false);
+expect('missing point coordinate', { plot: { ...plot, mark: 'bar', annotations: [{ id: 'p', type: 'point', x: 1 }] } }, false);
+expect('box plot', { plot: { dataRef: 't', axis: ['group', 'value', '@transform'], mark: 'boxplot', transform: { preset: 'box-stats' } } }, true);
+expect('box plot needs statistics', { plot: { dataRef: 't', axis: ['group', 'value', '@transform'], mark: 'boxplot' } }, false);
+expect('hexbin', { plot: { dataRef: 't', axis: ['x', 'y'], mark: 'hexbin', transform: { preset: 'binning-hex' } } }, true);
+expect('plot with unknown mark', { plot: { dataRef: 't', mark: 'unknown', axis: ['a'] } }, false);
+expect('bubble', { plot: { dataRef: 't', mark: 'bubble', axis: ['x', 'y', 'size'] } }, true);
+expect('missing size', { plot: { dataRef: 't', mark: 'bubble', axis: ['x', 'y'] } }, false);
+const density = (points: number) => ({ plot: { dataRef: 't', mark: 'density', axis: ['x', '@transform'],
+    transform: { preset: 'density', options: { points } } } });
+expect('density', density(48), true);
+expect('density with one point', density(1), false);
+for (const mark of ['pie', 'donut']) {
+    const slices = { dataRef: 't', mark, axis: ['group', '@transform'] };
+    expect(mark, { plot: { ...slices, transform: { preset: 'binning-1d' } } }, true);
+    expect(mark + ' with mean', { plot: { ...slices, transform: { preset: 'binning-1d', options: { reducer: 'avg' } } } }, false);
+}
 expect('plot with empty axis', { plot: { dataRef: 't', mark: 'bar', axis: [] } }, false);
 expect('plot without axis', { plot: { dataRef: 't', mark: 'bar' } }, false);
 expect('compute without an output', { compute: [{ dataRef: 't', attributes: {}, wgslFunction: 'return 1;' }] }, false);
@@ -174,6 +203,10 @@ for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['windows', wi
 }
 expect('clusters pass into a new table with writeBack', { compute: [{ ...clustersPass, outputTableName: 'blocks', writeBack: true }] }, true);
 const heat = { type: 'heatmap', outputTableName: 'h', joinDataRef: 'n', near: { distance: 500 }, grid: { rows: 10, columns: 10 } };
+for (const smoothingSigma of [0, 1.5, 32])
+    expect(`heatmap sigma ${smoothingSigma}`, { data: [{ ...heat, smoothingSigma }] }, true);
+for (const smoothingSigma of [-0.1, 32.1, '1', true, null])
+    expect(`invalid heatmap sigma ${smoothingSigma}`, { data: [{ ...heat, smoothingSigma }] }, false);
 expect('heatmap with useCentroid', { data: [{ ...heat, near: { distance: 500, useCentroid: false } }] }, true);
 expect('heatmap with a non-boolean useCentroid', { data: [{ ...heat, near: { distance: 500, useCentroid: 'no' } }] }, false);
 expect('heatmap groupBy with count', { data: [{ ...heat, groupBy: [{ column: 'Unique Key', aggregateFn: 'count' }] }] }, true);
@@ -271,6 +304,8 @@ expect('layer color without #', layer({ color: '1f77b4' }), false);
 expect('layer stroke true', layer({ stroke: true }), false);
 expect('layer stroke by name', layer({ stroke: 'blue' }), false);
 expect('layer pointSize', layer({ pointSize: 30 }), true);
+expect('planar point radius', layer({ pointSize: 160, pointSizeUnits: 'planar' }), true);
+expect('unknown point units', layer({ pointSize: 2, pointSizeUnits: 'pixels' }), false);
 expect('layer pointSize zero', layer({ pointSize: 0 }), false);
 expect('layer width zero', layer({ width: 0 }), false);
 expect('layer width negative', layer({ width: -2 }), false);
@@ -310,7 +345,7 @@ expect('osm bbox with geocodeArea and areas', osmIn({ bbox: box, geocodeArea: 'C
 expect('osm bbox with geocodeArea', osmIn({ bbox: box, geocodeArea: 'Chicago' }), false);
 expect('osm bbox with areas', osmIn({ bbox: box, areas: ['Loop'] }), false);
 expect('osm queryArea without bbox or geocodeArea', osmIn({}), false);
-expect('osm tag sets with a pbf, which autk-db refuses', withTagSets([tagSet({})], { pbfFileUrl: 'downtown.osm.pbf' }), false);
+
 expect('osm tag sets as an object', withTagSets(tagSet({})), false);
 expect('osm nine tag sets', withTagSets(Array.from({ length: 9 }, (_, i) => tagSet({ name: `set_${i}` }))), false);
 expect('osm tag set of an unknown type', withTagSets([tagSet({ type: 'lines' })]), false);
@@ -331,6 +366,8 @@ expect('camera pitch of 90, which puts the eye on the ground', { map: { ...layer
 expect('camera pitch just below 90', { map: { ...layers, camera: { pitch: 89.9 } } }, true);
 expect('camera pitch below 0', { map: { ...layers, camera: { pitch: -1 } } }, false);
 expect('camera bearing above 360', { map: { ...layers, camera: { bearing: 361 } } }, false);
+expect('camera zoom at 30', { map: { ...layers, camera: { zoom: 30 } } }, true);
+expect('camera zoom above 30', { map: { ...layers, camera: { zoom: 30.1 } } }, false);
 expect('camera zoom below 0', { map: { ...layers, camera: { zoom: -1 } } }, false);
 expect('camera zoom as a string', { map: { ...layers, camera: { zoom: '12' } } }, false);
 // Camera keys, valid and refused. CameraSpec allows keys it does not name, so each refused form is valid until its key
@@ -346,6 +383,19 @@ expect('camera center latitude below -90', cameraWith({ center: [-73.98, -90.5] 
 expect('camera center as strings', cameraWith({ center: ['-73.98', '40.75'] }), false);
 expect('camera center as an object', cameraWith({ center: { lon: -73.98, lat: 40.75 } }), false);
 const tourStep = (fields: Record<string, unknown>) => ({ type: 'zoom', amount: 1, seconds: 2, ...fields });
+const route = { path: [[0, 0], [1, 1]], driveSeconds: 1 };
+const controls = (params: unknown[]) => ({ map: { ...layers, params } });
+expect('map controls', controls([{ name: 'Style', target: 'style', value: 'dark' },
+    { name: 'Fill', target: 'opacity', layer: 't', value: 0 },
+    { name: 'Edges', target: 'showBorders', layer: 't', value: false }]), true);
+expect('missing control layer', controls([{ name: 'Fill', target: 'opacity', value: 0.5 }]), false);
+expect('bad opacity', controls([{ name: 'Fill', target: 'opacity', layer: 't', value: 2 }]), false);
+expect('bad preset', controls([{ name: 'Theme', target: 'style', value: 'unknown' }]), false);
+expect('camera route', cameraWith({ route }), true);
+expect('route with a motion', cameraWith({ route, motion: [] }), false);
+expect('short route', cameraWith({ route: { path: [[0, 0]] } }), false);
+expect('route latitude', cameraWith({ route: { path: [[0, 0], [0, 91]] } }), false);
+expect('route duration', cameraWith({ route: { ...route, driveSeconds: 0 } }), false);
 expect('camera motion of each step type', cameraWith({
     pitch: 30,
     motion: [
@@ -366,6 +416,9 @@ expect('camera motion step amount as a string', cameraWith({ motion: [tourStep({
 expect('camera motion zoom step with a pan', cameraWith({ motion: [tourStep({ pan: 100 })] }), false);
 expect('camera motion bearing step with a pan', cameraWith({ motion: [tourStep({ type: 'bearing', pan: 100 })] }), false);
 expect('camera motion pitch step pan as a string', cameraWith({ motion: [tourStep({ type: 'pitch', pan: '100' })] }), false);
+expect('streaming terrain', { map: { ...layers, terrain: { tileSource: 'awsTerrarium' } } }, true);
+expect('unknown elevation preset', { map: { ...layers, terrain: { tileSource: 'unknown' } } }, false);
+expect('mixed terrain', { map: { ...layers, terrain: { tileSource: 'awsTerrarium', dataRef: 'dem' } } }, false);
 // Map keys of 5.3.0. Keys the schema does not name are allowed, so each refused form is valid until its key is typed.
 expect('map terrain', { map: { ...layers, terrain: { dataRef: 'dem' } } }, true);
 expect('map terrain from a band', { map: { ...layers, terrain: { dataRef: 'lst', band: 'band_24' } } }, true);
@@ -390,6 +443,11 @@ expect('layer skippedComps of a position between two', layer({ skippedComps: [0.
 expect('layer skippedComps as a number', layer({ skippedComps: 2 }), false);
 expect('layer shown in the legend', layer({ getFnv: 'v', legend: true }), true);
 expect('layer legend as a string', layer({ legend: 'yes' }), false);
+expect('scaled road widths', layer({ widthScale: 2.5 }), true);
+expect('zero width multiplier', layer({ widthScale: 0 }), false);
+expect('scaled and fixed widths', layer({ widthScale: 2, width: 3 }), false);
+expect('table formats', { plot: { ...plot, mark: 'table', columnFormats: { x: ',.0f' } } }, true);
+expect('invalid table format', { plot: { ...plot, mark: 'table', columnFormats: { x: 'bad' } } }, false);
 expect('layer widths by feature', layer({ layerType: 'roads', widthBy: 'compute.width' }), true);
 expect('layer widthBy with width', layer({ widthBy: 'lanes', width: 4 }), false);
 expect('layer widthBy empty', layer({ widthBy: '' }), false);
@@ -401,7 +459,17 @@ expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
 expect('map without its legend, with its menu', { map: { ...layers, showUi: { legend: false } } }, true);
 expect('map without its menu, with its legend', { map: { ...layers, showUi: { menu: false, legend: true } } }, true);
 expect('map showUi as an empty object', { map: { ...layers, showUi: {} } }, true);
-expect('map showUi with another control', { map: { ...layers, showUi: { legend: false, selection: true } } }, false);
+expect('building summary', { map: { ...layers, buildingAnalysis: { type: 'summary', buildings: 'city' } } }, true);
+expect('building visibility', { map: { ...layers, buildingAnalysis: { type: 'visibility', buildings: 'city' } } }, true);
+expect('view score without water', { map: { ...layers, buildingAnalysis: { type: 'viewScore', buildings: 'city', parks: 'p' } } }, false);
+expect('map selection editor', { map: { ...layers, showUi: { legend: false, selection: true } } }, true);
+expect('map showUi with another control', { map: { ...layers, showUi: { unknown: true } } }, false);
+expect('short region', { map: { ...layers, regions: [{ name: 'r', color: '#123456', ring: [[0, 0]] }] } }, false);
+const trips = { dataRef: 'rides', origin: ['x', 'y'], destination: ['u', 'v'] };
+const withSummary = (tripSummary: object) => ({ map: { ...layers, flowData: { ...trips, tripSummary } } });
+expect('trip summary', withSummary({ hour: 'h', durationSeconds: 'd', fareUsd: 'f' }), true);
+expect('missing fare', withSummary({ hour: 'h', durationSeconds: 'd' }), false);
+expect('missing endpoint', { map: { ...layers, flowData: { dataRef: 'trips', origin: ['x', 'y'] } } }, false);
 expect('map showUi legend as a string', { map: { ...layers, showUi: { legend: 'no' } } }, false);
 expect('map showUi menu as a number', { map: { ...layers, showUi: { menu: 0 } } }, false);
 const styleColors = {

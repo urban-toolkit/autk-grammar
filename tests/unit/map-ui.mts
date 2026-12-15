@@ -47,8 +47,8 @@ test('takes an object of menu and legend, each true or false', () => {
 });
 
 test('refuses an object that sets another control, or sets one to a value that is not true or false', () => {
-    assert.equal(showUiRefusal({ legend: false, selection: true }), 'showUi sets menu and legend, not "selection".');
-    assert.equal(showUiRefusal({ legends: false }), 'showUi sets menu and legend, not "legends".');
+    assert.deepEqual(mapUiOf({ selection: true }), { ...both, selection: true });
+    assert.equal(showUiRefusal({ legends: false }), 'showUi sets menu, legend and selection, not "legends".');
     assert.equal(showUiRefusal({ legend: 'no' }), 'showUi.legend must be true or false, not "no".');
     assert.equal(showUiRefusal({ menu: 0 }), 'showUi.menu must be true or false, not 0.');
     assert.equal(showUiRefusal({ menu: null }), 'showUi.menu must be true or false, not null.');

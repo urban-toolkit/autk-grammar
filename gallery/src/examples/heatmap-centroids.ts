@@ -21,7 +21,7 @@ export const spec: UrbanSpec = {
         },
     ],
     map: {
-        camera: { zoom: 12.6 },
+        camera: { zoom: 16.1 },
         layerRefs: [
             { dataRef: 'tip_surface' },
             { dataRef: 'tip_parks' },

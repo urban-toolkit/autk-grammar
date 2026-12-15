@@ -1,9 +1,16 @@
 import type { FeatureCollection } from 'geojson';
+import type { prepareRoute } from './route';
 import type { CameraMotionStep } from '@urban-toolkit/the-urban-grammar';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { AutkMap } from '@urban-toolkit/autk-map';
 import { CameraMotion } from '@urban-toolkit/autk-core';
 import type { Camera } from '@urban-toolkit/autk-core';
+
+/** AutkMap.setView's clipping planes, also used on tour frames so a zoom cannot clip the ground. */
+export function resetZoomView(camera: Camera, up: number[], target: number[], eye: number[]): void {
+    const distance = Math.hypot(eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]);
+    camera.resetCamera(up, target, eye, Math.max(500000, distance * 2), Math.min(1, distance / 1000));
+}
 
 /**
  * The point each map's `camera.center` names, in the CRS of the map's workspace, as `resolveCameraCenter` put it there.
@@ -209,7 +216,7 @@ function lowered(m: ArrayLike<number>, lift: number): Float32Array {
 export type ViewAngles = { tilt: number; bank: number };
 
 /** A camera tour playing on a map: `done` settles once its last step ends, or at once when the tour is stopped. */
-export type CameraTour = { readonly done: Promise<void>; stop(): void };
+export type CameraTour = { readonly done: Promise<void>; stop(): void; replay?(): CameraTour };
 
 const STEP_TYPES: ReadonlyArray<CameraMotionStep['type']> = ['zoom', 'pitch', 'bearing', 'roll'];
 
@@ -292,6 +299,50 @@ export function viewAngles(camera: Pick<Camera, 'update' | 'getModelViewMatrix'>
 
 /** The tour each map plays or last played: a map plays one at a time. */
 const tours = new WeakMap<AutkMap, CameraTour>();
+
+/** Frame the route before the first draw. Replay reuses the projected path and original overview. */
+export function playRoute(map: AutkMap, { place, duration }: ReturnType<typeof prepareRoute>): CameraTour {
+    function play(): CameraTour {
+        tours.get(map)?.stop();
+        let frame: number;
+        let start: number | undefined;
+        let settled = false;
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        const unlisten = onUserInput((map as { canvas?: HTMLCanvasElement }).canvas, stop);
+        function stop() {
+            if (settled) return;
+            settled = true;
+            cancelAnimationFrame(frame);
+            unlisten();
+            finish();
+        }
+        function advance(time: number) {
+            if (settled) return;
+            start ??= time;
+            const elapsed = (time - start) / 1000;
+            place(elapsed);
+            map.requestRender();
+            if (elapsed >= duration) stop();
+            else frame = requestAnimationFrame(advance);
+        }
+        place(0);
+        frame = requestAnimationFrame(advance);
+        const tour = { done, stop, replay: () => {
+            if (!tours.has(map)) throw new Error('Cannot replay a route after the map was destroyed.');
+            return play();
+        } };
+        tours.set(map, tour);
+        return tour;
+    }
+    return play();
+}
+
+/** Release the tour and invalidate replay handles when a map is destroyed. */
+export function releaseTour(map: AutkMap): void {
+    tours.get(map)?.stop();
+    tours.delete(map);
+}
 
 /** The tour `map` plays, or last played, if any. */
 export function tourOf(map: AutkMap): CameraTour | undefined {
@@ -414,9 +465,20 @@ export function playCameraMotion(map: AutkMap, motion: CameraMotionStep[]): Came
                     return lowered(matrix, lift);
                 };
             }
-            if (terrain && key === 'resetCamera') {
-                return (up: number[], lookAt: number[], eye: number[]) =>
-                    camera.resetCamera(up, [lookAt[0], lookAt[1], lookAt[2] + lift], [eye[0], eye[1], eye[2] + lift]);
+            if (key === 'resetCamera') {
+                return (up: number[], lookAt: number[], eye: number[]) => {
+                    // CameraMotion aims just one unit ahead during a roll. At distant zooms rounding that
+                    // point to float32 shifts the view by meters. Extend the same ray to the step's ground.
+                    const [x, y, z] = eye;
+                    let [tx, ty, tz] = lookAt;
+                    if (tz !== 0 && z > 0 && z > tz && camera.getProjection() === 'perspective') {
+                        const t = z / (z - tz);
+                        tx = x + (tx - x) * t;
+                        ty = y + (ty - y) * t;
+                        tz = 0;
+                    }
+                    resetZoomView(camera, up, [tx, ty, tz + lift], [x, y, z + lift]);
+                };
             }
             const value: unknown = Reflect.get(camera, key);
             return typeof value === 'function' ? value.bind(camera) : value;

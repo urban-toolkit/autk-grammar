@@ -19,7 +19,7 @@ export const spec: UrbanSpec = {
         { type: 'clusters', dataRef: 'fidi_buildings', outputColumnName: 'block', outputTableName: 'fidi_blocks' },
     ],
     map: {
-        camera: { zoom: 13, pitch: 40, bearing: 20 },
+        camera: { zoom: 16.5, pitch: 40, bearing: 20 },
         layerRefs: [
             { dataRef: 'fidi_surface' },
             { dataRef: 'fidi_parks' },

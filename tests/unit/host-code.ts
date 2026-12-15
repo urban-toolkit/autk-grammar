@@ -14,8 +14,6 @@ export const maps: MapSpec[] = [
     { layerRefs: [{ dataRef: 'zones', getFnv: 'v' }], showUi: true },
 ];
 
-/** A map's showUi sets the menu and the legend, and no other control. */
-// @ts-expect-error selection is no control a map's showUi sets.
 export const selectionEditor: MapSpec = { layerRefs: [{ dataRef: 'zones' }], showUi: { selection: true } };
 
 /** A heatmap whose aggregate the host's user may leave out, which a run refuses. */
