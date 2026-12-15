@@ -13,7 +13,7 @@ export const spec: UrbanSpec = {
         },
     ],
     map: {
-        camera: { zoom: 13, pitch: 55, bearing: 30 },
+        camera: { zoom: 16.5, pitch: 55, bearing: 30 },
         layerRefs: [
             { dataRef: 'fidi_surface' },
             { dataRef: 'fidi_parks' },

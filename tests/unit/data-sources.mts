@@ -97,13 +97,10 @@ test('an OSM source hands autk-db its tag sets', async () => {
     assert.deepEqual(params.autoLoadLayers, { layers: [] });
 });
 
-test('refuses tag sets with a PBF extract, naming the source, before autk-db runs', async () => {
-    const { db, calls } = fakeDb();
-    await assert.rejects(
-        createDataAdapter().resolveSource(db, { ...osm, pbfFileUrl: 'area.osm.pbf', tagSets } as DataSourceSpec),
-        { message: 'OSM source "osm": tagSets are read from the Overpass API only, so a source with pbfFileUrl cannot take them.' },
-    );
-    assert.deepEqual(calls, []);
+test('passes the PBF URL and tag sets together to autk-db', async () => {
+    const params = await loadOsmParams({ ...osm, pbfFileUrl: 'area.osm.pbf', tagSets });
+    assert.equal(params.pbfFileUrl, 'area.osm.pbf');
+    assert.deepEqual(params.tagSets, tagSets);
     // An empty list asks for no tag set, so a source with a PBF extract may give one.
     assert.deepEqual((await loadOsmParams({ ...osm, pbfFileUrl: 'area.osm.pbf', tagSets: [] })).tagSets, []);
 });

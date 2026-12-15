@@ -38,7 +38,7 @@ export const spec: UrbanSpec = {
         },
     ],
     map: {
-        camera: { zoom: 8.8 },
+        camera: { zoom: 12.3 },
         layerRefs: [
             { dataRef: 'extent', title: 'Raster extent' },
             {

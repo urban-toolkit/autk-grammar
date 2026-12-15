@@ -1,5 +1,7 @@
 import { DataAdapter, ComputeAdapter, IEngine, PlotSpec, UrbanSpec, WorkspaceSpec, createEngine } from "@urban-toolkit/the-urban-grammar";
 import { AutkDb, DEFAULT_WORKSPACE_CRS } from "@urban-toolkit/autk-db";
+import { buildingAnalysis, type BuildingResult } from "./building-analysis";
+import { flowRows, flowSummaries } from "./flows";
 import { MapEvent } from "@urban-toolkit/autk-map";
 import type { AutkMap } from "@urban-toolkit/autk-map";
 import type { MapEventData } from "@urban-toolkit/autk-map";
@@ -13,13 +15,15 @@ import type { AutkPlotAdapter } from "./adapters/plot";
 import { checkPlotKeys, plotColorsOf, plotKey } from "./plot-options";
 import type { PlotColors } from "./plot-options";
 import { layerIdOf, shownPicks } from "./adapters/map";
-import { enterWorkspace, layerOf } from "./workspace";
+import { enterWorkspace, layerOf, tableKey } from "./workspace";
 import { wiredAdapters } from "./compute-steps";
-import { tourOf } from "./camera";
+import { mountParams } from './params';
+import { releaseTour, tourOf } from "./camera";
 import type { CameraTour } from "./camera";
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache, ComputeLayerTypes, GrammarEventEmitter } from "./types";
 import type { AutkGrammarOptions, GrammarMapLayer, GrammarPlotSelectionEvent, MapId } from "./types";
 import { AutoPlots, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
+import { SelectionLinks } from './selection-links';
 import { translateIds } from "./rows";
 
 function asList<T>(value: T[] | T | undefined): T[] {
@@ -116,6 +120,13 @@ export class AutkGrammar {
     private _data: Record<string, Promise<FeatureCollection>> = {};
     private _layers: DrawnLayers = [];
     private _maps: AutkMap[] = [];
+    private readonly _analyses = new Map<AutkMap, ReturnType<typeof buildingAnalysis>>();
+
+    /** The latest completed computation, or undefined while cleared or running. */
+    getBuildingAnalysis(mapIndex = 0): BuildingResult | undefined {
+        return this._analyses.get(this._maps[mapIndex])?.result;
+    }
+    private readonly _controls?: string | string[];
     private _plotRegistry: PlotRegistry = new Map();
     /**
      * Removes the handlers the last run added, which `destroy` calls: the links between its plots and its maps' layers,
@@ -123,6 +134,7 @@ export class AutkGrammar {
      */
     private readonly _handlerCleanups: Array<() => void> = [];
     private _plotLinks: PlotLinks = new Map();
+    private _selectionLinks?: SelectionLinks;
     private _plotRows: PlotRows = new Map();
     /** The collection each plot of the last run was handed, which `plotCollection` gives. */
     private _plotCollections: PlotCollections = new Map();
@@ -154,6 +166,7 @@ export class AutkGrammar {
      * @param options A host's own adapters around the grammar's, which every run calls instead (see {@link AutkGrammarOptions}).
      */
     constructor(targets?: Targets, options?: AutkGrammarOptions) {
+        this._controls = targets?.controls;
         // The data and compute adapters share the run's caches as a host's compute steps share theirs (createComputeSteps).
         // Each call takes the caches the grammar holds as it starts, so one that outlives its run keeps to its run's.
         const { data, compute } = wiredAdapters(targets, () => ({ sources: this._geojsonCache, cache: this._computeCache, types: this._computeTypes }));
@@ -202,6 +215,11 @@ export class AutkGrammar {
      */
     get maps(): readonly AutkMap[] {
         return this._maps;
+    }
+
+    /** Matching endpoint row positions before the display limit, or undefined without an active selection. */
+    getFlowRows(mapIndex = 0): readonly number[] | undefined {
+        return flowRows.get(this._maps[mapIndex])?.slice();
     }
 
     /**
@@ -261,6 +279,12 @@ export class AutkGrammar {
         return this.mapLayers(dataRef, mapId).pop();
     }
 
+    /** Change the host's hidden rows without discarding active plot filters. */
+    setHidden(dataRef: string, ids: number[], mapId?: MapId): void {
+        const layer = this._layersOf(dataRef, mapId).pop();
+        if (layer) this._selectionLinks?.setHidden(layer, ids);
+    }
+
     /** The drawn layers of a table, on every map or on the one `mapId` names. */
     private _layersOf(dataRef: string, mapId?: MapId): DrawnLayer[] {
         return this._layers.filter((layer) => layer.dataRef === dataRef && isOnMap(layer, mapId));
@@ -287,13 +311,15 @@ export class AutkGrammar {
         this._stopAutoPlots();
         for (const cleanup of this._handlerCleanups.splice(0)) cleanup();
         for (const map of this._maps) {
-            tourOf(map)?.stop();
+            releaseTour(map);
             map.destroy();
         }
+        this._analyses.clear();
         this._maps.length = 0;
         this._layers.length = 0;
         this._plotRegistry.clear();
         this._plotLinks.clear();
+        this._selectionLinks = undefined;
         this._plotRows.clear();
         this._plotCollections.clear();
         // New caches, not emptied ones: a source, a pass, a map or a plot of the last run still under way works in its own.
@@ -449,7 +475,11 @@ export class AutkGrammar {
      */
     highlightOnMap(dataRef: string, featureIds: number[], mapId?: MapId): void {
         const layers = this._layersOf(dataRef, mapId);
-        for (const { map, layerId } of layers) map.setSelection(layerId, featureIds);
+        for (const { map, layerId } of layers) {
+            map.setSelection(layerId, featureIds);
+            const analysis = this._analyses.get(map);
+            if (analysis?.id === layerId) analysis.select(featureIds);
+        }
         this._selectInLinkedPlots(layers, featureIds);
     }
 
@@ -463,9 +493,7 @@ export class AutkGrammar {
      * the spec's `map` list. Without it, every map that draws the table.
      */
     clearHighlightOnMap(dataRef: string, mapId?: MapId): void {
-        const layers = this._layersOf(dataRef, mapId);
-        for (const { map, layerId } of layers) map.setSelection(layerId, []);
-        this._selectInLinkedPlots(layers, []);
+        this.highlightOnMap(dataRef, [], mapId);
     }
 
     /**
@@ -478,10 +506,7 @@ export class AutkGrammar {
      * number by its index in the spec's `map` list. Without it, every linked layer.
      */
     clearHighlightOnPlot(plotId: string, mapId?: MapId): void {
-        this._plotRegistry.get(plotId)?.setSelection([]);
-        for (const layer of this._plotLinks.get(plotId) ?? []) {
-            if (isOnMap(layer, mapId)) layer.map.setSelection(layer.layerId, []);
-        }
+        this.setPlotSelection(plotId, [], mapId);
     }
 
     /**
@@ -495,11 +520,13 @@ export class AutkGrammar {
      * number by its index in the spec's `map` list. Without it, every linked layer.
      */
     setPlotSelection(plotId: string, featureIds: number[], mapId?: MapId): void {
-        this._plotRegistry.get(plotId)?.setSelection(featureIds);
+        const current = this._selectionLinks?.positions(plotId, featureIds, false) ?? featureIds;
+        this._plotRegistry.get(plotId)?.setSelection(current);
+        this._selectionLinks?.forward(plotId, featureIds, false, mapId);
         // A layer is lit at its own positions of the selected rows.
         const rows = this._plotRows.get(plotId) ?? [];
         for (const layer of this._plotLinks.get(plotId) ?? []) {
-            if (isOnMap(layer, mapId)) layer.map.setSelection(layer.layerId, translateIds(featureIds, rows, layer.rows));
+            if (isOnMap(layer, mapId)) layer.map.setSelection(layer.layerId, translateIds(current, rows, layer.rows));
         }
     }
 
@@ -517,17 +544,31 @@ export class AutkGrammar {
         }
     }
 
-    /** Wires each entry of `links` between a plot and a layer of a map, both now drawn. */
+    /** Wire links after all target plots and layers have registered their original rows. */
     private _wireLinks(spec: UrbanSpec): void {
         const maps = asList(spec.map);
         const plots = asList(spec.plot);
+        const actions = new SelectionLinks(this._plotRegistry, this._plotRows, this._plotCollections);
+        this._selectionLinks = actions;
         for (const link of spec.links ?? []) {
+            if (link.action !== undefined && link.action !== 'highlight' && link.action !== 'filter')
+                throw new Error('Unknown link action ' + link.action);
             const plotSpec = plots.find((p) => plotKey(p) === link.source);
             const plot = this._plotRegistry.get(link.source);
             if (!plotSpec || !plot)
                 throw new Error(`Link source "${link.source}" is not the id (or the dataRef) of a plot of this specification.`);
 
             const mapIndex = maps.findIndex((m) => m.id === link.target);
+            const target = plots.find(p => plotKey(p) === link.target);
+            if (target && mapIndex < 0) {
+                if (link.layer !== undefined || link.source === link.target || !this._plotRegistry.has(link.target))
+                    throw new Error('Invalid plot link target ' + link.target);
+                if (tableKey(plotSpec.workspace, plotSpec.dataRef) !== tableKey(target.workspace, target.dataRef)
+                    || !!plotSpec.osmElements !== !!target.osmElements)
+                    throw new Error('Linked plots must use the same table, workspace and osmElements setting.');
+                actions.add(link.source, link.target, link.action === 'filter');
+                continue;
+            }
             const map = this._maps[mapIndex];
             if (mapIndex < 0 || !map)
                 throw new Error(`Link target "${link.target}" is not the id of a map of this specification.`);
@@ -543,7 +584,15 @@ export class AutkGrammar {
             const layer = this._layers.find((drawn) => drawn.mapIndex === mapIndex && drawn.layerId === layerIdOf(layerRef));
             if (!layer) continue;
             checkLinkedRows(link.source, this._plotCollections.get(link.source), layer, 'in links');
-            this._handlerCleanups.push(linkPlotToLayer(plot, this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
+            if (link.action === 'filter') {
+                if (tableKey(plotSpec.workspace, plotSpec.dataRef) !== tableKey(maps[mapIndex].workspace, layer.dataRef))
+                    throw new Error('A filter must target a layer of the same table and workspace.');
+                if (!layer.rows.length && layer.collection.features.length)
+                    throw new Error('A filter needs a vector layer.');
+                actions.add(link.source, layer, true, layerRef.skippedComps);
+                continue;
+            }
+            this._handlerCleanups.push(linkPlotToLayer(plot, () => this._plotRows.get(link.source) ?? [], (plotSpec.events ?? []) as unknown as PlotEvent[], layer));
             addPlotLink(this._plotLinks, link.source, layer);
         }
     }
@@ -597,18 +646,46 @@ export class AutkGrammar {
         // pick. autk-map names the picked layer by its id in the map, which is its title, else its dataRef.
         const maps = asList(spec.map);
         this._maps.forEach((map, index) => {
+            const params = maps[index].params;
+            if (params?.length && this._controls !== undefined) {
+                const id = Array.isArray(this._controls) ? this._controls[index] : this._controls;
+                const host = id && document.getElementById(id);
+                if (!host) throw new Error('Missing controls target for map ' + index);
+                this._handlerCleanups.push(mountParams(host, map, params));
+            }
             const mapId = mapIdOf(maps[index], index);
+            const request = maps[index].buildingAnalysis;
+            const controls = Array.isArray(this._controls) ? this._controls[index] : this._controls;
+            const summary = flowSummaries.get(map);
+            if (summary) {
+                const host = controls && document.getElementById(controls);
+                if (!host) throw new Error('tripSummary requires a controls target for map ' + index);
+                this._handlerCleanups.push(summary.mount(host));
+            }
+            const analysis = request && buildingAnalysis(map, this._layers, request,
+                controls ? document.getElementById(controls) : null);
+            if (analysis) {
+                this._analyses.set(map, analysis);
+                this._handlerCleanups.push(analysis.dispose);
+                const picked = maps[index].layerRefs.find(layer => layerIdOf(layer) === analysis.id)?.pickedComps;
+                if (picked?.length) analysis.select(picked);
+            }
             const handler = ({ layerId, selection }: MapEventData) => {
-                this.interactions.emit('map:picking', { mapId, layerId, selection: shownPicks(map, layerId, selection) });
+                const shown = shownPicks(map, layerId, selection);
+                if (analysis?.id === layerId) analysis.select(shown);
+                this.interactions.emit('map:picking', { mapId, layerId, selection: shown });
             };
             map.events.on(MapEvent.CLICK, handler);
             this._handlerCleanups.push(() => map.events.off(MapEvent.CLICK, handler));
         });
 
-        // Wire each plot → grammar bus (all four event types)
+        // Forward plot gestures once. Hover stays local and never becomes a selection.
         for (const [plotId, plot] of this._plotRegistry) {
-            for (const ev of [PlotEvent.CLICK, PlotEvent.BRUSH, PlotEvent.BRUSH_X, PlotEvent.BRUSH_Y] as const) {
-                const handler = ({ selection }: PlotEventData) => {
+            for (const ev of [PlotEvent.CLICK, PlotEvent.BRUSH, PlotEvent.BRUSH_X, PlotEvent.BRUSH_Y, PlotEvent.HOVER] as const) {
+                const handler = (event: PlotEventData) => {
+                    const selection = this._selectionLinks?.positions(plotId, event.selection, true) ?? event.selection;
+                    this._selectionLinks?.forward(plotId, selection, ev === PlotEvent.HOVER);
+                    if (ev === PlotEvent.HOVER) return;
                     this.interactions.emit('plot:selection', {
                         plotId,
                         event: ev as GrammarPlotSelectionEvent['event'],

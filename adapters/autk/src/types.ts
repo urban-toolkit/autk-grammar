@@ -12,6 +12,8 @@ export type Targets = {
     db?: string,
     /** Id of the canvas a map draws on, or a list of ids, one canvas per entry of `map`, in order. */
     map?: string[] | string,
+    /** Optional host id for map parameters, or one host per map. */
+    controls?: string[] | string,
     /**
      * Id of the element the plots draw in, or a list of ids, one element per entry of `plot`, in order. With one id,
      * every plot draws in that element.

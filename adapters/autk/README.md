@@ -40,7 +40,7 @@ Each entry of `data` loads or builds one table, in order. Its `type` selects its
 | `json` | `jsonFileUrl` or `jsonObject`, `geometryColumns` | The rows of a JSON array. |
 | `geojson` | `geojsonFileUrl` or `geojsonObject`, `coordinateFormat`, `layerType` | A FeatureCollection. `layerType` sets how a map draws it, for example `polylines`, or `buildings` for polygons; without it, autk-db reads it from the first feature with a geometry. A feature whose geometry is null is a row without one: a map draws nothing for it, and a plot counts it. |
 | `geotiff` | `geotiffFileUrl`, `coordinateFormat`, `maxRasterCells`, `resampleMethod` | A raster read from a GeoTIFF file. |
-| `heatmap` | `joinDataRef`, `near`, `grid`, `groupBy` | A raster grid over the workspace's extent, whose cells aggregate the rows of another table. |
+| `heatmap` | `joinDataRef`, `near`, `grid`, `groupBy`, `smoothingSigma` | A raster grid over the workspace's extent, whose cells aggregate the rows of another table. |
 | `join` | `dataRef`, `joinDataRef`, `near`, `groupBy` | No new table: it joins the rows of `joinDataRef` onto the features of `dataRef`, in place. |
 | `sql` | `query`, `layerType` | The rows of a SQL query over the workspace's tables (see [`sql` sources](#sql-sources)). |
 | `update` | `dataRef`, `strategy`, `idColumn`, `geojsonObject` or `jsonObject` | No new table: it replaces or changes the rows of `dataRef` (see [`update` sources](#update-sources)). |
@@ -66,6 +66,7 @@ A `join` or a `heatmap` source:
 | `dataRef` | A join's root table, which receives the joined rows. |
 | `joinDataRef` | The table whose rows are joined onto the root table, or aggregated into a heatmap's cells. |
 | `near` | `{ distance, useCentroid }`, with `distance` in workspace units. A join takes the rows within `distance` of each root feature instead of those that intersect it. A heatmap, which needs it, gives each cell the rows within `distance` of the cell's center. With `useCentroid`, the default, distances run between centroids: a root feature's and a row's, or a cell's center and a row's centroid. With `false`, they run between the geometries' nearest points, so features that touch are 0 apart. |
+| `smoothingSigma` | Gaussian standard deviation in grid cells, from 0 to 32. A heatmap smooths each band after aggregation and normalization. Omit or use 0 to disable. For the same extent, double sigma when doubling both grid dimensions to keep the same smoothing distance. |
 | `grid` | A heatmap's cells: `{ rows, columns }`, over the extent of the workspace. |
 | `groupBy` | How the rows combine, as `[{ column, aggregateFn }]`, where `aggregateFn` is `sum`, `avg`, `count`, `min`, `max`, `weighted` or `collect`; a heatmap refuses `collect`, which lists rows, since a cell holds one value. A join writes the result on each root feature: `{ column: 'Unique Key', aggregateFn: 'count' }` writes `sjoin.count.<joinDataRef>`, and `normalize: true` adds the value rescaled from 0 to 1 across the features, under its key with `_norm` added. Without `groupBy`, a join lists the rows each feature matches in `sjoin.matches`. A heatmap has one band per entry, labelled `<aggregateFn>_<joinDataRef>`, which a layer's `getFnv` names as `<aggregateFn>.<joinDataRef>`, for example `count.noise`; without `groupBy`, one band counts the rows. |
 
@@ -75,7 +76,7 @@ await grammar.run({
     { type: 'geojson', outputTableName: 'neighborhoods', geojsonFileUrl: 'neighborhoods.geojson' },
     { type: 'csv', outputTableName: 'noise', csvFileUrl: 'noise.csv', geometryColumns: { latColumnName: 'Latitude', longColumnName: 'Longitude' } },
     { type: 'join', dataRef: 'neighborhoods', joinDataRef: 'noise', groupBy: [{ column: 'Unique Key', aggregateFn: 'count' }] },
-    { type: 'heatmap', outputTableName: 'heat', joinDataRef: 'noise', near: { distance: 1000 }, grid: { rows: 20, columns: 20 } },
+    { type: 'heatmap', outputTableName: 'heat', joinDataRef: 'noise', near: { distance: 1000 }, grid: { rows: 20, columns: 20 }, smoothingSigma: 1.5 },
   ],
   map: { layerRefs: [{ dataRef: 'neighborhoods', getFnv: 'sjoin.count.noise' }, { dataRef: 'heat', opacity: 0.5 }] },
 });
@@ -177,7 +178,7 @@ A spec's `workspaces` sets how a workspace stores its tables, one entry per work
 | `coordinateFormat` | The CRS the workspace stores its tables in, as an EPSG string such as `EPSG:3857`. Each source is transformed to it as it loads, and its maps draw in its units. autk-db's default is `EPSG:3395`, World Mercator, in meters. |
 | `precisionGrid` | The grid every stored coordinate is rounded to, in the CRS's units, greater than 0. autk-db's default is 0.01, a centimeter in World Mercator. A geometry the grid collapses is refused as it loads. |
 
-Both fields are required, and a run refuses two entries for one workspace. A workspace without an entry keeps autk-db's defaults. The lengths given in workspace units are in the CRS's units: a `near.distance`, a layer's `width`, a camera's `zoom`. A layer's `pointSize`, in meters, is converted for World Mercator and Web Mercator, and read as planar units in any other CRS.
+Both fields are required, and a run refuses two entries for one workspace. A workspace without an entry keeps autk-db's defaults. The lengths given in workspace units are in the CRS's units: a `near.distance`, a layer's `width`. A layer's `pointSize`, in meters, is converted for World Mercator and Web Mercator, and read as planar units in any other CRS.
 
 autk-db transforms tables to any EPSG CRS through DuckDB. autk-map knows fewer: World Mercator (`EPSG:3395`), which autk-core defines, and those proj4 defines, Web Mercator (`EPSG:3857`), the degrees of `EPSG:4326` and `EPSG:4269`, the WGS 84 UTM zones (`EPSG:326xx` and `EPSG:327xx`) and the UPS zones (`EPSG:5041` and `EPSG:5042`). A map in a workspace of another CRS, such as `EPSG:2263`, New York's state plane in feet, draws its layers as autk-db stores them, in that CRS, and, when that CRS is projected, takes a [`terrain`](#terrain), whose heights it reads in that CRS's units. autk-map is not handed such a CRS and keeps its default, `EPSG:3395`: the map's own `workspaceCrs` reads `EPSG:3395`, where `grammar.workspaceCrs` gives the CRS autk-db stores the default workspace in, and a host's own calls to autk-map that read the CRS, `setView`, `loadTiles` and `loadCollection` with a `sourceCrs`, work in `EPSG:3395`.
 
@@ -231,7 +232,7 @@ await grammar.run({
 
 ### `tagSets`
 
-An `osm` source's `tagSets` choose features by their tags. Each set becomes a table of one geometry type, named `<outputTableName>_<name>_<type>` and cut to the source's area. Tag sets are read from the Overpass API only: a source with `pbfFileUrl` cannot take them, and the run refuses one that does, with a message that names the source.
+An `osm` source's `tagSets` choose features by their tags. Each set becomes a table of one geometry type, named `<outputTableName>_<name>_<type>` and cut to the source's area. Tag sets work with Overpass and local extracts. With `pbfFileUrl`, Autark reads matching features from the file.
 
 | Field | Effect |
 |---|---|
@@ -443,11 +444,14 @@ A map's `camera` moves its view from the one that fits its layers:
 
 | Option | Effect |
 |---|---|
-| `zoom` | The eye's distance from the point the view looks at: `10000 / 2^(zoom - 10)` workspace units, so each step halves it. Without it, the distance of the view that fits the layers. |
+| `zoom` | Web Mercator zoom from 0 to 30, including fractional levels, as in `AutkMap.setView`. Each level doubles the scale. The distance depends on the workspace CRS, canvas height in CSS pixels and vertical field of view. Omit to keep the fitted distance. |
 | `pitch` | The tilt from straight down, in degrees, at least 0 and less than 90. At 90 the eye would sit on the ground, edge-on to the flat layers, and the map could not pan, so a run refuses it. |
 | `bearing` | The compass heading the view faces, clockwise from north, from 0 to 360 degrees. |
 | `center` | The point the view looks at, `[longitude, latitude]` in degrees (see [`camera.center`](#cameracenter)). |
+| `route` | A drive, turn and rise to a fitted overview (see [camera.route](#cameraroute)). |
 | `motion` | A camera tour the map plays once it is drawn (see [`camera.motion`](#cameramotion)). |
+
+Earlier releases used a fixed distance for each zoom. To preserve the framing of a Mercator map in a 600 CSS pixel high canvas with the default 45° field of view, add about 3.5 to the old zoom. Relative zoom steps in a tour stay the same.
 
 The camera turns around the point the map looks at, `center` or else the one the view that fits the layers sets: the eye moves on a sphere around that point, so the layers stay in view at any pitch and bearing. The view's up direction stays across its line of sight, as autk-map's own tilt leaves it, so the map's pan, tilt and zoom at the cursor carry on from the spec's view as they do from a view the user tilted.
 
@@ -465,6 +469,18 @@ map: {
   layerRefs: [{ dataRef: 'fidi_surface' }, { dataRef: 'fidi_buildings' }],
 }
 ```
+
+### `camera.route`
+
+On a flat map in a CRS supported by autk-core, specify the entire camera with
+`camera: { route: { path: [[-74.017, 40.705], [-74.015, 40.71]], driveSeconds: 10 } }`.
+Use two or more distinct WGS84 longitude/latitude points. Optional `bbox` gives the overview bounds
+as west, south, east, north in degrees. Otherwise the map fits its usual bounds.
+The defaults are `driveSeconds: 42`, `turnSeconds: 8`, `riseSeconds: 20`, `eyeHeight: 12` and
+`lookAhead: 45`. Distances use workspace units. The camera follows the path at a fixed height above
+the zero plane and looks three units higher, then turns toward the overview center and rises.
+User input stops playback. Call `grammar.tours[0]?.replay?.()` to restart the first map's route.
+The returned tour has its own `done` promise and `stop()`. Destroying the grammar invalidates replay.
 
 ### `camera.motion`
 
@@ -502,6 +518,16 @@ await grammar.tours[0]?.done;  // the tour has ended: the view is where its step
 
 ### `terrain`
 
+For streaming elevation, use `terrain: { tileSource: 'awsTerrarium' }` in a supported projected CRS in meters.
+A map without data layers can set its origin with a camera center and zoom. Omit `terrain` for imagery alone.
+
+```ts
+map: { layerRefs: [], camera: { center: [-43.1, -22.9], zoom: 13 },
+       basemap: { source: 'esriWorldImagery' }, terrain: { tileSource: 'awsTerrarium' } }
+```
+
+Keep `dataRef` and `band` for the raster form described below.
+
 A map's `terrain` raises its ground to the heights a raster band gives, through autk-map's terrain mode: the ground the raster covers rises to its heights, the map's flat layers are draped over it, and its buildings stand on it. The view fits the raster, and the map's `camera` moves from there.
 
 | Field | Effect |
@@ -518,8 +544,34 @@ data: [
   { type: 'geojson', outputTableName: 'neighborhoods', geojsonFileUrl: '/data/mnt_neighs.geojson' },
   { type: 'geotiff', outputTableName: 'elevation', geotiffFileUrl: '/data/mnt_dem.tif', coordinateFormat: 'EPSG:3857' },
 ],
-map: { terrain: { dataRef: 'elevation' }, camera: { zoom: 10, pitch: 60, bearing: 30 }, layerRefs: [{ dataRef: 'neighborhoods' }] },
+map: { terrain: { dataRef: 'elevation' }, camera: { zoom: 13.5, pitch: 60, bearing: 30 }, layerRefs: [{ dataRef: 'neighborhoods' }] },
 ```
+
+### `map.params`
+
+Pass the id of a container in the grammar's `controls` target to mount native controls for a map.
+For multiple maps, pass an array of container ids in map order. A single container can also host all maps.
+
+```ts
+const grammar = new AutkGrammar({ map: 'canvas', controls: 'toolbar' });
+await grammar.run({
+    data,
+    map: {
+        layerRefs: [{ dataRef: 'districts', title: 'Districts', stroke: '#193675' }],
+        params: [
+            { name: 'Style', target: 'style', value: 'google' },
+            { name: 'District opacity', target: 'opacity', layer: 'Districts', value: 0.3 },
+            { name: 'Show borders', target: 'showBorders', layer: 'Districts', value: true },
+        ],
+    },
+});
+```
+
+Each name labels one control and must be unique on that map. Each target can have one control per layer.
+Layer ids use the title when present and otherwise the data reference. Style applies to the whole map
+and accepts `google`, `apple`, `osm`, `light` and `dark`. Opacity ranges from zero to one.
+The initial values override static settings even without a controls target. Subsequent edits update the
+live map locally. The next run or `destroy()` removes controls and their listeners.
 
 ### `style`
 
@@ -563,15 +615,78 @@ autk-map puts a menu of the map's layers at the map's top left and a legend at i
 map: { showUi: false, layerRefs: [{ dataRef: 'parcels', getFnv: 'area' }] }
 ```
 
-An object sets each control apart: `menu` and `legend`, each `true` or `false`. A control it sets to `false` is hidden, and one it leaves out is shown, so `{ legend: false }` hides the legend and keeps the menu, and `{ menu: false }` hides the menu and keeps the legend. A run refuses another key, and a value that is not `true` or `false`.
+Set `menu`, `legend` and `selection` independently. The menu and legend default to visible.
+The named selection editor defaults to hidden. Each option takes a boolean.
 
 ```ts
 map: { showUi: { legend: false }, layerRefs: [{ dataRef: 'parcels', getFnv: 'area' }] }
 ```
 
+### Fitting a flat map
+
+Use `camera: { fitBounds: true }` to frame the first layer using `AutkMap.fitBounds()`.
+Pitch and bearing apply after fitting. This requires a flat map with layer bounds and
+excludes an explicit center, zoom or route.
+
+### Building analysis
+
+Set `isPick: true` on a buildings layer. The map's `buildingAnalysis` names layers by their
+display IDs (`title`, falling back to `dataRef`).
+
+For interactive height summaries use `buildingAnalysis: { type: 'summary', buildings: 'city' }`.
+Hover for the name and height. Double-click to toggle buildings. The controls host shows
+a clear button and the count, share with data, tallest tagged height and mean display height.
+The summary takes the largest height across the building and its parts. It uses three metres
+per floor when only levels are available and a display height of 20 m for missing data.
+`getBuildingAnalysis()` returns `count`, `measured`, `tallest` and `average`, with null heights
+when their respective groups are empty.
+
+For visibility and window scores, double-clicking a building runs a WebGPU pass.
+A new selection supersedes pending work. Clearing the selection restores the original buildings.
+
+```ts
+buildingAnalysis: { type: 'viewScore', buildings: 'city', parks: 'parks', water: 'water' }
+```
+
+This mode scores windows on ten floors using 20% water, 35% parks and 45% sky. The selected
+building is excluded from the scene. Its colored mesh uses the ID `selected_building_windows`.
+For object visibility, use `buildingAnalysis: { type: 'visibility', buildings: 'city' }`.
+It averages sample ratios over vertical viewpoints with 36 directions each.
+
+The optional controls host shows the current summary. `grammar.getBuildingAnalysis(mapIndex)`
+returns the completed window metrics or building scores, an error result on failure, and
+`undefined` while idle or computing. A map index defaults to zero.
+
+### Named regions and flows
+
+`regions` supplies named closed longitude/latitude rings with hex colors. Each entry in `flows` names
+its `from` and `to` regions and anchors its arrow at `a` and `b`. Use unique names across both lists.
+Enable `showUi: { selection: true }` to move, add or delete regions and arrows.
+
+`flowData: { dataRef: 'trips', origin: ['x', 'y'], destination: ['u', 'v'], limit: 2500 }`
+reads endpoint columns once from the map workspace. Use numeric WGS84 degrees. Edits filter this
+snapshot in memory. A directed flow requires both endpoints in the specified order. Without arrows,
+either endpoint in any region matches. Boundaries count. With no regions or flows the overlays disappear.
+The adapter reserves `flow-origins` and `flow-destinations` for the first 2,500 matching pairs by default.
+`grammar.getFlowRows(mapIndex)` returns all matching row positions in snapshot order, an empty array
+for zero matches and `undefined` when no filter is active. Run the spec again after replacing source data.
+
+Add `tripSummary` to `flowData` and supply a `controls` target for that map to display the linked
+pickup-hour and duration charts. The three fields name numeric columns in the same table.
+
+```ts
+tripSummary: { hour: 'hour', durationSeconds: 'duration_sec', fareUsd: 'fare_usd' }
+```
+
+Use integer local hours from 0 to 23, nonnegative durations in seconds and fares in US dollars.
+Bars show totals for the whole table with the spatial matches highlighted. Brush pickup hours
+to filter the map points, duration highlights and averages. A region edit clears the brush.
+With no spatial filter, brushing affects the duration chart and averages alone.
+`getFlowRows()` continues to report spatial membership independently of the brush.
+
 ### `basemap`
 
-A map's `basemap` draws web map tiles under its layers, fetched as the camera moves. The adapter loads them with autk-map's `loadTiles` once the layers (and a `terrain`, which drapes the tiles) are loaded, since autk-map places the tiles from the map's origin, which the first layer sets, else the terrain: a run refuses a basemap on a map that draws no layer and no terrain. autk-map draws the tiles in the CRS of the map's workspace, as it draws the layers: each tile, a square of the Web Mercator grid, is projected into it, so the tiles line up with the layers in World Mercator, Web Mercator or a UTM zone alike. The map's CRS is the workspace's only when autk-core knows it (`isSupportedCrs`): proj4's own codes, such as `EPSG:4326`, `EPSG:3857` and the UTM zones, and `EPSG:3395`. A run refuses a basemap on a map whose workspace is in another CRS, such as `EPSG:2263`.
+A map's `basemap` draws web map tiles under its layers, fetched as the camera moves. The adapter loads them with autk-map's `loadTiles` once the layers (and a `terrain`, which drapes the tiles) are loaded, since autk-map places the tiles from the map's origin, which comes from the first layer, a raster terrain or a camera with both center and zoom. autk-map draws the tiles in the CRS of the map's workspace, as it draws the layers: each tile, a square of the Web Mercator grid, is projected into it, so the tiles line up with the layers in World Mercator, Web Mercator or a UTM zone alike. The map's CRS is the workspace's only when autk-core knows it (`isSupportedCrs`): proj4's own codes, such as `EPSG:4326`, `EPSG:3857` and the UTM zones, and `EPSG:3395`. A run refuses a basemap on a map whose workspace is in another CRS, such as `EPSG:2263`.
 
 | Option | Effect |
 |---|---|
@@ -595,9 +710,11 @@ Besides `dataRef`, a layer of `map.layerRefs` takes these styling options:
 | `color` | The layer's color, `#rrggbb`. The layer is drawn in it rather than by its `getFnv` value, unless `isColorMap` is `true`. |
 | `stroke` | A polygon layer's outline: its color, `#rrggbb`, or `false` for none. |
 | `width` | The width of a polylines or roads layer's lines, in the map's planar units (autk-map's `polylinesWidth`). |
+| `pointSizeUnits` | Use `planar` with `pointSize` for a radius in workspace units, as in autk-map. The default is `meters`. |
 | `pointSize` | The radius of each point of a points layer, in meters on the ground. The adapter converts it to the workspace's planar units at the middle of the layer, where World Mercator stretches a meter by about 1.34 at Chicago, and passes it as autk-map's `pointSize`. Without it, autk-map draws each point with a radius of 64 planar units, about 48 m at Chicago. Other layers ignore it. |
 | `colorMapInterpolator` | The color scheme. A raster layer's cells and its legend's labels follow it: with a categorical scheme and a `colorMapDomain`, a cell whose value an entry of the domain names, as `'3'` names 3, takes that entry's color, the first entry the scheme's first color and so on, and the other cells are not drawn. On a vector layer, a categorical scheme colors the categories in `colorMapDomain`'s order, the first entry in the scheme's first color and so on, and draws a feature without the value in `invalidValueColor`. The features a `catchAllCategory` gathers, a feature without the value among them, take the color of its entry in `colorMapDomain`, or, when `colorMapDomain` does not name it, the color after the last entry's, or the scheme's last color when the scheme has no more, which then also marks the last entry. Codes written with leading zeros, such as `'02139'`, match as written, unless the layer has no `catchAllCategory` and its first value is a number: autk-map then reads every value as a number, and such a code matches no entry. A scheme that is not categorical reads a layer whose first value reads as a number as numbers: such a code matches no entry, and a feature without the value reads as 0. Without a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv` and a `colorMapDomain`, and a raster layer with a `colorMapDomain`, take `schemeObservable10`, the default scheme of a plot's categories, and are drawn as above. Other layers without either take `interpolateReds`. |
-| `colorMapCategoryColors` | The layer's own colors for its categories, `#rrggbb`, one per entry of `colorMapDomain` and in its order: the first color marks the first entry. They take the place of a scheme, in the map and in its legend. Without a `catchAllCategory`, a feature whose category `colorMapDomain` does not name is drawn in `invalidValueColor`. With one, it takes the color of the `catchAllCategory`'s entry in `colorMapDomain`, or, when `colorMapDomain` does not name it, the last color, which also marks the last entry. A run refuses colors that are not `#rrggbb`, that do not pair one to one with `colorMapDomain`, or that come with a `colorMapInterpolator`. Vector layers: a run refuses them on a raster layer. |
+| `rgbBands` | Three raster band IDs or labels in red, green, blue order, for example `["band_1", "band_2", "band_3"]`. Omit `getFnv`. For an image of class colors, use nearest resampling and pair each class name in `colorMapDomain` with its original color in `colorMapCategoryColors`. |
+| `colorMapCategoryColors` | The layer's own colors for its categories, `#rrggbb`, one per entry of `colorMapDomain` and in its order: the first color marks the first entry. They take the place of a scheme, in the map and in its legend. Without a `catchAllCategory`, a feature whose category `colorMapDomain` does not name is drawn in `invalidValueColor`. With one, it takes the color of the `catchAllCategory`'s entry in `colorMapDomain`, or, when `colorMapDomain` does not name it, the last color, which also marks the last entry. A run refuses colors that are not `#rrggbb`, that do not pair one to one with `colorMapDomain`, or that come with a `colorMapInterpolator`. On a raster, use these with `rgbBands` to decode categorical RGB values. |
 | `colorMapRange` | The ends of the color scale, `[low, high]` with low less than high. The layer is colored over this range instead of its own lowest and highest values, so layers that set the same range, in one map or in maps side by side, color the same value alike. Raster and vector layers. A categorical scheme ignores it, and a layer cannot set both `colorMapRange` and `colorMapDomain`. On a raster layer, a `transferFunction` still sets opacity from the layer's own values. |
 | `colorMapCenter` | On a raster layer, the value at the middle of the color scale. With `colorMapRange`, the scale runs from the range's low through the center to its high (a sequential scheme keeps only the ends). Without it, the scale runs from the center less the farthest value's distance to it, to the center plus that distance. A categorical scheme ignores it, and a run refuses it with `colorMapDomain`, whose categories have no middle. |
 | `colorMapReverse` | On a raster layer, runs the color scale from the highest value to the lowest, or from `colorMapRange`'s high to its low. A categorical scheme ignores it, and a run refuses it with `colorMapDomain`: the domain's order is the order of the colors, so reverse the domain instead. |
@@ -651,6 +768,11 @@ autk-map picks no feature a layer hides, but each pick reports every feature the
 map: { layerRefs: [{ dataRef: 'parcels', skippedComps: [2, 5] }] }
 ```
 
+### `widthScale`
+
+Set `widthScale: 2.5` on a roads layer to multiply each default road width by 2.5.
+Use a positive factor and omit both `width` and `widthBy`.
+
 ### `widthBy`
 
 A roads layer draws each line as wide as autk-map draws its kind of road, and `width` gives every line one width. A roads layer's `widthBy` is the dot path to each line's own width, relative to `feature.properties`, in the map's planar units: autk-map's widths by feature. A line without a positive number there keeps the width of its kind of road.
@@ -687,14 +809,39 @@ map: {
 
 A plot reads only its table's properties, so it also draws a table without a geometry, such as a CSV or JSON table loaded without `geometryColumns`.
 
+Use `mark: 'boxplot'`, `axis: ['district', 'area', '@transform']` and `transform: { preset: 'box-stats' }`
+to compare distributions of area by district. Clicking a box selects the underlying rows.
+
+Set `series` to a grouping field on a scatterplot, ordinary bar chart or `reduce-series` line chart.
+It cannot be combined with `color` or `topK`. Give axes explicit domains with
+`scales: { x: { domain: ['Tue', 'Mon'] }, y: { domain: [0, 50] } }`.
+Use `filter: { attribute: 'amount', op: '>', value: 0 }` to restrict the input rows of one plot.
+A bar chart can then apply `topK: { k: 3, others: 'Rest' }`. The combined bar retains its source IDs.
+For a scatterplot, `annotations: [{ id: 'fit', type: 'line', fit: 'linear', label: 'Trend' }]`
+draws a regression line. For hexagonal bins use `mark: 'hexbin'`, two numeric axes and
+`transform: { preset: 'binning-hex', options: { radius: 10 } }`.
+
 A plot's `id` names it: as the `source` of a link, as the `plotId` of its `plot:selection` events, and for `setPlotSelection` and `clearHighlightOnPlot`. Without an id, a plot is known by its `dataRef`, so a run refuses two plots known by one name: two plots of one table without ids, or a plot whose id is the `dataRef` of a plot without one. Give each plot an id.
 
-`links` connect a plot to a layer of a map. Picking on the layer selects the same features in the plot (a pick on another layer of the map does not), and a selection in the plot, by an event its `events` lists, highlights them on the layer. The link makes the layer pickable. A selection passes by the rows each view drew, not by positions: a plot draws its table's rows in the order its source gave them, while a layer draws the rows autk-db holds, which can come in another order, and leaves out the rows without a geometry. Each row is found in the other view by its feature id: a GeoJSON feature's `id`, else the one autk-db gives it, `autk-feature-<index>`.
+A link can highlight another plot or restrict a plot or vector layer to the selected rows.
+For example, `{ source: 'areas', target: 'bins' }` highlights histogram bins from a scatterplot.
+Add `{ source: 'bins', target: 'areas' }` to highlight in reverse. Each link forwards a source
+gesture once. A linked update emits no further selection. Hover follows highlight links only.
+
+Use `{ source: 'areas', target: 'detail', action: 'filter' }` to redraw the detail plot with
+matching rows. To filter a map, name its id and optionally its layer. Direct plot links and filters
+require the same source table and workspace. Active filters on a target intersect. Clearing a source
+removes its restriction. For a filtered layer, use `grammar.setHidden(dataRef, ids, mapId)` to replace
+the independently hidden positions while keeping the filters. Plot selections and events use positions
+in the original collection, even when a filtered plot draws fewer rows.
+
+For a map highlight link, picking on the layer selects the same features in the plot (a pick on another layer of the map does not), and a selection in the plot, by an event its `events` lists, highlights them on the layer. The link makes the layer pickable. A selection passes by the rows each view drew, not by positions: a plot draws its table's rows in the order its source gave them, while a layer draws the rows autk-db holds, which can come in another order, and leaves out the rows without a geometry. Each row is found in the other view by its feature id: a GeoJSON feature's `id`, else the one autk-db gives it, `autk-feature-<index>`.
 
 | Field | Effect |
 |---|---|
 | `source` | The plot: its `id`, else its `dataRef`. |
-| `target` | The map: its `id`. |
+| `target` | Map id or plot id (the plot's dataRef when unnamed). |
+| `action` | `highlight` by default, or `filter` to show matching rows. |
 | `layer` | The layer of the target map, by its `title`, else its `dataRef`. Defaults to the layer that draws the plot's `dataRef`. |
 
 A run refuses a link that names no plot, map or layer of the spec, and a link, or a `mapRef`, of which one view reads an OpenStreetMap table one feature per element and the other one per row (see [`osmElements`](#osmelements)). A plot's `mapRef` is a shorthand for links: it names the table (`dataRef`) of map layers, and links the plot to every layer that draws it, in every map.
@@ -746,6 +893,26 @@ Parallel coordinates read them for their `color` column, and keep them for any a
 map: { layerRefs: [{ dataRef: 'tracts', getFnv: 'income', colorMapInterpolator: ColorMapInterpolator.SEQ_BLUES, colorMapRange: [0, 200000] }] },
 plot: { dataRef: 'tracts', mark: 'scatter', axis: ['area', 'income'], color: 'income', colorMapInterpolator: ColorMapInterpolator.SEQ_BLUES, colorMapRange: [0, 200000] },
 ```
+
+### Bubble, density, pie and donut charts
+
+Use `mark: "bubble"` with `axis: ["area", "visits", "trees"]` to encode the third
+column as bubble size. Each bubble represents one source row.
+
+For a density curve use `mark: "density"`, `axis: ["area", "@transform"]` and
+`transform: { preset: "density", options: { bandwidth: 2, points: 48 } }`.
+Prepend a category column to the axis for separate curves. Bandwidth must be
+positive and the sample count must be an integer of at least two.
+
+For `pie` or `donut`, use `axis: ["district", "@transform"]` and
+`transform: { preset: "binning-1d" }` to count rows by district. Set
+`options: { reducer: "sum", value: "visits" }` in the transform to sum visits instead.
+
+### Table number formats
+
+Use `columnFormats: { shape_area: ',.0f', shape_leng: ',.0f' }` on a table to group thousands
+and round to whole numbers. Keys are field names from `axis`, even when `axisLabels` renames
+their headers. D3 formatting changes the displayed text and preserves numeric sorting.
 
 ### `tickFormats`
 
@@ -870,6 +1037,8 @@ const grammar = new AutkGrammar({ map: ['before', 'after'], plot: ['heights', 'a
 ```
 
 ### A plot's `width`
+
+Add `'hover'` to a plot's `events` alongside `'click'` or a brush to highlight matching features in both directions over a `mapRef` or explicit link. Leaving the mark or layer clears the temporary highlight. Hover preserves selections and emits no `plot:selection`. A map can track pointer hover on one layer at a time.
 
 A plot's `width` is its width in pixels, or `'auto'`: the plot then fills the content width of the element it draws in, and is drawn again at that width whenever it changes, keeping its selection, as autk-plot's own `width: 'auto'` does, until `destroy()` or the next `run()`, which stops the last run's plots of width `'auto'` before it checks the new spec: the plot then stays drawn at its last width, even when `run()` refuses that spec (see [Lifecycle](#lifecycle)). A brush drawn on it is kept too, scaled to the new width, so it covers the same values: the grammar hands autk-plot `preserveBrushOnResize`, since its plots draw the same rows on the same axes at any width. A plot whose `events` list two kinds of brush (`brush`, `brushX`, `brushY`) has its brush cleared at each new width instead: autk-plot draws only the last kind listed. So a plot in a pane that the page resizes follows the pane. `height` stays a number of pixels. A run refuses a `width` or `height` that is a number of 0 or less, as the schema does, and no other value. Of the other values the schema refuses, which a spec not checked against it can carry, one that JavaScript reads as false, such as `null` or `NaN`, is left out, so autk-plot draws the plot at its default size, and any other, such as `'420'`, goes to autk-plot as it is. The deck.gl adapter draws a plot of width `'auto'` once, at its element's width, as a plot without one.
 

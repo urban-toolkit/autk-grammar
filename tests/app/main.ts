@@ -27,7 +27,7 @@ export type LayerState = {
     pointSize?: number;
     isColorMap?: boolean;
     isPick?: boolean;
-    interpolator: string;
+    interpolator?: string;
     domain?: Array<number | string>;
     labels?: string[];
     highlightedIds?: number[];
@@ -116,7 +116,7 @@ declare global {
         valueAt: (table: string, index: number, path: string) => Promise<unknown>;
         featureExtents: (table: string) => Promise<number[][]>;
         dbRows: (query: string) => Promise<Array<Record<string, unknown>>>;
-        dbLayer: (table: string, osmElements?: boolean) => Promise<FeatureCollection>;
+        dbLayer: (table: string, osmElements?: boolean) => Promise<FeatureCollection<Geometry | null>>;
         dbBands: (table: string) => Promise<Array<{ id: string; label?: string }>>;
         dbUpdate: (params: Parameters<AutkDb['updateTable']>[0]) => Promise<void>;
         hostDb?: AutkDb;
@@ -126,6 +126,7 @@ declare global {
         runWrappedAgain: (spec: UrbanSpec) => Promise<WrappedRun>;
         runPastAnother: (first: UrbanSpec, second: UrbanSpec, plotId: string) => Promise<PastAnother>;
         holdNextMapInit: (at?: 'start' | 'end') => MapInitHold;
+        drawnCount: (canvasId: string, layerId: string) => number | undefined;
         handedToLayer: (canvasId: string, dataRef: string, layerId: string) => boolean;
         readMap: (canvasId: string) => Promise<string>;
         mapLayers: (canvasId: string) => LayerState[];
@@ -171,6 +172,7 @@ AutkMap.prototype.loadCollection = function (this: AutkMap, ...args: Parameters<
     handed.get(this)!.set(layerId, collection as FeatureCollection);
     return loadCollection.apply(this, args);
 };
+window.drawnCount = (canvasId, layerId) => handed.get(mapOn(canvasId))?.get(layerId)?.features.length;
 
 /**
  * Whether the collection the grammar's `mapLayers` gives for the layer `layerId` of the table `dataRef`, on the map on
@@ -585,8 +587,7 @@ window.cameraState = (canvasId: string) => {
 
 /**
  * Where the camera of the map on #canvasId is, with its line of sight, its up direction and the map's origin. The line
- * of sight comes from the view matrix: a tour's roll leaves the point the camera looks at one unit from the eye, too near
- * for float32 coordinates to give the direction.
+ * of sight comes from the view matrix so the test checks the rendered direction independently of the target.
  */
 window.cameraView = (canvasId: string) => {
     const map = mapOn(canvasId);

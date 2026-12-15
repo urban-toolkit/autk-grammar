@@ -6,7 +6,7 @@ import type { MapUiConfig } from '@urban-toolkit/autk-map';
  */
 
 /** The controls an object `showUi` sets apart. */
-const MAP_UI_KEYS: readonly string[] = ['menu', 'legend'];
+const MAP_UI_KEYS: readonly string[] = ['menu', 'legend', 'selection'];
 
 /** Whether `showUi` is an object, which sets each control apart. */
 function isUiObject(showUi: unknown): showUi is Record<string, unknown> {
@@ -14,8 +14,8 @@ function isUiObject(showUi: unknown): showUi is Record<string, unknown> {
 }
 
 /**
- * Why a run refuses a map's `showUi`, or `undefined` when it takes it: an object that sets a control other than `menu`
- * and `legend`, or sets one to a value that is not `true` or `false`. A `showUi` that is not an object is not checked:
+ * Why a run refuses a map's `showUi`, or `undefined` when it takes it: an object that sets a control other than `menu`,
+ * `legend` and `selection`, or sets one to a value that is not `true` or `false`. A `showUi` that is not an object is not checked:
  * `false` hides both controls, and any other value shows them. So every value the type and schema accepted before the
  * object form draws as it did then; an object, which the schema refused then, is checked.
  */
@@ -23,7 +23,7 @@ export function showUiRefusal(showUi: unknown): string | undefined {
     if (!isUiObject(showUi)) return undefined;
     for (const [key, value] of Object.entries(showUi)) {
         if (!MAP_UI_KEYS.includes(key))
-            return `showUi sets menu and legend, not ${JSON.stringify(key)}.`;
+            return `showUi sets menu, legend and selection, not ${JSON.stringify(key)}.`;
         if (value !== undefined && typeof value !== 'boolean')
             return `showUi.${key} must be true or false, not ${JSON.stringify(value)}.`;
     }
@@ -34,13 +34,12 @@ export function showUiRefusal(showUi: unknown): string | undefined {
  * The controls autk-map shows on a map, as its `showUi` sets them: none for `false`, every control an object does not
  * set to `false`, and both for any other value, `true` and no `showUi` among them. The legend refusal reads it for any
  * `showUi`, and autk-map is handed it for an object (see `handedShowUi`): it names each control, since autk-map shows
- * only the controls an object sets to `true`. autk-map's selection editor stays hidden, as with `true`: no key of the
- * grammar reads the selections it draws.
+ * only the controls an object sets to `true`. The selection editor is opt-in.
  */
 export function mapUiOf(showUi: unknown): Required<MapUiConfig> {
     if (showUi === false) return { menu: false, legend: false, selection: false };
     const set = isUiObject(showUi) ? showUi : {};
-    return { menu: set.menu !== false, legend: set.legend !== false, selection: false };
+    return { menu: set.menu !== false, legend: set.legend !== false, selection: set.selection === true };
 }
 
 /**

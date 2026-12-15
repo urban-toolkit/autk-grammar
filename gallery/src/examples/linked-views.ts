@@ -12,7 +12,7 @@ export const spec: UrbanSpec = {
     ],
     map: {
         id: 'neighborhoodMap',
-        camera: { zoom: 8.1 },
+        camera: { zoom: 11.6 },
         layerRefs: [{ dataRef: 'neighborhoods', title: 'Neighborhood area', getFnv: 'shape_area' }],
     },
     plot: {

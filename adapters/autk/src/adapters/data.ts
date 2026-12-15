@@ -65,13 +65,10 @@ function queryAreaOf(spec: OsmDataSourceSpec): OsmDataSourceSpec['queryArea'] {
 
 /**
  * Maps an OSM source onto autk-db's parameters, which always expect `autoLoadLayers`, with the CRS of the source's
- * coordinates when it gives one, and no longer take `dropOsmTable`. autk-db reads `tagSets` from the Overpass API only,
- * so a source that also names a PBF extract is refused here, by its name.
+ * coordinates when it gives one, and no longer take `dropOsmTable`.
  */
 function toLoadOsmParams(spec: OsmDataSourceSpec) {
     const { autoLoadLayers, ...rest } = spec;
-    if (spec.pbfFileUrl !== undefined && (spec.tagSets?.length ?? 0) > 0)
-        throw new Error(`OSM source "${spec.outputTableName}": tagSets are read from the Overpass API only, so a source with pbfFileUrl cannot take them.`);
     return {
         ...rest,
         queryArea: queryAreaOf(spec),
@@ -450,6 +447,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                         near: hm.near,
                         outputTableName: hm.outputTableName,
                         grid: hm.grid,
+                        ...(hm.smoothingSigma !== undefined && { smoothingSigma: hm.smoothingSigma }),
                         // Every entry has an aggregateFn here: one without it was refused above.
                         groupBy: hm.groupBy?.length ? hm.groupBy as HeatmapGroupBy[] : [{ column: '*', aggregateFn: 'count' }],
                     });

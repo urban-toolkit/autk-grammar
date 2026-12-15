@@ -32,6 +32,11 @@ export function createEngine(options: EngineOptions): IEngine{
             context = await adapters.db.resolveSource(context, source);
         }
 
+        // Tile-only maps still need the default workspace for projection and camera coordinates.
+        if (!context && spec.map && adapters.db.resolveWorkspaces &&
+            [spec.map].flat().some(map => map.basemap || (map.terrain && 'tileSource' in map.terrain)))
+            context = await adapters.db.resolveWorkspaces(context, []);
+
         if(spec.map){
             if(Array.isArray(spec.map))
                 for(let i = 0; i < spec.map.length; i++){
