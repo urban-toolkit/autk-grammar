@@ -122,7 +122,11 @@ export class AutkGrammar {
     private _maps: AutkMap[] = [];
     private readonly _analyses = new Map<AutkMap, ReturnType<typeof buildingAnalysis>>();
 
-    /** The latest completed computation, or undefined while cleared or running. */
+    /**
+     * What the `buildingAnalysis` of map `mapIndex` has measured: for `summary`, a result from the start, a count of 0
+     * while nothing is picked; for `visibility` and `viewScore`, the last pass's result or error, and `undefined` while
+     * nothing is picked, while a pass runs and once the selection clears. `undefined` for a map without one.
+     */
     getBuildingAnalysis(mapIndex = 0): BuildingResult | undefined {
         return this._analyses.get(this._maps[mapIndex])?.result;
     }

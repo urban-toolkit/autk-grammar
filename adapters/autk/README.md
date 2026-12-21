@@ -660,9 +660,18 @@ building is excluded from the scene. Its colored mesh uses the ID `selected_buil
 For object visibility, use `buildingAnalysis: { type: 'visibility', buildings: 'city' }`.
 It averages sample ratios over vertical viewpoints with 36 directions each.
 
-The optional controls host shows the current summary. `grammar.getBuildingAnalysis(mapIndex)`
-returns the completed window metrics or building scores, an error result on failure, and
-`undefined` while idle or computing. A map index defaults to zero.
+The optional controls host shows the current summary. `grammar.getBuildingAnalysis(mapIndex)`, for
+map 0 by default, returns what each variant has measured:
+
+- `summary`: `{ type: 'summary', count, measured, tallest, average }` from the start, with a count
+  of 0 and null heights while nothing is picked, then those of the picked buildings as the selection
+  changes.
+- `visibility` and `viewScore`: `undefined` while nothing is picked, while a pass runs and once the
+  selection clears; once a pass completes, `{ type: 'visibility', picked, scores }`, one score for
+  each building of the layer, or `{ type: 'viewScore', picked, windows }`, each window's `parks`,
+  `water`, `sky` and `score`; `{ type: 'error', message }` when the pass fails.
+
+A map without `buildingAnalysis` returns `undefined`.
 
 ### Named regions and flows
 
