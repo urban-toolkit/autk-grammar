@@ -109,13 +109,13 @@ export type ContinuousColorMapInterpolator =
   | ColorMapInterpolator.DIV_SPECTRAL;
 
 /** Plot type. */
-export type PlotMark = 'scatter' | 'bar' | 'line' | 'linechart' | 'parallel-coordinates' | 'table' | 'heatmatrix';
+export type PlotMark = 'scatter' | 'bar' | 'line' | 'linechart' | 'parallel-coordinates' | 'table' | 'heatmatrix' | 'hexbin' | 'boxplot' | 'bubble' | 'density' | 'pie' | 'donut';
 
 /** Transform presets a plot accepts. */
-export type PlotTransformPreset = 'binning-1d' | 'binning-2d' | 'binning-events' | 'reduce-series' | 'sort';
+export type PlotTransformPreset = 'binning-1d' | 'binning-2d' | 'binning-hex' | 'box-stats' | 'density' | 'binning-events' | 'reduce-series' | 'sort';
 
 /** Interaction a plot emits. */
-export type PlotEvent = 'click' | 'brush' | 'brushY' | 'brushX';
+export type PlotEvent = 'click' | 'brush' | 'brushY' | 'brushX' | 'hover';
 
 /** How joined rows are combined per feature. */
 export type AggregateFunction = 'sum' | 'avg' | 'count' | 'min' | 'max' | 'weighted' | 'collect';

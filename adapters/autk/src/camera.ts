@@ -1,9 +1,16 @@
 import type { FeatureCollection } from 'geojson';
+import type { prepareRoute } from './route';
 import type { CameraMotionStep } from '@urban-toolkit/the-urban-grammar';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { AutkMap } from '@urban-toolkit/autk-map';
 import { CameraMotion } from '@urban-toolkit/autk-core';
 import type { Camera } from '@urban-toolkit/autk-core';
+
+/** AutkMap.setView's clipping planes, also used on tour frames so a zoom cannot clip the ground. */
+export function resetZoomView(camera: Camera, up: number[], target: number[], eye: number[]): void {
+    const distance = Math.hypot(eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]);
+    camera.resetCamera(up, target, eye, Math.max(500000, distance * 2), Math.min(1, distance / 1000));
+}
 
 /**
  * The point each map's `camera.center` names, in the CRS of the map's workspace, as `resolveCameraCenter` put it there.
@@ -135,12 +142,36 @@ function heightOn(ground: Ground, x: number, y: number): number {
 }
 
 /**
- * The height of the ground at `[x, y]` of `map`'s world: the terrain's there, on a map whose terrain the grammar raised,
- * else 0, the height autk-map draws a map's flat layers at.
+ * The terrain autk-map streams from tiles on a map, read through the terrain render path autk-map keeps
+ * (`_terrainRenderPath`), since autk-map 5.0.0 gives no public height: `sampleHeight` is its CPU twin of the terrain
+ * shader, 0 where no tile has loaded yet, and `raycast` meets those heights along a ray.
+ */
+type TileGround = {
+    sampleHeight(x: number, y: number): number;
+    raycast(origin: readonly [number, number, number], direction: readonly [number, number, number], maxDistance: number): ArrayLike<number> | null;
+};
+
+/**
+ * The terrain autk-map streams from tiles on `map`, or `undefined` on a map whose terrain does not stream from tiles,
+ * as autk-map's public `getTerrainTileStats` tells, or whose autk-map keeps no terrain path with those heights: its
+ * camera is measured as before.
+ */
+function tileGround(map: AutkMap): TileGround | undefined {
+    if (!map.getTerrainTileStats?.()) return undefined;
+    const path = (map as unknown as { _terrainRenderPath?: Partial<TileGround> | null })._terrainRenderPath;
+    return typeof path?.sampleHeight === 'function' && typeof path.raycast === 'function' ? path as TileGround : undefined;
+}
+
+/**
+ * The height of the ground at `[x, y]` of `map`'s world: the terrain's there, on a map whose terrain the grammar raised
+ * from a raster or autk-map streams from tiles, else 0, the height autk-map draws a map's flat layers at. Tiles give 0
+ * until the tiles there load (see `followTileGround`).
  */
 export function groundHeight(map: AutkMap, x: number, y: number): number {
     const ground = grounds.get(map);
-    return ground ? heightOn(ground, x, y) : 0;
+    if (ground) return heightOn(ground, x, y);
+    const height = tileGround(map)?.sampleHeight(x, y);
+    return typeof height === 'number' && Number.isFinite(height) ? height : 0;
 }
 
 /** The most points of the line of sight `groundAhead` reads before it halves the step where the line meets the ground. */
@@ -180,20 +211,47 @@ function groundAhead(ground: Ground, eye: number[], sight: number[]): number | u
     return undefined;
 }
 
+/** The eye of the view matrix `m`, as autk-core's CameraMotion reads it. */
+function eyeOf(m: ArrayLike<number>): [number, number, number] {
+    return [
+        -(m[0] * m[12] + m[1] * m[13] + m[2] * m[14]),
+        -(m[4] * m[12] + m[5] * m[13] + m[6] * m[14]),
+        -(m[8] * m[12] + m[9] * m[13] + m[10] * m[14]),
+    ];
+}
+
 /**
  * The height of a point ahead of the eye for a step to turn the view around: where the line of sight of the view matrix
  * `m` first meets the ground ahead of the eye, else `lookAt`'s, the point the camera looks at. The eye and the line of
  * sight are read from the matrix as autk-core's CameraMotion reads them.
  */
 function sightGround(ground: Ground, m: ArrayLike<number>, lookAt: ArrayLike<number>): number {
-    const eye = [
-        -(m[0] * m[12] + m[1] * m[13] + m[2] * m[14]),
-        -(m[4] * m[12] + m[5] * m[13] + m[6] * m[14]),
-        -(m[8] * m[12] + m[9] * m[13] + m[10] * m[14]),
-    ];
+    const eye = eyeOf(m);
     const sight = [-m[2], -m[6], -m[10]];
     const t = groundAhead(ground, eye, sight);
     return t === undefined ? Number(lookAt[2]) : eye[2] + sight[2] * t;
+}
+
+/**
+ * What gives the height a step of a tour on `map` turns the view around, as `sightGround` does, from the view matrix `m`
+ * as the step starts and the point `lookAt` the camera looks at: on a terrain the grammar raised from a raster, from the
+ * raster's heights; on one autk-map streams from tiles, from the heights of the tiles loaded then, an eye under them
+ * meeting no ground ahead. `undefined` on a flat map.
+ */
+function sightGroundOf(map: AutkMap): ((m: ArrayLike<number>, lookAt: ArrayLike<number>) => number) | undefined {
+    const ground = grounds.get(map);
+    if (ground) return (m, lookAt) => sightGround(ground, m, lookAt);
+    if (!tileGround(map)) return undefined;
+    return (m, lookAt) => {
+        // The terrain is read again as each step starts: tiles keep loading, and a map can lose its terrain.
+        const tiles = tileGround(map);
+        const eye = eyeOf(m);
+        // autk-map's raycast gives an eye under the ground as the point the ray meets.
+        const hit = tiles && eye[2] > tiles.sampleHeight(eye[0], eye[1])
+            ? tiles.raycast(eye, [-m[2], -m[6], -m[10]], map.camera.getFar())
+            : null;
+        return hit && Number.isFinite(hit[2]) ? hit[2] : Number(lookAt[2]);
+    };
 }
 
 /** The view matrix `m` of a world lowered by `lift`: what stands at height `lift` stands at 0 in it. */
@@ -209,7 +267,7 @@ function lowered(m: ArrayLike<number>, lift: number): Float32Array {
 export type ViewAngles = { tilt: number; bank: number };
 
 /** A camera tour playing on a map: `done` settles once its last step ends, or at once when the tour is stopped. */
-export type CameraTour = { readonly done: Promise<void>; stop(): void };
+export type CameraTour = { readonly done: Promise<void>; stop(): void; replay?(): CameraTour };
 
 const STEP_TYPES: ReadonlyArray<CameraMotionStep['type']> = ['zoom', 'pitch', 'bearing', 'roll'];
 
@@ -293,6 +351,51 @@ export function viewAngles(camera: Pick<Camera, 'update' | 'getModelViewMatrix'>
 /** The tour each map plays or last played: a map plays one at a time. */
 const tours = new WeakMap<AutkMap, CameraTour>();
 
+/** Frame the route before the first draw. Replay reuses the projected path and original overview. */
+export function playRoute(map: AutkMap, { place, duration }: ReturnType<typeof prepareRoute>): CameraTour {
+    function play(): CameraTour {
+        tours.get(map)?.stop();
+        let frame: number;
+        let start: number | undefined;
+        let settled = false;
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        const unlisten = onUserInput((map as { canvas?: HTMLCanvasElement }).canvas, stop);
+        function stop() {
+            if (settled) return;
+            settled = true;
+            cancelAnimationFrame(frame);
+            unlisten();
+            finish();
+        }
+        function advance(time: number) {
+            if (settled) return;
+            start ??= time;
+            const elapsed = (time - start) / 1000;
+            place(elapsed);
+            map.requestRender();
+            if (elapsed >= duration) stop();
+            else frame = requestAnimationFrame(advance);
+        }
+        place(0);
+        frame = requestAnimationFrame(advance);
+        const tour = { done, stop, replay: () => {
+            if (!tours.has(map)) throw new Error('Cannot replay a route after the map was destroyed.');
+            return play();
+        } };
+        tours.set(map, tour);
+        return tour;
+    }
+    return play();
+}
+
+/** Release the tour and invalidate replay handles when a map is destroyed, and stop following its ground. */
+export function releaseTour(map: AutkMap): void {
+    followers.get(map)?.();
+    tours.get(map)?.stop();
+    tours.delete(map);
+}
+
 /** The tour `map` plays, or last played, if any. */
 export function tourOf(map: AutkMap): CameraTour | undefined {
     return tours.get(map);
@@ -348,9 +451,10 @@ function queueStep(motion: CameraMotion, step: CameraMotionStep): void {
  * every animation frame, so the map draws each one. The tour stops when the user drags, scrolls or presses a key on the
  * map, which hands the camera to the map's own pan, tilt and zoom, and when another tour is played on the map. A stopped
  * tour lets go of the map at once and asks for no more frames. It refuses a tour `motionRefusal` refuses from the map's
- * view. On a map whose terrain the grammar raised, each step turns the view around the ground its line of sight meets
- * ahead of the eye as the step starts, or, when it meets none, as with the eye under the ground, around the point the
- * camera looks at.
+ * view. On a map whose terrain the grammar raised, or autk-map streams from tiles, each step turns the view around the
+ * ground its line of sight meets ahead of the eye as the step starts, or, when it meets none, as with the eye under the
+ * ground, around the point the camera looks at. On tiles, a tour that plays as the tiles under the view it started from
+ * load plays again from that view, raised to their ground, and its `done` waits for that play (see `followTileGround`).
  *
  * The map adapter calls it once a map is drawn, when its `camera` has a `motion`. A host that frames a map itself and
  * then turns it with `applyCamera` calls it after that turn, so the tour starts from the host's view.
@@ -362,43 +466,86 @@ export function playCameraMotion(map: AutkMap, motion: CameraMotionStep[]): Came
     if (refused) throw new Error(refused);
 
     tours.get(map)?.stop();
+    const { camera } = map;
+    const start: StartView = { up: [...camera.getUp()], lookAt: [...camera.getLookAt()], eye: [...camera.getEye()] };
     let settle = (): void => {};
-    const stopping = new Promise<void>((resolve) => {
+    let fail: (error: unknown) => void = () => {};
+    const done = new Promise<void>((resolve, reject) => {
         settle = resolve;
+        fail = reject;
     });
-    // CameraMotion turns the view around the point where its line of sight meets z = 0, which on a terrain the grammar
-    // raised lies under the ground. So as each step starts, it reads the view of a world lowered by the height of the
-    // point `sightGround` gives (`lift`), and the views it sets are raised back by as much: the step turns the view around
-    // that point, ahead of the eye.
-    let ground = grounds.get(map);
+    let ended = false;
+    let letGo = (): void => {};
+    let unlisten = (): void => {};
+    // A tour ends once its steps end, or fail, or once it is stopped: it lets go of the camera, and of the map, at once.
+    const end = (error?: unknown): void => {
+        if (ended) return;
+        ended = true;
+        letGo();
+        unlisten();
+        if (playing.get(map)?.tour === tour) playing.delete(map);
+        if (error === undefined) settle();
+        else fail(error);
+    };
+    const tour: CameraTour = { done, stop: () => end() };
+    letGo = playSteps(map, motion, end);
+    unlisten = onUserInput((map as { canvas?: HTMLCanvasElement }).canvas, () => end());
+    playing.set(map, {
+        tour,
+        start,
+        replay: (lift) => {
+            if (ended) return;
+            letGo();
+            start.lookAt[2] += lift;
+            start.eye[2] += lift;
+            resetZoomView(camera, start.up, start.lookAt, start.eye);
+            letGo = playSteps(map, motion, end);
+        },
+    });
+    tours.set(map, tour);
+    return tour;
+}
+
+/** The view a tour starts from: its up direction, the point it looks at and its eye. */
+type StartView = { up: number[]; lookAt: number[]; eye: number[] };
+
+/**
+ * The tour each map plays, while it plays, with the view it started from and what plays its steps again from that view
+ * raised by `lift`, on the same tour.
+ */
+const playing = new WeakMap<AutkMap, { tour: CameraTour; start: StartView; replay(lift: number): void }>();
+
+/**
+ * Plays the steps of `motion` once on `map`'s camera, from the view it has now, and calls `ended` once the last step
+ * ends, with the error when a step fails. It returns what lets the camera go without calling `ended`: the step playing
+ * ends at its next frame, and asks for no more.
+ */
+function playSteps(map: AutkMap, motion: CameraMotionStep[], ended: (error?: unknown) => void): () => void {
+    // CameraMotion turns the view around the point where its line of sight meets z = 0, which on a terrain lies under the
+    // ground. So as each step starts, it reads the view of a world lowered by the height of the point `sightGroundOf`
+    // gives (`lift`), and the views it sets are raised back by as much: the step turns the view around that point, ahead
+    // of the eye.
+    let ground = sightGroundOf(map);
     let lift = 0;
     // CameraMotion cannot be stopped, so it turns a stand-in of the map's camera, which reaches the camera only while the
-    // tour plays (`view`): a stopped tour lets go of the camera, and of the map with it, at once.
+    // steps play (`view`): steps let go reach neither the camera nor the map from then on.
     let view: Camera | undefined = map.camera;
     const steps = new CameraMotion();
     for (const step of motion) queueStep(steps, step);
     // autk-core's CameraMotion asks for another frame at each frame of a step while the step's progress, its time so
-    // far over its `durationMs`, which it reads at each frame, is below 1. A stopped tour gives each step a `durationMs` of
+    // far over its `durationMs`, which it reads at each frame, is below 1. Steps let go give each step a `durationMs` of
     // NaN, so the frame the playing step already asked for ends it, and the next step, which finds no camera as it starts,
-    // ends the tour: a stopped tour asks for no more frames.
+    // ends the play: steps let go ask for no more frames.
     const queued = (steps as unknown as { steps?: unknown }).steps;
-    let unlisten = (): void => {};
     const letGo = (): void => {
         view = undefined;
         ground = undefined;
-        unlisten();
-        unlisten = () => {};
-    };
-    const stop = (): void => {
-        letGo();
         if (Array.isArray(queued)) {
             for (const step of queued) {
                 if (step !== null && typeof step === 'object') (step as { durationMs?: number }).durationMs = NaN;
             }
         }
-        settle();
     };
-    unlisten = onUserInput((map as { canvas?: HTMLCanvasElement }).canvas, stop);
     const standIn = new Proxy({} as Camera, {
         get(_, key) {
             const camera = view;
@@ -410,21 +557,98 @@ export function playCameraMotion(map: AutkMap, motion: CameraMotionStep[]): Came
             if (terrain && key === 'getModelViewMatrix') {
                 return () => {
                     const matrix = camera.getModelViewMatrix();
-                    lift = sightGround(terrain, matrix, camera.getLookAt());
+                    lift = terrain(matrix, camera.getLookAt());
                     return lowered(matrix, lift);
                 };
             }
-            if (terrain && key === 'resetCamera') {
-                return (up: number[], lookAt: number[], eye: number[]) =>
-                    camera.resetCamera(up, [lookAt[0], lookAt[1], lookAt[2] + lift], [eye[0], eye[1], eye[2] + lift]);
+            if (key === 'resetCamera') {
+                return (up: number[], lookAt: number[], eye: number[]) => {
+                    // CameraMotion aims just one unit ahead during a roll. At distant zooms rounding that
+                    // point to float32 shifts the view by meters. Extend the same ray to the step's ground.
+                    const [x, y, z] = eye;
+                    let [tx, ty, tz] = lookAt;
+                    if (tz !== 0 && z > 0 && z > tz && camera.getProjection() === 'perspective') {
+                        const t = z / (z - tz);
+                        tx = x + (tx - x) * t;
+                        ty = y + (ty - y) * t;
+                        tz = 0;
+                    }
+                    resetZoomView(camera, up, [tx, ty, tz + lift], [x, y, z + lift]);
+                };
             }
             const value: unknown = Reflect.get(camera, key);
             return typeof value === 'function' ? value.bind(camera) : value;
         },
     });
-    // A tour that ended lets go of the camera too.
-    const done = Promise.race([steps.play(standIn), stopping]).finally(letGo);
-    const tour: CameraTour = { done, stop };
-    tours.set(map, tour);
-    return tour;
+    // Steps that ended let go of the camera too. Steps let go end, or fail as their next step finds no camera, unheard.
+    const end = (error?: unknown): void => {
+        if (!view) return;
+        letGo();
+        ended(error);
+    };
+    steps.play(standIn).then(() => end(), end);
+    return letGo;
+}
+
+/** The most milliseconds `followTileGround` follows the ground for, should the tiles never stop loading. */
+const FOLLOW_MS = 60_000;
+
+/** The frames in a row the tiles stay loaded and the ground stays, after which `followTileGround` stops. */
+const STILL_FRAMES = 5;
+
+/** What stops each map's camera following the ground of its tiles (see `followTileGround`). */
+const followers = new WeakMap<AutkMap, () => void>();
+
+/** Moves `camera`'s eye and the point it looks at up by `lift`, its direction and distance kept. */
+function raise(camera: Camera, lift: number): void {
+    const [eye, lookAt] = [camera.getEye(), camera.getLookAt()];
+    resetZoomView(camera, [...camera.getUp()], [lookAt[0], lookAt[1], lookAt[2] + lift], [eye[0], eye[1], eye[2] + lift]);
+}
+
+/**
+ * Keeps the camera of `map`, whose terrain autk-map streams from tiles, measured from the ground as the tiles load. They
+ * load after the camera is set, and the ground they raise, kilometers above z = 0 in a high city, can rise over the eye.
+ * At each frame it reads the ground under the point the camera looks at. Once that differs from the point's height, it
+ * moves the camera up or down by as much, as `applyCamera` would have set it from that ground; while a tour plays, it
+ * plays the tour again from the view the tour started from, so moved, and the tour's `done` settles once that play ends.
+ * It stops when the user drags, scrolls or presses a key on the map, when it is called again for the map, as
+ * `applyCamera` does, when the map is destroyed or loses its terrain, once the tiles have stopped loading and the ground
+ * has stayed for a few frames, and after a minute at most. It leaves a map whose terrain does not stream from tiles.
+ */
+export function followTileGround(map: AutkMap): void {
+    followers.get(map)?.();
+    if (!tileGround(map) || typeof requestAnimationFrame !== 'function') return;
+    const started = performance.now();
+    let stopped = false;
+    let still = 0;
+    let unlisten = (): void => {};
+    const stop = (): void => {
+        stopped = true;
+        unlisten();
+        if (followers.get(map) === stop) followers.delete(map);
+    };
+    const follow = (): void => {
+        if (stopped) return;
+        const stats = map.getTerrainTileStats?.();
+        const tiles = tileGround(map);
+        if (!stats || !tiles || performance.now() - started > FOLLOW_MS) return stop();
+        const tour = playing.get(map);
+        const [x, y, z] = tour ? tour.start.lookAt : map.camera.getLookAt();
+        const eye = tour ? tour.start.eye : map.camera.getEye();
+        const lift = tiles.sampleHeight(x, y) - z;
+        // A change under a thousandth of the eye's distance moves the view by too little to replay a tour for.
+        if (Number.isFinite(lift) && Math.abs(lift) > Math.max(1e-3 * Math.hypot(eye[0] - x, eye[1] - y, eye[2] - z), 1e-2)) {
+            still = 0;
+            if (tour) tour.replay(lift);
+            else raise(map.camera, lift);
+        } else if (stats.wantedTiles > 0 && stats.idle) {
+            if (++still >= STILL_FRAMES) return stop();
+        } else {
+            still = 0;
+        }
+        requestAnimationFrame(follow);
+    };
+    unlisten = onUserInput((map as { canvas?: HTMLCanvasElement }).canvas, stop);
+    followers.set(map, stop);
+    requestAnimationFrame(follow);
 }

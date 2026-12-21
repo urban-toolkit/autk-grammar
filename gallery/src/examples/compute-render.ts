@@ -27,7 +27,7 @@ export const spec: UrbanSpec = {
         },
     ],
     map: {
-        camera: { zoom: 13.8 },
+        camera: { zoom: 17.3 },
         layerRefs: [
             { dataRef: 'wall_st_surface' },
             { dataRef: 'wall_st_buildings' },

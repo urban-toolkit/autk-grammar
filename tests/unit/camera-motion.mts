@@ -65,8 +65,7 @@ function mapAt(pitch: number, bearing: number, distance: number, x = 0, y = 0): 
 function expectView(map: AutkMap, name: string, view: { tilt: number; heading: number; distance: number; x: number; y: number; bank?: number }) {
     const [t, h, k] = [radians(view.tilt), radians(view.heading), radians(view.bank ?? 0)];
     const eye = map.camera.getEye();
-    // The line of sight from the view matrix, as CameraMotion reads it: a roll leaves the point the camera looks at one
-    // unit from the eye, too near for float32 coordinates to give the direction.
+    // Use the rendered line of sight, as CameraMotion reads it.
     map.camera.update();
     const matrix = map.camera.getModelViewMatrix();
     const sight = [-matrix[2], -matrix[6], -matrix[10]];
@@ -82,15 +81,31 @@ function expectView(map: AutkMap, name: string, view: { tilt: number; heading: n
     const expectedUp = level.map((value, i) => value * Math.cos(k) + side[i] * Math.sin(k));
     for (let i = 0; i < 3; i++)
         assert.ok(Math.abs(eye[i] - expectedEye[i]) < 1e-2, `${name}: eye ${i} is ${eye[i]}, not ${expectedEye[i]}`);
-    // On Autark's main, autk-core's view matrix takes its direction from the eye and the point the camera looks at, both
-    // float32, so a banked view, which looks at a point one unit ahead of the eye, meets the ground a few hundredths of a
-    // unit off, hundreds of units away. Every other view looks at the ground and meets it within a hundredth.
-    const within = view.bank ? 5e-2 : 1e-2;
+    const within = 1e-2;
     assert.ok(Math.abs(ground[0] - view.x) < within && Math.abs(ground[1] - view.y) < within,
         `${name}: the line of sight meets the ground at ${ground}, not ${[view.x, view.y]}`);
     const up = unit(map.camera.getUp());
     for (let i = 0; i < 3; i++)
         assert.ok(Math.abs(up[i] - expectedUp[i]) < 1e-4, `${name}: up ${i} is ${up[i]}, not ${expectedUp[i]}`);
+}
+
+// A tour must keep the target visible at both geographic and world-scale zooms.
+for (const distance of [0.1, 2000000]) {
+    const map = mapAt(0, 0, distance);
+    const tour = playCameraMotion(map, [{ type: 'zoom', amount: 1, seconds: 0.032 }]);
+    await runTo(now + 32);
+    await tour.done;
+    assert.ok(map.camera.getNear() < distance / 2);
+    assert.ok(map.camera.getFar() > distance / 2);
+}
+
+// A roll from a distant eye used to shift the target several meters when rounded to float32.
+{
+    const map = mapAt(50, 90, 13840);
+    const tour = playCameraMotion(map, [{ type: 'roll', amount: 30, seconds: 0.032 }]);
+    await runTo(now + 32);
+    await tour.done;
+    expectView(map, 'distant roll', { tilt: 50, heading: 90, distance: 13840, x: 0, y: 0, bank: 30 });
 }
 
 // Each step type, eased in and out, at chosen times, from a view 1000 units from the origin, tilted 30 degrees and

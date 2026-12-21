@@ -24,6 +24,14 @@ const rows = [
     { type: 'Feature', geometry: null, properties: { name: 'c', v: 20, kind: 'oak' } },
 ] as unknown as Parameters<typeof plotOptions>[1];
 
+test('passes table formats to autk-plot and checks column names and format strings', () => {
+    const table = plot({ mark: 'table', columnFormats: { v: ',.0f' } });
+    checkPlotKeys(table);
+    assert.deepEqual(plotOptions(table, rows).style?.columnFormats, { v: ',.0f' });
+    for (const columnFormats of [{ missing: '.2f' }, { v: 'bad' }, { v: 3 }])
+        assert.throws(() => checkPlotKeys(plot({ mark: 'table', columnFormats })), /columnFormats/);
+});
+
 test('a plot without the color keys leaves autk-plot its own schemes and domain', () => {
     const options = plotOptions(plot(), rows);
     assert.equal('style' in options, false);

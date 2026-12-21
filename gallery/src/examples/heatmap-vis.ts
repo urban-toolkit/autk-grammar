@@ -37,7 +37,7 @@ export const spec: UrbanSpec = {
     ],
     map: {
         // Battery Park City and the Financial District, about 2.3 by 2.8 km, fill most of the view.
-        camera: { zoom: 11.2 },
+        camera: { zoom: 14.7 },
         layerRefs: [
             { dataRef: 'table_osm_surface' },
             { dataRef: 'table_osm_parks' },

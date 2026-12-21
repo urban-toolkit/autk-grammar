@@ -24,6 +24,12 @@ function grammarMarkToPlotType(mark: PlotMark): PlotType {
         'parallel-coordinates': 'parallel-coordinates',
         'table': 'table',
         'heatmatrix': 'heatmatrix',
+        'hexbin': 'hexbin',
+        'boxplot': 'boxplot',
+        'bubble': 'bubble',
+        'density': 'density',
+        'pie': 'pie',
+        'donut': 'donut',
     };
     return mapping[mark];
 }
@@ -55,20 +61,32 @@ export function setPlotColors(colors: PlotColors): void {
  * Returns what removes the link's handlers, which `AutkGrammar.destroy` calls: the plot stays drawn after it, and a
  * selection in it would still reach the destroyed map.
  */
-export function linkPlotToLayer(plot: AutkPlot, rows: readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): () => void {
+export function linkPlotToLayer(plot: AutkPlot, rows: () => readonly string[], events: AutkPlotEvent[], layer: DrawnLayer): () => void {
     const { map, layerId } = layer;
-    map.updateRenderInfo(layerId, { isClick: true });
+    const hover = events.includes(AutkPlotEvent.HOVER);
+    map.updateRenderInfo(layerId, { isClick: true, ...(hover && { isHover: true }) });
 
     // A pick names the layer it was made on, so a pick on another layer of the map leaves the plot alone.
     const picked = ({ layerId: pickedLayer, selection }: MapEventData) => {
-        if (pickedLayer === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows));
+        if (pickedLayer === layerId) plot.setSelection(translateIds(shownPicks(map, layerId, selection), layer.rows, rows()));
     };
     map.events.on(MapEvent.CLICK, picked);
     const offs = [() => map.events.off(MapEvent.CLICK, picked)];
 
-    for(const event of events) {
+    if (hover) {
+        // setHover also emits a map event. Only forward pointer changes back to the plot.
+        const hovered = ({ layerId: target, selection, source }: MapEventData) => {
+            if (target === layerId && source === 'pointer') plot.setHover(translateIds(selection, layer.rows, rows()));
+        };
+        map.events.on(MapEvent.HOVER, hovered);
+        offs.push(() => map.events.off(MapEvent.HOVER, hovered));
+    }
+
+    for (const event of new Set(events)) {
         const selected = ({ selection }: PlotEventData) => {
-            map.setSelection(layerId, translateIds(selection, rows, layer.rows));
+            const ids = translateIds(selection, rows(), layer.rows);
+            if (event === AutkPlotEvent.HOVER) map.setHover(layerId, ids);
+            else map.setSelection(layerId, ids);
         };
         plot.events.on(event, selected);
         offs.push(() => plot.events.off(event, selected));
@@ -173,19 +191,26 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             const plot = new AutkPlot(div, {
                 type: grammarMarkToPlotType(spec.mark),
                 collection: geojson,
-                attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }) },
+                attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }), ...(spec.series && { series: spec.series }) },
+                scales: spec.scales,
+                filter: spec.filter,
+                topK: spec.topK,
                 events,
                 ...plotOptions(spec, geojson.features ?? []),
                 ...size,
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
             });
+            if (spec.annotations?.length) {
+                try { plot.setAnnotations(spec.annotations); }
+                catch (error) { plot.destroy(); throw error; }
+            }
             // A plot handed width 'auto' follows its element's width from its first drawing until it is destroyed: its
             // run's follow hands it to AutkGrammar, whose destroy(), and next run(), stop it. A table is handed none.
             if(size.width === 'auto') follow?.(plot, div);
             // autk-plot's scatter plot draws every point in its mark color, and colors the points by `color` only when it
             // styles them for a selection: style them once, with nothing selected.
-            if(spec.mark === 'scatter' && spec.color !== undefined)
+            if((spec.mark === 'scatter' || spec.mark === 'bubble') && spec.color !== undefined)
                 plot.setSelection([]);
 
             plotRegistry?.set(plotKey(spec), plot);
@@ -195,7 +220,7 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             plotRows?.set(plotKey(spec), rows);
 
             for(const layer of linked) {
-                handlerCleanups?.push(linkPlotToLayer(plot, rows, events, layer));
+                handlerCleanups?.push(linkPlotToLayer(plot, () => plotRows?.get(plotKey(spec)) ?? rows, events, layer));
                 addPlotLink(plotLinks, plotKey(spec), layer);
             }
         }

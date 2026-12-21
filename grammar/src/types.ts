@@ -132,6 +132,13 @@ export interface HeatmapSourceSpec extends TableSourceBase {
     };
     /** Aggregate the rows near each cell, one raster band per entry. Without it, one band counts the rows near each cell. */
     groupBy?: Array<HeatmapGroupByEntry>;
+    /**
+     * Gaussian standard deviation in grid cells, applied to each band after aggregation and normalization.
+     * Omit or set to zero to keep the original values.
+     * @minimum 0
+     * @maximum 32
+     */
+    smoothingSigma?: number;
     /** Grid resolution. */
     grid: {
         rows: number;
@@ -226,8 +233,6 @@ export type OsmTagSet = {
 
 /**
  * Loads OpenStreetMap data for a named area or a box, from Overpass or from a PBF extract.
- * @if { "required": ["pbfFileUrl"] }
- * @then { "not": { "required": ["tagSets"], "properties": { "tagSets": { "minItems": 1 } } } }
  */
 export interface OsmDataSourceSpec extends TableSourceBase {
     type: 'osm';
@@ -235,8 +240,8 @@ export interface OsmDataSourceSpec extends TableSourceBase {
     pbfFileUrl?: string;
     /**
      * Features chosen by their tags, each set as a table of its own, `<outputTableName>_<name>_<type>`, cut to the
-     * area. A set that matches no feature in the area makes no table. Read from the Overpass API only: a source with
-     * `pbfFileUrl` cannot take them. Read by the Autark adapter only.
+     * area. A set that matches no feature in the area makes no table. Read from Overpass or a PBF extract.
+     * Read by the Autark adapter only.
      * @maxItems 8
      */
     tagSets?: OsmTagSet[];
@@ -530,7 +535,7 @@ export type RasterTransferFunction = {
 /**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -572,6 +577,11 @@ export type MapLayerSpec = {
      */
     widthBy?: string,
     /**
+     * Multiply the default widths of a roads layer by this factor.
+     * @exclusiveMinimum 0
+     */
+    widthScale?: number,
+    /**
      * Radius of each point of a points layer, in meters on the ground. The Autark adapter converts it to the
      * workspace's planar units at the middle of the layer's extent, where World Mercator, the default, stretches a
      * meter by about 1.34 at Chicago, and passes it as autk-map's `pointSize`. Without it, autk-map's radius of 64
@@ -579,6 +589,8 @@ export type MapLayerSpec = {
      * @exclusiveMinimum 0
      */
     pointSize?: number,
+    /** Use planar workspace units for the point radius to match autk-map directly. Defaults to ground meters. */
+    pointSizeUnits?: 'meters' | 'planar',
     /** Color the layer by the value read with `getFnv`. */
     isColorMap?: boolean,
     /**
@@ -605,7 +617,7 @@ export type MapLayerSpec = {
      * order: the first color marks the first category. They take the place of a scheme, in the map and in its legend,
      * so a map can color a layer by `getFnv` in a fixed palette, for example one color per land-use class.
      * It needs `colorMapDomain` with as many entries, and it cannot be set with `colorMapInterpolator`. Read by the
-     * Autark adapter for vector layers: a run refuses it on a raster layer. The deck.gl adapter ignores it.
+     * Autark adapter for vector layers and RGB raster classes. The deck.gl adapter ignores it.
      * @minItems 1
      */
     colorMapCategoryColors?: HexColor[],
@@ -710,6 +722,17 @@ export type MapLayerSpec = {
      * `count_noise`), the first band without it; on a raster of several bands, one that names none of them is refused.
      */
     getFnv?: string,
+    /**
+     * Three raster bands in red, green, blue order, by ID or label. Replaces getFnv.
+     * For class images, pair colorMapDomain with colorMapCategoryColors to decode the original pixels: the layer then
+     * draws each class in its color, and its legend lists the classes. Load a class image with
+     * `resampleMethod: 'nearest'` on its `geotiff` source: a raster of more cells than `maxRasterCells` is downsampled,
+     * bilinearly by default, which blends neighboring classes into colors that match none of them. Without the
+     * categories the layer is a true color image, which has no color scale, so a run refuses `legend` and
+     * `isColorMap: true` on it.
+     * @uniqueItems true
+     */
+    rgbBands?: [string, string, string],
     /** `categorical` reads the value as a string for discrete palettes; `quantitative` reads it as a number for continuous scales. Read by the deck.gl adapter; the Autark adapter ignores it. */
     getFnvType?: 'categorical' | 'quantitative',
     /**
@@ -736,12 +759,19 @@ export type MapLayerSpec = {
 /**
  * Where a map looks from. Each field is optional; an omitted field keeps the view that fits the map's layers.
  * Read by the Autark adapter; the deck.gl adapter ignores it.
+ * @if { "required": ["route"] }
+ * @then { "maxProperties": 1 }
  */
 export type CameraSpec = {
+    /** Frame the first layer's projected bounds before applying pitch or bearing. Flat maps only. */
+    fitBounds?: boolean,
+    /** A street drive, turn and rise to an overview. Replaces all other camera fields. */
+    route?: CameraRoute,
     /**
-     * Zoom level: the eye sits `10000 / 2^(zoom - 10)` workspace units from the point the map looks at (straight
-     * above it without `pitch`), so each step doubles the scale.
+     * Web Mercator zoom as in AutkMap.setView, using 256 CSS pixel tiles. Each level doubles the scale.
+     * Omit to keep the fitted distance.
      * @minimum 0
+     * @maximum 30
      */
     zoom?: number,
     /**
@@ -768,6 +798,51 @@ export type CameraSpec = {
      * the view the other fields set. The run does not wait for it. Read by the Autark adapter only.
      */
     motion?: CameraMotionStep[],
+}
+
+/**
+ * A route on a flat map. Distances are in workspace units, coordinates in WGS84 degrees. Once the map is drawn, the
+ * camera drives along `path` at `eyeHeight` above z = 0, turns at its end toward the middle of the overview, and rises
+ * to the overview, looking north at its middle. The route is the map's tour in `grammar.tours`: its `replay()` plays it
+ * again, and a drag, scroll or key press on the map stops it. A run refuses a route on a map with `terrain`, in a CRS
+ * autk-core does not support, or without a layer.
+ */
+export type CameraRoute = {
+    /**
+     * The street to drive, as two or more `[longitude, latitude]` points in degrees (WGS84), in driving order. A point
+     * equal to the one before it is skipped, and a path without any length is refused.
+     * @minItems 2
+     */
+    path: [longitude: Longitude, latitude: Latitude][],
+    /** Overview bounds, defaulting to the map's fitted bounds. */
+    bbox?: [west: Longitude, south: Latitude, east: Longitude, north: Latitude],
+    /**
+     * Seconds the drive along `path` takes, easing in and out. Defaults to 42.
+     * @exclusiveMinimum 0
+     */
+    driveSeconds?: number,
+    /**
+     * Seconds the turn at the end of `path` takes, from the path's heading to the middle of the overview. Defaults to 8.
+     * @exclusiveMinimum 0
+     */
+    turnSeconds?: number,
+    /**
+     * Seconds the rise from the street to the overview takes, after the turn. Defaults to 20.
+     * @exclusiveMinimum 0
+     */
+    riseSeconds?: number,
+    /**
+     * Height of the eye above z = 0 during the drive and the turn, in workspace units: the eye looks at a point 3 units
+     * higher. Defaults to 12.
+     * @exclusiveMinimum 0
+     */
+    eyeHeight?: number,
+    /**
+     * How far ahead the eye looks during the drive, in workspace units. Its heading follows the path over the same
+     * distance, which smooths the path's bends. Defaults to 45.
+     * @exclusiveMinimum 0
+     */
+    lookAhead?: number,
 }
 
 /**
@@ -805,6 +880,8 @@ export type CameraMotionStep = {
  * takes the heights as they are, in the CRS's units, and a run refuses a CRS whose unit spans more than 1000 m on the
  * ground at the middle of the raster, an angle, such as `'EPSG:4258'`'s degrees. Read by the Autark adapter; the
  * deck.gl adapter ignores it.
+ * @if { "required": ["tileSource"] }
+ * @then false
  */
 export type TerrainSpec = {
     /**
@@ -820,6 +897,22 @@ export type TerrainSpec = {
      * @minLength 1
      */
     band?: string,
+}
+
+/**
+ * Streaming elevation from the Autark Terrarium preset.
+ * @if { "required": ["tileSource"] }
+ * @then { "not": { "anyOf": [{ "required": ["dataRef"] }, { "required": ["band"] }] } }
+ */
+export type TerrainTileSpec = {
+    /**
+     * The elevation tiles that raise the ground, fetched as the camera moves: `awsTerrarium`, the Terrarium PNG tiles of
+     * AWS's open elevation data (Mapzen), zoom levels 0 to 15, heights in meters. A run refuses them in a CRS autk-core
+     * does not support or that is not projected in meters, and on a map with neither a layer nor a `camera` with both
+     * `center` and `zoom`, which place the tiles. The `camera` is set before the tiles load, and follows their ground
+     * as they load. Read by the Autark adapter only.
+     */
+    tileSource: 'awsTerrarium',
 }
 
 /**
@@ -897,11 +990,13 @@ export type BasemapSpec = {
 }
 
 /**
- * The floating controls autk-map shows on a map, set apart: a control set to `false` is hidden, and one left out is
- * shown. The "made with autark" credit stays. A run refuses another key, and a value that is not `true` or `false`.
- * @propertyNames {"enum": ["menu", "legend"]}
+ * The floating controls autk-map shows on a map, set apart: the menu and legend default to visible. The selection editor
+ * is opt-in. The "made with autark" credit stays. A run refuses another key, and a value that is not `true` or `false`.
+ * @propertyNames {"enum": ["menu", "legend", "selection"]}
  */
 export type MapUiSpec = {
+    /** Enable the named selection editor. Defaults to false. */
+    selection?: boolean,
     /**
      * The menu of the map's layers, at the map's top left, where each layer can be hidden and shown. Defaults to
      * `true`.
@@ -915,9 +1010,207 @@ export type MapUiSpec = {
 }
 
 /**
+ * A named control. Its initial value overrides the static setting for its target. The controls of a map show in its
+ * element of the grammar's `controls` target, and a run without that target applies their values alone. A map takes
+ * one control for each target and layer.
+ */
+export type MapParam = {
+    /**
+     * Label of the control, unique among the map's controls.
+     * @minLength 1
+     */
+    name: string,
+    /** A slider of the layer's opacity, from 0, transparent, to 1, opaque. */
+    target: 'opacity',
+    /**
+     * Layer the control sets, by its `title`, else its `dataRef`.
+     * @minLength 1
+     */
+    layer: string,
+    /**
+     * Opacity the layer starts with, from 0 to 1.
+     * @minimum 0
+     * @maximum 1
+     */
+    value: number,
+} | {
+    /**
+     * Label of the control, unique among the map's controls.
+     * @minLength 1
+     */
+    name: string,
+    /** A checkbox that shows or hides the borders of the layer's polygons. */
+    target: 'showBorders',
+    /**
+     * Layer the control sets, by its `title`, else its `dataRef`.
+     * @minLength 1
+     */
+    layer: string,
+    /** Whether the layer starts with its borders shown. */
+    value: boolean,
+} | {
+    /**
+     * Label of the control, unique among the map's controls.
+     * @minLength 1
+     */
+    name: string,
+    /** A menu of autk-map's styles, which colors the whole map, as the map's `style` names one. */
+    target: 'style',
+    /** Style the map starts with. */
+    value: 'google' | 'apple' | 'osm' | 'light' | 'dark',
+}
+
+/** A closed polygon in longitude, latitude order. */
+export type NamedRegionSpec = {
+    /**
+     * Name of the region, unique among the names of the map's `regions` and `flows`. A flow names its regions by it.
+     * @minLength 1
+     */
+    name: string,
+    /** Color the region is filled with, at 24% opacity, `#rrggbb`. */
+    color: HexColor,
+    /**
+     * Outline of the region, as `[longitude, latitude]` points in degrees (WGS84), at least four, the last equal to the
+     * first.
+     * @minItems 4
+     */
+    ring: [number, number][],
+}
+
+/** A directed link between named regions with two arrow anchors. */
+export type NamedFlowSpec = {
+    /**
+     * Name of the flow, unique among the names of the map's `regions` and `flows`.
+     * @minLength 1
+     */
+    name: string,
+    /**
+     * Color of the flow's named selection in autk-map, `#rrggbb`. autk-map draws every flow's arrow in `#0f172a`,
+     * whatever this color is.
+     */
+    color: HexColor,
+    /** `name` of the region the flow leaves, where a matching trip starts. */
+    from: string,
+    /** `name` of the region the flow enters, where a matching trip ends. */
+    to: string,
+    /**
+     * Tail of the arrow, as `[longitude, latitude]` in degrees (WGS84). It places the arrow only: trips match by their
+     * regions.
+     */
+    a: [number, number],
+    /** Head of the arrow, as `[longitude, latitude]` in degrees (WGS84). */
+    b: [number, number],
+}
+
+/** Endpoint columns in longitude, latitude order. The limit applies only to drawn pairs. */
+export type FlowDataSpec = {
+    /** Trip columns for the linked pickup-hour and duration charts and average fare in USD. */
+    tripSummary?: {
+        /**
+         * Column of each trip's pickup hour in local time, a whole number from 0 to 23. The first chart counts the trips
+         * of each hour, and brushing it filters the duration chart, the summary line and the trips the map draws. A run
+         * refuses a table with a trip of another hour.
+         * @minLength 1
+         */
+        hour: string,
+        /**
+         * Column of each trip's duration in seconds, 0 or more. The second chart counts the trips in bins of 5 minutes,
+         * the last for 30 minutes and more. A run refuses a table with a trip of another duration.
+         * @minLength 1
+         */
+        durationSeconds: string,
+        /**
+         * Column of each trip's fare in US dollars, a number. The summary line gives the average fare of the matching
+         * trips. A run refuses a table with a trip of another fare.
+         * @minLength 1
+         */
+        fareUsd: string,
+    },
+    /**
+     * Name of the table of trips, as produced by a data source. The run reads its endpoint columns once; run the spec
+     * again after changing its rows.
+     * @minLength 1
+     */
+    dataRef: string,
+    /** Columns of each trip's origin, `[longitude, latitude]`, numbers in degrees (WGS84). */
+    origin: [string, string],
+    /** Columns of each trip's destination, `[longitude, latitude]`, numbers in degrees (WGS84). */
+    destination: [string, string],
+    /**
+     * Most matching trips drawn as points, the first in table order: a whole number of at least 1. Defaults to 2500.
+     * `getFlowRows` lists every match.
+     * @minimum 1
+     * @multipleOf 1
+     */
+    limit?: number,
+}
+
+/**
+ * What the map measures of the buildings the user picks, by double-click, on a buildings layer with `isPick: true`. The
+ * result shows in the map's element of the grammar's `controls` target, and `getBuildingAnalysis` returns it. Keys name
+ * drawn layer IDs, a layer's `title`, else its `dataRef`. Read by the Autark adapter only.
+ */
+export type BuildingAnalysisSpec = {
+    /**
+     * Counts the picked buildings and summarizes their heights, read from OpenStreetMap tags: `height` or
+     * `building:height` in meters, else 3 m per level of `building:levels` or `levels`, the largest of the building and
+     * its parts. A building without them counts 20 m in the average. A hover shows each building's name and height.
+     */
+    type: 'summary',
+    /** Layer ID of the buildings, a pickable `buildings` layer. */
+    buildings: string,
+} | {
+    /**
+     * Renders the map's buildings, with autk-compute, from a vertical line of viewpoints through the picked building,
+     * about one each 3.4 m of its height with 36 directions each, and colors every other building by the share of the
+     * samples that see it.
+     */
+    type: 'visibility',
+    /** Layer ID of the buildings, a pickable `buildings` layer. */
+    buildings: string,
+} | {
+    /**
+     * Scores the windows of the picked building, on 10 floors, by what each sees with autk-compute: 0.2 times its share
+     * of water, plus 0.35 times its share of parks, plus 0.45 times its share of sky. The windows are drawn in place of
+     * the building, as the layer `selected_building_windows`, colored by score.
+     */
+    type: 'viewScore',
+    /** Layer ID of the buildings, a pickable `buildings` layer. */
+    buildings: string,
+    /** Layer ID of a `parks` layer, whose features the windows see as parks. */
+    parks: string,
+    /** Layer ID of a `water` layer, whose features the windows see as water. */
+    water: string,
+}
+
+/**
  * A map view.
  */
 export type MapSpec = {
+    /**
+     * Named regions drawn over the map, each a named selection of autk-map. With `flowData` and no `flows`, a trip
+     * matches when either of its ends lies in a region, on its boundary included. With `showUi: { selection: true }`
+     * the user can move, add and delete them, and `flowData` follows. A run refuses them in a CRS autk-core does not
+     * support. Read by the Autark adapter only.
+     */
+    regions?: NamedRegionSpec[],
+    /**
+     * Directed flows between `regions`, each drawn as an arrow. With `flowData`, a trip matches when its origin lies in a
+     * flow's `from` region and its destination in its `to` region. A run refuses them in a CRS autk-core does not
+     * support. Read by the Autark adapter only.
+     */
+    flows?: NamedFlowSpec[],
+    /**
+     * Trips of a table, drawn as points at the origins and destinations of the trips the `regions` and `flows` match, in
+     * two layers of the map, `flow-origins` and `flow-destinations`, which no other layer may take. Without regions or
+     * flows it draws no points, and `getFlowRows` returns `undefined`; with them, `getFlowRows` lists every matching row,
+     * past `limit` too. A run refuses it in a CRS autk-core does not support. Read by the Autark adapter only.
+     */
+    flowData?: FlowDataSpec,
+    /** What the map measures of the buildings the user picks. Read by the Autark adapter only. */
+    buildingAnalysis?: BuildingAnalysisSpec,
+    /** Live map controls in display order. Layer targets name the layer title or, without one, its dataRef. */
+    params?: MapParam[],
     /**
      * Name of the map, which a link in `links` uses as its `target`. Unique among the ids of the maps and plots.
      * @minLength 1
@@ -948,21 +1241,21 @@ export type MapSpec = {
     /**
      * Whether autk-map shows its floating controls on the map: the menu of its layers and the legend. `false` hides them,
      * and the "made with autark" credit stays. Defaults to `true`. An object sets each control apart: one it sets to
-     * `false` is hidden and one it leaves out is shown, so `{ legend: false }` hides the legend and keeps the menu. Read
+     * `false` is hidden and the menu and legend default to visible, so `{ legend: false }` hides the legend and keeps the menu. Read
      * by the Autark adapter; the deck.gl adapter ignores it.
      */
     showUi?: boolean | MapUiSpec,
     /** Where the map looks from. */
     camera?: CameraSpec,
     /**
-     * A 3D ground from an elevation raster: autk-map raises the ground the raster covers to its heights, drapes the map's
+     * A 3D ground from tiles or an elevation raster. For a raster, autk-map raises the ground the raster covers to its heights, drapes the map's
      * flat layers over it, stands its buildings on it, and fits the view to it, from which `camera` moves. Read by the
      * Autark adapter; the deck.gl adapter ignores it.
      */
-    terrain?: TerrainSpec,
+    terrain?: TerrainSpec | TerrainTileSpec,
     /**
      * Web map tiles drawn under the layers. autk-map places them from the map's origin, which the first layer of a table
-     * sets, else the terrain, so a run refuses a basemap on a map that draws neither. autk-map draws them in the CRS of
+     * sets, else the raster terrain or an explicit camera center and zoom. autk-map draws them in the CRS of
      * the map's workspace, as it draws the layers, each tile projected into it, so a run also refuses a basemap on a map
      * whose workspace is in a CRS autk-core does not know, such as `EPSG:2263`. Read by the Autark adapter; the deck.gl
      * adapter ignores it.
@@ -992,7 +1285,146 @@ type RowPosition = number;
  */
 type PlotPixels = number;
 
+type PlotCoordinate = number | string;
+type PlotInterval = [PlotCoordinate, PlotCoordinate];
+type PlotDomain = {
+    /**
+     * Two increasing finite numbers, the ends of an axis of numbers, or the categories of an axis of categories, each
+     * once, in the order the axis draws them.
+     */
+    domain: [number, number] | string[],
+};
+
+/**
+ * A condition on a column of the plot's table: the plot draws only the rows that meet it, tested before its transform.
+ */
+export type PlotFilter = {
+    /** Column to test, by name. A dot path reads a value nested in a column. */
+    attribute: string,
+} & (
+    {
+        /** `==` keeps the rows whose value is `value`, `!=` those whose value is not, both compared as strings. */
+        op: '==' | '!=',
+        /** Value to compare with. */
+        value: PlotCoordinate,
+    }
+    | {
+        /** Compares numbers: a row whose value is not a finite number fails. */
+        op: '>' | '>=' | '<' | '<=',
+        /** Number to compare with. */
+        value: number,
+    }
+    | {
+        /** `in` keeps the rows whose value is in `value`, `not-in` those whose value is not, compared as strings. */
+        op: 'in' | 'not-in',
+        /** Values to look for the row's value among. */
+        value: PlotCoordinate[],
+    }
+);
+
+/**
+ * A reference mark drawn with a plot: a line, a point or a band at values of its axes. It adds no data, selects
+ * nothing, and leaves the axes' domains as they are.
+ */
+export type PlotAnnotation = {
+    /**
+     * Name of the mark, unique among the plot's annotations.
+     * @minLength 1
+     */
+    id: string,
+    /** Text drawn by the mark, at a font size of 11 pixels, in its color. */
+    label?: string,
+    /** CSS color of the mark and its label. Defaults to the series' color for a point on a series, else `#45566f`. */
+    color?: string,
+} & (
+    {
+        /** A line across the plot, at `x` on the x axis. */
+        type: 'line',
+        /** Where on the x axis: a number on an axis of numbers, a category on an axis of categories. */
+        x: PlotCoordinate,
+    } | {
+        /** A line across the plot, at `y` on the y axis. */
+        type: 'line',
+        /** Where on the y axis: a number on an axis of numbers, a category on an axis of categories. */
+        y: PlotCoordinate,
+    }
+    | {
+        /** A line fit to the points the plot draws, on x and y axes of numbers, as a scatterplot or bubble chart has. */
+        type: 'line',
+        /** `linear`: the least squares line. */
+        fit: 'linear',
+    }
+    | {
+        /** A point at `x` and `y`. */
+        type: 'point',
+        /** Where on the x axis: a number on an axis of numbers, a category on an axis of categories. */
+        x: PlotCoordinate,
+        /** Where on the y axis: a number on an axis of numbers, a category on an axis of categories. */
+        y: PlotCoordinate,
+    }
+    | {
+        /** A point on the mark of a series, at the category `x`, on a plot with `series`. */
+        type: 'point',
+        /** Category on the x axis. */
+        x: string,
+        /** Value of the plot's `series` column that names the series. */
+        series: string,
+    }
+    | {
+        /** A band across the plot, between two values of the x axis. */
+        type: 'band',
+        /** Ends of the band on the x axis: numbers on an axis of numbers, categories on an axis of categories. */
+        x: PlotInterval,
+    } | {
+        /** A band across the plot, between two values of the y axis. */
+        type: 'band',
+        /** Ends of the band on the y axis: numbers on an axis of numbers, categories on an axis of categories. */
+        y: PlotInterval,
+    }
+);
+
 export interface PlotBase {
+    /**
+     * Column grouping a scatter, bubble, bar or reduce-series line chart on shared scales. Read by the Autark adapter
+     * only.
+     */
+    series?: string,
+    /**
+     * Domains of the plot's axes, in place of those its rows give: increasing numeric bounds or ordered category keys.
+     * Read by the Autark adapter only.
+     */
+    scales?: {
+        /** Domain of the x axis. */
+        x?: PlotDomain,
+        /** Domain of the y axis. */
+        y?: PlotDomain,
+        /** Domains of the axes of parallel coordinates, keyed by their columns. */
+        dimensions?: Record<string, PlotDomain>,
+    },
+    /** All conditions must hold before the transform runs. Read by the Autark adapter only. */
+    filter?: PlotFilter | PlotFilter[],
+    /**
+     * Rank bars or slices by value after transformation, and keep the `k` of highest value. Bar, pie and donut charts
+     * only, and not with `series`. Read by the Autark adapter only.
+     */
+    topK?: {
+        /**
+         * How many bars or slices to keep: those of highest value, the value the plot draws them by. At least 1.
+         * @type integer
+         * @minimum 1
+         */
+        k: number,
+        /**
+         * Gathers the bars or slices past `k` into one more, instead of dropping them: `true` labels it `Others`, and a
+         * string labels it with the string. Defaults to `false`.
+         */
+        others?: boolean | string,
+    },
+    /**
+     * Reference marks drawn over the finished chart. Bar, scatter, bubble and line charts only. Read by the Autark
+     * adapter only.
+     */
+    annotations?: PlotAnnotation[],
     /**
      * Name of the plot, which a link in `links` uses as its `source`. Unique among the ids of the maps and plots.
      * Without it a plot is known by its `dataRef`, so two plots of one table need ids: a run refuses two plots known
@@ -1087,7 +1519,7 @@ export interface PlotBase {
      */
     axisLabels?: string[],
     title?: string,
-    /** Interactions the plot emits. */
+    /** Interactions the plot emits. Hover highlights linked features temporarily and leaves selection intact. */
     events?: PlotEvent[],
     /**
      * Columns whose values name the rows a selection in this plot selects, so an app can link
@@ -1184,8 +1616,116 @@ export interface ParallelCoordinatesPlotSpec extends PlotBase {
 
 /** A table. A transform, when given, must be `sort`. */
 export interface TablePlotSpec extends PlotBase {
+    /** D3 number formats keyed by column name. */
+    columnFormats?: Record<string, TickFormat>;
     mark: 'table';
     transform?: PlotTransformSpec<'sort'>;
+}
+
+/**
+ * A bubble chart: a scatterplot whose points are circles sized by a third column, one for each row. Radii run from 2 to
+ * 16 pixels on a square root scale of the size, from 0 to its largest value, and a size that is not a finite number of
+ * 0 or more draws at the smallest radius, 2 pixels. It takes no transform. The deck.gl adapter draws an empty frame for
+ * it.
+ */
+export interface BubblePlotSpec extends PlotBase {
+    /** Draws a bubble chart. */
+    mark: 'bubble';
+    /** Columns of numbers, `[x, y, size]`: the x and y axes, and the size of the circles. */
+    axis: [string, string, string];
+    transform?: never;
+}
+
+/**
+ * A density chart: the distribution of a column of numbers as a curve that integrates to 1, a kernel density estimate
+ * with the Epanechnikov kernel. With a column of groups first in `axis`, one curve for each group. It requires the
+ * `density` transform. The deck.gl adapter draws an empty frame for it.
+ */
+export interface DensityPlotSpec extends PlotBase {
+    /** Draws a density chart. */
+    mark: 'density';
+    /** `[value, '@transform']`, for a column of numbers, or `[group, value, '@transform']`, for one curve per group. */
+    axis: [string, '@transform'] | [string, string, '@transform'];
+    /** The kernel density estimate the curves draw. */
+    transform: {
+        /** Always `density`. */
+        preset: 'density';
+        /** How the curves are estimated. */
+        options?: {
+            /**
+             * Width of the kernel, in the units of the column of numbers: each row adds to the curve within one bandwidth
+             * of its value. Defaults to Silverman's rule for the Epanechnikov kernel.
+             * @exclusiveMinimum 0
+             */
+            bandwidth?: number;
+            /**
+             * Points along each curve, a whole number of at least 2. Defaults to 48.
+             * @minimum 2
+             * @multipleOf 1
+             */
+            points?: number;
+        };
+    };
+}
+
+/**
+ * A pie or donut chart: one slice for each category of a column, sized by the count of its rows, or by the sum of a
+ * column over them. It requires the `binning-1d` transform. The deck.gl adapter draws an empty frame for it.
+ */
+export interface SlicePlotSpec extends PlotBase {
+    /** `pie`, or `donut`, a pie around a hole of 55% of its radius. */
+    mark: 'pie' | 'donut';
+    /** `[category, '@transform']`: the column whose categories the slices are. */
+    axis: [string, '@transform'];
+    /** The binning that sizes the slices. */
+    transform: {
+        /** Always `binning-1d`. */
+        preset: 'binning-1d';
+        /** How each slice is sized. Defaults to the count of its rows. */
+        options?: {
+            /** `count`, the default: each slice is sized by the count of its rows. */
+            reducer?: 'count',
+        } | {
+            /** `sum`: each slice is sized by the sum of `value` over its rows. */
+            reducer: 'sum',
+            /** Column of numbers that `sum` adds up. */
+            value: string,
+        };
+    };
+}
+
+/**
+ * A box plot: for each category of a column, a box of the quartiles of a column of numbers over its rows, with Tukey
+ * whiskers and the outliers past them. Rows whose number is not finite are skipped, and clicking a box selects its rows.
+ * It requires the `box-stats` transform. The deck.gl adapter draws an empty frame for it.
+ */
+export interface BoxPlotSpec extends PlotBase {
+    /** Draws a box plot. */
+    mark: 'boxplot';
+    /** `[group, value, '@transform']`: the column of categories, one box each, and the column of numbers. */
+    axis: [string, string, '@transform'];
+    /**
+     * The quartiles of each box, `{ preset: 'box-stats' }`. `options.whisker` sets the whiskers' reach, in interquartile
+     * ranges from the box: 1.5 by default.
+     */
+    transform: PlotTransformSpec<'box-stats'>;
+}
+
+/**
+ * A hexbin chart: the rows binned into hexagons by two columns of numbers, on the x and y axes, each hexagon colored by
+ * the count of its rows, or by another reducer of a column. The hexagons are regular in the plot's pixels. It requires
+ * the `binning-hex` transform. The deck.gl adapter draws an empty frame for it.
+ */
+export interface HexbinPlotSpec extends PlotBase {
+    /** Draws a hexbin chart. */
+    mark: 'hexbin';
+    /** `[x, y]`: the columns of numbers the rows are binned by. */
+    axis: [string, string];
+    /**
+     * The hexagons, `{ preset: 'binning-hex' }`. Its `options` take `radius`, the hexagons' radius in pixels, 14 by
+     * default, and `reducer`: `count`, the default, or `sum`, `avg`, `min` or `max` of the column `value`.
+     */
+    transform: PlotTransformSpec<'binning-hex'>;
 }
 
 /** A heat matrix over a `binning-2d` transform, which it requires. */
@@ -1200,7 +1740,7 @@ export interface HeatmatrixPlotSpec extends PlotBase {
  * @if { "required": ["colorMapRange"] }
  * @then { "not": { "required": ["colorMapDomain"] } }
  */
-export type PlotSpec = ScatterPlotSpec | BarPlotSpec | LinePlotSpec | ParallelCoordinatesPlotSpec | TablePlotSpec | HeatmatrixPlotSpec;
+export type PlotSpec = ScatterPlotSpec | BarPlotSpec | LinePlotSpec | ParallelCoordinatesPlotSpec | TablePlotSpec | HeatmatrixPlotSpec | HexbinPlotSpec | BoxPlotSpec | BubblePlotSpec | DensityPlotSpec | SlicePlotSpec;
 
 /**
  * Reads a uniform's value from a feature of a loaded table instead of writing it inline.
@@ -1493,8 +2033,8 @@ export type LayoutSpec = {
 }
 
 /**
- * Links a plot to a layer of a map: selecting in the plot highlights the same features on the layer, and picking on
- * the layer selects them in the plot. Read by the Autark adapter; the deck.gl adapter ignores it.
+ * Links a plot to another plot or a map layer. Plot links and filters are directional.
+ * Map highlights also forward picks back to the source. Read by the Autark adapter.
  */
 export type LinkSpec = {
     /**
@@ -1503,10 +2043,12 @@ export type LinkSpec = {
      */
     source: string,
     /**
-     * `id` of the map that highlights.
+     * Map id or target plot id (its dataRef when unnamed).
      * @minLength 1
      */
     target: string,
+    /** Highlight matching rows by default, or display only matching rows until the selection clears. */
+    action?: 'highlight' | 'filter',
     /**
      * Layer of the target map, by its `title`, else its `dataRef`. Defaults to the layer that draws the plot's
      * `dataRef`.
@@ -1536,7 +2078,7 @@ export type UrbanSpec = {
     map?: MapSpec[] | MapSpec,
     /** One plot, or several. */
     plot?: PlotSpec[] | PlotSpec,
-    /** Links between plots and map layers. The engine does not read them; the adapter wires them once the maps and plots exist. */
+    /** Links from plots to other plots or map layers. The engine does not read them; the adapter wires them once the maps and plots exist. */
     links?: LinkSpec[]
 }
 

@@ -17,7 +17,7 @@ export const spec: UrbanSpec = {
     map: {
         camera: {
             center: [-74.011, 40.7069],
-            zoom: 13,
+            zoom: 16.5,
             motion: [
                 { type: 'zoom', amount: 1.5, seconds: 2 },
                 { type: 'pitch', amount: 55, seconds: 2.5, pan: 150 },

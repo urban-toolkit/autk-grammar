@@ -24,7 +24,7 @@ export const spec: UrbanSpec = {
         },
     ],
     map: {
-        camera: { zoom: 12.6 },
+        camera: { zoom: 16.1 },
         layerRefs: [
             { dataRef: 'fidi_surface' },
             { dataRef: 'fidi_parks' },

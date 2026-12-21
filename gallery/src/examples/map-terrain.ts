@@ -11,7 +11,7 @@ export const spec: UrbanSpec = {
     ],
     map: {
         terrain: { dataRef: 'elevation' },
-        camera: { zoom: 10, pitch: 60, bearing: 30 },
+        camera: { zoom: 13.5, pitch: 60, bearing: 30 },
         layerRefs: [
             { dataRef: 'neighborhoods', title: 'Neighborhoods', color: '#f2efe9', stroke: '#8c8c8c' },
             {

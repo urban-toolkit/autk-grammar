@@ -286,7 +286,7 @@ test('draws the other OSM layers when autk-map raises no building of the buildin
 
     const { tables } = await runSpec(page, {
         data: [{ type: 'osm', outputTableName: 'plain', queryArea: { bbox: BOX }, autoLoadLayers: { layers: ['surface', 'roads', 'buildings'] } } as DataSourceSpec],
-        map: { camera: { zoom: 14 }, layerRefs: [{ dataRef: 'plain_surface' }, { dataRef: 'plain_roads' }, { dataRef: 'plain_buildings' }] },
+        map: { camera: { zoom: 17.5 }, layerRefs: [{ dataRef: 'plain_surface' }, { dataRef: 'plain_roads' }, { dataRef: 'plain_buildings' }] },
     });
     expect(tables.plain_buildings?.features).toBe(3);
     expect(tables.plain_roads?.features).toBeGreaterThan(0);
@@ -442,10 +442,11 @@ test('refuses a link or a mapRef between a plot and a layer of which one reads O
     expect(litZones.map((position) => drawnZones[position]?.id)).toEqual([zone]);
 });
 
-test('refuses tag sets with a PBF extract, naming the source', async ({ page }) => {
-    // autk-db reads tag sets from the Overpass API only, and refused them with a PBF extract without naming the source.
-    await expect(runSpec(page, { data: [taggedSource({ pbfFileUrl: '/data/lower_mnt.osm.pbf' })] }))
-        .rejects.toThrow('OSM source "osm": tagSets are read from the Overpass API only, so a source with pbfFileUrl cannot take them.');
+test('reads tag sets from a PBF extract without querying Overpass', async ({ page }) => {
+    const queries = await answerOverpass(page, TAGGED);
+    const { tables } = await runSpec(page, { data: [taggedSource({ pbfFileUrl: '/data/lower_mnt.osm.pbf' })] });
+    expect(queries).toEqual([]);
+    expect(tables.osm_paths_polylines?.features).toBeGreaterThan(0);
 });
 
 /** A GeoJSON source of one polygon whose coordinates are declared as EPSG:4326 degrees. */
@@ -830,7 +831,147 @@ test('draws a basemap in the CRS of its workspace, Web Mercator or a UTM zone, i
     }
 });
 
-test('refuses a basemap on a map that draws no layer and no terrain, and drapes one over a terrain without a layer', async ({ page }) => {
+test('building analysis follows the latest pick, initial picks and clearing', async ({ page }) => {
+    const city: DataSourceSpec = {
+        type: 'geojson', outputTableName: 'city', layerType: 'buildings',
+        geojsonObject: { type: 'FeatureCollection', features: [0, 1, 2].map(i => {
+            const x = -73.99 + i * 0.0004;
+            return { type: 'Feature' as const, properties: { height: 12 },
+                geometry: { type: 'Polygon' as const, coordinates: [[[x, 40.75], [x + 0.0002, 40.75],
+                    [x + 0.0002, 40.7502], [x, 40.7502], [x, 40.75]]] } };
+        }) },
+    };
+    const buildingAnalysis = { type: 'visibility' as const, buildings: 'Blocks' };
+    await runSpec(page, { data: [city], map: {
+        layerRefs: [{ dataRef: 'city', title: 'Blocks', isPick: true, pickedComps: [0] }], buildingAnalysis,
+    } });
+    const selected = () => page.evaluate(() => {
+        const value = window.grammar.getBuildingAnalysis();
+        if (value?.type === 'error') throw Error(value.message);
+        if (value?.type === 'summary') throw Error('Expected a GPU analysis');
+        return value?.picked;
+    });
+    await expect.poll(selected).toBe(0);
+    await page.evaluate(() => {
+        window.grammar.highlightOnMap('city', [0]);
+        window.grammar.highlightOnMap('city', [1]);
+    });
+    await expect.poll(selected).toBe(1);
+    await page.evaluate(() => {
+        window.grammar.highlightOnMap('city', [2]);
+        window.grammar.clearHighlightOnMap('city');
+    });
+    expect(await selected()).toBeUndefined();
+    const center = await page.evaluate(() => window.grammar.maps[0].lonLatToScreen(-73.9895, 40.7501));
+    if (!center) throw new Error('Missing center of the middle building');
+    const position = { x: center[0], y: center[1] };
+    await page.locator('#map0').dblclick({ position });
+    await expect.poll(selected).toBe(1);
+    await page.locator('#map0').dblclick({ position });
+    await expect.poll(selected).toBeUndefined();
+    await expect(runSpec(page, { data: [city], map: {
+        layerRefs: [{ dataRef: 'city', title: 'Blocks' }], buildingAnalysis,
+    } })).rejects.toThrow('pickable buildings layer');
+});
+
+test('named regions include boundary points and limit only the displayed flow pairs', async ({ page }) => {
+    const map: MapSpec = {
+        layerRefs: [{ dataRef: 'area' }],
+        regions: [{ name: 'area', color: '#126a82', ring: [
+            [-74, 40.74], [-73.98, 40.74], [-73.98, 40.76], [-74, 40.76], [-74, 40.74],
+        ] }],
+        flowData: { dataRef: 'trips', origin: ['x', 'y'], destination: ['u', 'v'], limit: 1 },
+    };
+    const data: DataSourceSpec[] = [area, { type: 'csv', outputTableName: 'trips', csvObject: [
+        ['x', 'y', 'u', 'v'], [-74, 40.75, -73.97, 40.75], [-73.97, 40.75, -73.99, 40.75],
+        [-73.97, 40.75, -73.97, 40.75],
+    ] }];
+    await runSpec(page, { data, map });
+    expect(await page.evaluate(() => window.grammar.getFlowRows())).toEqual([0, 1]);
+    for (const id of ['flow-origins', 'flow-destinations'])
+        expect(await page.evaluate(key => window.drawnCount('map0', key), id)).toBe(1);
+    await page.evaluate(() => {
+        const selection = window.grammar.maps[0].namedSelections[0];
+        const place = selection.places[0];
+        if (place.kind === 'region') selection.moveRegion(place.ring, [1, 0]);
+    });
+    expect(await page.evaluate(() => window.grammar.getFlowRows())).toEqual([]);
+    expect((await mapLayers(page)).some(layer => layer.id.startsWith('flow-'))).toBe(false);
+    await expect(runSpec(page, { data, map: { ...map, flows: [{
+        name: 'bad', from: 'area', to: 'missing', a: [-74, 40.75], b: [-73.97, 40.75], color: '#6d28d9',
+    }] } })).rejects.toThrow('Unknown region');
+});
+
+test('loads imagery and streaming terrain without a data table', async ({ page }) => {
+    for (const [url, body] of [
+        ['https://tiles.example.test/**', tileOf([255, 0, 255])],
+        ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/**', tileOf([128, 100, 0])],
+    ] as const)
+        await page.route(url, route => route.fulfill({ contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+    const camera = { center: [-43.1, -22.9] as [number, number], zoom: 13 };
+    const terrain = { tileSource: 'awsTerrarium' as const };
+    await expect(runSpec(page, { map: { layerRefs: [], terrain } })).rejects.toThrow('camera center and zoom');
+    for (const surface of [{ basemap }, { basemap, terrain }]) {
+        await runSpec(page, { map: { layerRefs: [], camera, ...surface } });
+        await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTileStats('Basemap')?.readyTiles ?? 0)).toBeGreaterThan(0);
+        if ('terrain' in surface)
+            await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTerrainTileStats()?.complete)).toBe(true);
+    }
+});
+
+test('measures the camera from the ground of terrain tiles as they load, and plays a tour again from that ground', async ({ page }) => {
+    // Terrarium tiles give red * 256 + green + blue / 256 - 32768 meters: [136, 192, 0] is 2240 m, about Mexico City's.
+    // The route holds the tiles until `gate` settles, so a tour can start before they load.
+    let gate = Promise.resolve();
+    await page.route('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/**', async (route) => {
+        await gate;
+        // A tile the map of a run let go asked for is no longer wanted.
+        await route.fulfill({ contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tileOf([136, 192, 0]) }).catch(() => {});
+    });
+    const center: [number, number] = [-99.13, 19.43];
+    const spec = (camera: CameraSpec): UrbanSpec => ({ map: { layerRefs: [], camera, terrain: { tileSource: 'awsTerrarium' } } });
+    const lookedAt = () => page.evaluate(() => window.cameraView('map0').lookAt[2]);
+    const distanceOf = (view: CameraView) => Math.hypot(...view.eye.map((value, i) => value - view.lookAt[i]));
+    for (const camera of [{ center, zoom: 16 }, { center, zoom: 15, pitch: 60 }]) {
+        await runSpec(page, spec(camera));
+        // Once the tiles under the point the camera looks at load, it looks at their ground, and the eye stands the zoom's
+        // distance from it, above the ground. The camera looked at z = 0, and so the eye stood about 1.7 km high, under
+        // the ground the tiles raise.
+        await expect.poll(lookedAt, JSON.stringify(camera)).toBeCloseTo(2240, 1);
+        const view = await page.evaluate(() => window.cameraView('map0'));
+        const distance = await mercatorDistance(page, camera.zoom);
+        const pitch = (camera.pitch ?? 0) * Math.PI / 180;
+        expect(distanceOf(view) / distance, JSON.stringify(camera)).toBeCloseTo(1, 4);
+        expect(view.eye[2] - view.lookAt[2], JSON.stringify(camera)).toBeCloseTo(distance * Math.cos(pitch), 1);
+        expect(view.eye[2], JSON.stringify(camera)).toBeGreaterThan(2240 + 800);
+    }
+
+    // A tour that starts before the tiles load turns the view around z = 0, so its zoom took the eye under the ground. Once
+    // the tiles a second later give the ground, the tour plays again from its start, raised to that ground: the same
+    // tour, whose done settles once that play ends, 7 seconds in rather than 6.
+    let open = () => {};
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    await runSpec(page, spec({ center, zoom: 15, motion: [{ type: 'zoom', amount: 1, seconds: 6 }] }));
+    const started = await page.evaluate(() => {
+        window.tour = window.grammar.tours[0];
+        return performance.now();
+    });
+    await page.waitForTimeout(1000);
+    open();
+    const ended = await page.evaluate(async (since) => {
+        const tour = window.grammar.tours[0];
+        await tour?.done;
+        return { same: tour !== undefined && tour === window.tour, elapsed: performance.now() - since };
+    }, started);
+    expect(ended.same, 'grammar.tours holds the tour the run played').toBe(true);
+    expect(ended.elapsed, 'the tour played again once the tiles loaded').toBeGreaterThan(6500);
+    const view = await page.evaluate(() => window.cameraView('map0'));
+    expect(view.lookAt[2]).toBeCloseTo(2240, 1);
+    expect(distanceOf(view) / await mercatorDistance(page, 16)).toBeCloseTo(1, 4);
+});
+
+test('refuses a basemap without an origin, and drapes one over a terrain without a layer', async ({ page }) => {
     // The tiles come from a route, not the network. autk-map fetches tiles in CORS mode.
     const tile = tileOf([255, 0, 255]);
     await page.route('https://tiles.example.test/**', (route) =>
@@ -840,7 +981,7 @@ test('refuses a basemap on a map that draws no layer and no terrain, and drapes 
     // autk-map places the tiles from the map's origin, which a map that draws no layer and no terrain does not have: it
     // logged that it loads no tiles, and the run drew the map without them.
     await expect(runSpec(page, { data: [area], map: { layerRefs: [], basemap } }))
-        .rejects.toThrow('Map 0: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.');
+        .rejects.toThrow('Map 0: a basemap needs a layer, raster terrain or a camera center and zoom.');
 
     // A terrain sets the origin of a map without a layer, and the tiles are draped over it.
     const dem: DataSourceSpec = {
@@ -949,6 +1090,124 @@ test('forwards the picks of both maps of multi-map, each naming its map by its i
         { mapId: 'areas', layerId: 'neighborhoods', selection: [2] },
         { mapId: 1, layerId: 'neighborhoods', selection: [3] },
     ]);
+});
+
+test('map parameters apply without a toolbar and reject missing or duplicate targets', async ({ page }) => {
+    const spec: UrbanSpec = {
+        data: [area, zones],
+        map: { layerRefs: [{ dataRef: 'zones', title: 'Districts', opacity: 1 }], params: [
+            { name: 'Fill', target: 'opacity', value: 0.375, layer: 'Districts' },
+            { name: 'Style', target: 'style', value: 'dark' },
+        ] },
+    };
+    await runSpec(page, spec);
+    expect(await page.evaluate(() => {
+        const map = window.grammar.maps[0];
+        return [map.style.currentStyle, map.layerManager.searchByLayerId('Districts')?.layerRenderInfo.opacity];
+    })).toEqual(['dark', 0.375]);
+    const map = spec.map as MapSpec;
+    expect(await refusal(page, { ...spec, map: { ...map, params: [
+        { name: 'Fill', target: 'opacity', value: 1, layer: 'zones' },
+    ] } })).toContain('Unknown layer');
+    expect(await refusal(page, { ...spec, map: { ...map, params: [
+        ...map.params!, { name: 'More', target: 'opacity', value: 1, layer: 'Districts' },
+    ] } })).toContain('Duplicate map parameter target');
+});
+
+test('plot filters intersect, preserve row ids and clear independently of hidden map rows', async ({ page }) => {
+    await runSpec(page, {
+        data: [area, zones],
+        map: { id: 'm', layerRefs: [{ dataRef: 'zones', skippedComps: [0] }] },
+        plot: ['a', 'b', 'c'].map(id => ({
+            id, dataRef: 'zones', mark: 'scatter' as const, axis: ['id', 'v'], events: ['click' as const, 'hover' as const],
+        })),
+        links: [
+            { source: 'a', target: 'c', action: 'filter' }, { source: 'b', target: 'c', action: 'filter' },
+            { source: 'a', target: 'm', action: 'filter' }, { source: 'b', target: 'm', action: 'filter' },
+            { source: 'c', target: 'm' }, { source: 'c', target: 'b' },
+        ],
+    }, 'each');
+    const result = await page.evaluate(() => {
+        const g = window.grammar;
+        const plots = (g as any)._plotRegistry;
+        const count = () => document.querySelectorAll('#plot2 circle.autkMark').length;
+        const skipped = () => [...(g.maps[0].layerManager.searchByLayerId('zones') as any).skippedIds].sort();
+        const n = count();
+        const events: number[][] = [];
+        g.interactions.on('plot:selection', ({ selection }) => events.push(selection));
+        g.setPlotSelection('a', [0, 1, 3]);
+        g.setPlotSelection('b', [1, 2, 3]);
+        const overlap = count();
+        const hidden = skipped();
+        plots.get('a').events.emit('hover', { selection: [2] });
+        plots.get('c').events.emit('click', { selection: [1] });
+        const selected = [...plots.get('b').selection];
+        const lit = [...(g.maps[0].layerManager.searchByLayerId('zones') as any).highlightedIds];
+        g.setHidden('zones', [3]);
+        const changed = skipped();
+        g.setPlotSelection('b', [2]);
+        const empty = count();
+        g.clearHighlightOnPlot('b');
+        const one = count();
+        g.clearHighlightOnPlot('a');
+        return { n, overlap, hidden, events, selected, lit, changed, empty, one, all: count(), restored: skipped() };
+    });
+    expect(result).toEqual({
+        n: 4, overlap: 2, hidden: [0, 2], events: [[3]], selected: [3], lit: [3],
+        changed: [0, 2, 3], empty: 0, one: 3, all: 4, restored: [3],
+    });
+});
+
+test('two plots highlight each other without a map or feedback', async ({ page }) => {
+    await runSpec(page, {
+        data: [area, zones],
+        plot: [
+            { id: 'a', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click', 'hover'], selection: [1] },
+            { id: 'b', dataRef: 'zones', mark: 'scatter', axis: ['v', 'id'], events: ['click', 'hover'] },
+        ],
+        links: [{ source: 'a', target: 'b' }, { source: 'b', target: 'a' }],
+    }, 'each');
+    const result = await page.evaluate(() => {
+        const g = window.grammar;
+        const plots = (g as any)._plotRegistry;
+        const a = plots.get('a'), b = plots.get('b');
+        const first = [...b.selection];
+        const events: string[] = [];
+        g.interactions.on('plot:selection', ({ plotId }) => events.push(plotId));
+        b.events.emit('click', { selection: [2] });
+        a.events.emit('hover', { selection: [3] });
+        const hover = [...b._plot._hoverFeatureIds];
+        a.events.emit('hover', { selection: [] });
+        const clicked = [...a.selection];
+        g.destroy();
+        b.events.emit('click', { selection: [4] });
+        return { first, events, hover, cleared: [...b._plot._hoverFeatureIds], clicked, after: [...a.selection] };
+    });
+    expect(result).toEqual({ first: [1], events: ['b'], hover: [3], cleared: [], clicked: [2], after: [2] });
+});
+
+test('linked hover follows only pointer events on the linked layer and preserves selection', async ({ page }) => {
+    await runSpec(page, {
+        data: [area, blocks, zones],
+        map: { id: 'm', layerRefs: [{ dataRef: 'blocks' }, { dataRef: 'zones', title: 'Zones' }] },
+        plot: { id: 'p', dataRef: 'zones', mark: 'scatter', axis: ['id', 'v'], events: ['click', 'hover'] },
+        links: [{ source: 'p', target: 'm', layer: 'Zones' }],
+    });
+    const result = await page.evaluate(() => {
+        const map = window.grammar.maps[0];
+        const plot = (window.grammar as any)._plotRegistry.get('p');
+        plot.setSelection([3]);
+        const changes: number[][] = [];
+        plot.setHover = (ids: number[]) => changes.push(ids);
+        const hover = (layerId: string, selection: number[]) =>
+            map.events.emit('hover' as never, { layerId, selection, source: 'pointer' } as never);
+        hover('blocks', [1]);
+        hover('Zones', [2]);
+        hover('Zones', []);
+        plot.events.emit('hover', { selection: [1] });
+        return { changes, selection: [...plot.selection] };
+    });
+    expect(result).toEqual({ changes: [[2], []], selection: [3] });
 });
 
 test('selects in a linked plot only what is picked on its own layer', async ({ page }) => {
@@ -1858,6 +2117,10 @@ test('draws the points of a points layer with a pointSize radius in meters on th
     expect(small * 4, `the 12 m discs cover ${small} pixels, the default ones ${byDefault}`).toBeLessThan(byDefault);
     expect((await layerById(page)).spots.pointSize).toBeCloseTo(12 * scale, 3);
 
+    await runSpec(page, spotsWith({ pointSize: 12, pointSizeUnits: 'planar' }));
+    expect((await layerById(page)).spots.pointSize).toBe(12);
+    await expect(runSpec(page, spotsWith({ pointSizeUnits: 'planar' }))).rejects.toThrow('requires pointSize');
+
     // 2 m, as for GPS fixes a meter or two apart. A polygon layer ignores pointSize, as it ignores width.
     await runSpec(page, {
         data: [area, zones, spots],
@@ -1895,7 +2158,7 @@ test('draws the buildings that have no height with buildingsZeroHeight, each 3 t
     // The map looks straight down on the row from about 2.9 km, so each roof is about 56 by 74 pixels.
     const buildingsWith = (options: Partial<MapLayerSpec>): UrbanSpec => ({
         data: [area, footprints],
-        map: { camera: { zoom: 11.8 }, layerRefs: [{ dataRef: 'footprints', title: 'Footprints', ...options }] },
+        map: { camera: { zoom: 15.3 }, layerRefs: [{ dataRef: 'footprints', title: 'Footprints', ...options }] },
     });
     const tops = () => page.evaluate(() => window.buildingTops('map0', 'Footprints'));
     const tall = (heights: Array<number | null>) => heights.filter((top) => top !== null && Math.abs(top - 30) < 1e-3);
@@ -2069,8 +2332,8 @@ test('hides the legend alone or the menu alone of a map whose showUi is an objec
     // Refused: a control the grammar does not set, and a value that is not true or false. The map adapter's
     // resolveMap checks showUiRefusal before new AutkMap makes the map. That grammar.maps is empty shows only that the
     // last refused run kept no map: a map that fails once made is destroyed and never kept either.
-    await expect(runSpec(page, zonesWith({ legend: false, selection: true } as never)))
-        .rejects.toThrow('Map 0: showUi sets menu and legend, not "selection".');
+    await expect(runSpec(page, zonesWith({ legend: false, unknown: true } as never)))
+        .rejects.toThrow('Map 0: showUi sets menu, legend and selection, not "unknown".');
     await expect(runSpec(page, zonesWith({ legend: 'no' } as never)))
         .rejects.toThrow('Map 0: showUi.legend must be true or false, not "no".');
     expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
@@ -2270,7 +2533,12 @@ test('draws each line of a roads layer as wide as widthBy says, and a line witho
     const byKind = await widthsById();
     expect(Object.keys(byKind).sort()).toEqual(['0', '1', '2', '3']);
 
-    // With it, the three widths, and the fourth line keeps its kind's.
+    await runSpec(page, lanesWith([40, 120, 240], { widthScale: 2.5 }));
+    expect(await widthsById()).toEqual(Object.fromEntries(Object.entries(byKind).map(([id, w]) => [id, Math.fround(w * 2.5)])));
+    await expect(runSpec(page, lanesWith([40, 120, 240], { widthScale: 2, widthBy: 'w' })))
+        .rejects.toThrow('widthScale needs a positive factor');
+
+    // With widthBy, the three widths, and the fourth line keeps its kind's.
     await runSpec(page, lanesWith([40, 120, 240], { widthBy: 'w' }));
     expect(await widthsById()).toEqual({ 0: 40, 1: 120, 2: 240, 3: byKind[3] });
     const varied = await pixelsIn(page, red, 'lines 40, 120 and 240 wide');
@@ -2608,6 +2876,56 @@ test('refuses colorMapCenter and colorMapReverse with colorMapDomain on a raster
     }
 });
 
+// An image of class colors, as a map of sidewalks comes: two cells across and two down over `area`, red where the column
+// and the row from the south are the same and blue elsewhere, in an RGB GeoTIFF the test makes.
+const classImage: DataSourceSpec = {
+    type: 'geotiff', outputTableName: 'classes',
+    geotiffFileUrl: rgbGeotiffUrl(2, 2, [-74.0, 40.735, -73.96, 40.775], (column, row) => (column === row ? [255, 0, 0] : [0, 0, 255])),
+};
+
+test('draws the classes of an RGB image of class colors in their colors, and lists them in the legend', async ({ page }) => {
+    const layer: MapLayerSpec = {
+        dataRef: 'classes', rgbBands: ['band_1', 'band_2', 'band_3'],
+        colorMapDomain: ['sidewalk', 'road'], colorMapCategoryColors: ['#ff0000', '#0000ff'],
+    };
+    for (const legend of [undefined, true]) {
+        await runSpec(page, { data: [classImage], map: { layerRefs: [{ ...layer, ...(legend && { legend }) }] } });
+        // autk-map decodes each cell's color into its class, the first of colorMapDomain for red, and draws the class in
+        // its color. autk-db lays out the bands from the south, so the cells run red, blue, blue, red.
+        const cells = await page.evaluate(() => window.rasterCells('map0', 'classes'));
+        expect(cells.values, `codes, legend ${legend}`).toEqual([0, 1, 1, 0]);
+        expect(cells.rgba, `colors, legend ${legend}`).toEqual([[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [255, 0, 0, 255]].flat());
+        // The layer is colored by its classes, which the legend lists. The decode put back the flag the image was made
+        // with, false: with legend: true the run failed, saying the layer was drawn in one color, and without it the
+        // legend did not show.
+        expect((await layerById(page)).classes, `layer, legend ${legend}`)
+            .toMatchObject({ isColorMap: true, domain: ['sidewalk', 'road'], labels: ['sidewalk', 'road'] });
+        expect(await page.evaluate(() => window.legend()), `legend ${legend}`).toEqual({ title: 'classes', labels: ['sidewalk', 'road'], visible: true });
+    }
+});
+
+test('draws an RGB image in true color, red, green and blue from the bands rgbBands names, and refuses a legend on it', async ({ page }) => {
+    // Four cells of bytes, west to east and then south to north, none at 0 or 255.
+    const pixels = [[200, 30, 10], [40, 220, 60], [90, 120, 240], [10, 20, 30]];
+    const image: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'image',
+        geotiffFileUrl: rgbGeotiffUrl(2, 2, [-74.0, 40.735, -73.96, 40.775], (column, row) => pixels[row * 2 + column]),
+    };
+    const spec = (options: Partial<MapLayerSpec>): UrbanSpec =>
+        ({ data: [image], map: { layerRefs: [{ dataRef: 'image', rgbBands: ['band_3', 'band_1', 'band_2'], ...options }] } });
+    await runSpec(page, spec({}));
+    // Red comes from the third band, green from the first and blue from the second, each byte drawn as it is, opaque:
+    // bytes take no stretch, though no cell reaches 0 or 255.
+    const cells = await page.evaluate(() => window.rasterCells('map0', 'image'));
+    expect(cells.rgba.map((value) => Math.round(value))).toEqual(pixels.flatMap(([red, green, blue]) => [blue, red, green, 255]));
+    expect((await layerById(page)).image.isColorMap).toBe(false);
+    // A true color image has no color scale to show. The run refused legend: true saying the layer was drawn in one
+    // color, and took isColorMap: true, which autk-map turned off without a word.
+    const refusal = 'Layer "image": rgbBands draws the three bands as a true color image, which has no color scale, so it takes no legend and no isColorMap: true.';
+    for (const options of [{ legend: true }, { isColorMap: true }])
+        await expect(runSpec(page, spec(options)), JSON.stringify(options)).rejects.toThrow(refusal);
+});
+
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
 const scheme = (name: string) => name as unknown as ColorMapInterpolator;
 function heatmapWith(options: Partial<MapLayerSpec>): UrbanSpec {
@@ -2828,6 +3146,7 @@ test('centers and reverses a raster color scale within its colorMapRange, and dr
     const plain = await heatmapLayer(page);
     expect(plain.layer).toMatchObject({ isColorMap: true, domain: [0, 100] });
     expect((await page.evaluate(() => window.legend()))?.visible).toBe(true);
+    if (!plain.layer.interpolator) throw Error('Expected the default raster interpolator');
     expect((await cellsOffScheme(page, plain.layer.interpolator, [0, 100])).off).toBe(0);
 });
 
@@ -3047,7 +3366,7 @@ test("places buildings' windows in a table of their own, the points a building-w
         // Framed on the box, as compute-render frames it, with the windows small and colored by their building's height,
         // so each wall shows; from autk-map's own view the box is a speck, and its windows one gray disc.
         map: {
-            camera: { zoom: 13.8 },
+            camera: { zoom: 17.3 },
             layerRefs: [
                 { dataRef: 'box_surface' },
                 { dataRef: 'box_roads' },
@@ -3066,6 +3385,7 @@ test("places buildings' windows in a table of their own, the points a building-w
         }));
         return { windows: await read('windows'), seen: await read('seen') };
     });
+    expect(new Set(windows.map((point) => point.building)).size).toBeGreaterThan(1);
     expect(windows.length).toBeGreaterThan(tables.box_buildings.features);
     const placed = (list: typeof windows) => list.map(({ id, at, building, floor }) => ({ id, at, building, floor }));
     expect(placed(windows)).toEqual(placed(seen));
@@ -3825,6 +4145,24 @@ test('counts the rows near each cell of a heatmap without groupBy, as with a cou
     expect(await cells({})).toEqual([9, 9, 9, 9]);
 });
 
+test('smooths heatmap bands only for a positive smoothingSigma', async ({ page }) => {
+    const [neighborhoods, noise, source] = heatmapGeojson.data!;
+    const cells = async (options: Pick<HeatmapSourceSpec, 'smoothingSigma'>) => {
+        await runSpec(page, {
+            ...heatmapGeojson,
+            data: [neighborhoods, noise, { ...source as HeatmapSourceSpec, ...options }],
+        });
+        return (await heatmapLayer(page)).finite;
+    };
+    const raw = await cells({});
+    expect(await cells({ smoothingSigma: 0 })).toEqual(raw);
+    const smooth = await cells({ smoothingSigma: 1.5 });
+    expect(smooth).toHaveLength(raw.length);
+    expect(Math.max(...smooth)).toBeLessThan(Math.max(...raw));
+    expect(smooth.some(value => !Number.isInteger(value))).toBe(true);
+    await expect(cells({ smoothingSigma: 33 })).rejects.toThrow('smoothingSigma');
+});
+
 test('accepts useCentroid on a heatmap', async ({ page }) => {
     const [neighborhoods, noise, heatmap] = heatmapGeojson.data!;
     const withNear = (near: object): UrbanSpec => ({
@@ -4128,6 +4466,114 @@ test('sets the radius of a points layer with pointSize', async ({ page }) => {
     expect(layer.pointSize).toBeCloseTo(30 * worldMercatorScale(40.705), 3);
 });
 
+// Distance for the Mercator fixtures, measured in projected meters at the actual test viewport.
+function mercatorDistance(page: Page, zoom: number): Promise<number> {
+    return page.evaluate(level => {
+        const map = window.grammar.maps[0];
+        const span = 2 * Math.PI * 6378137 * map.canvas.clientHeight / (256 * 2 ** level);
+        return span / (2 * Math.tan(map.camera.getFovyRadians() / 2));
+    }, zoom);
+}
+
+test('camera zoom matches AutkMap.setView across viewport heights and coordinate systems', async ({ page }) => {
+    const center: [number, number] = [-73.982, 40.7515];
+    for (const coordinateFormat of ['EPSG:3395', 'EPSG:3857', 'EPSG:4326', 'EPSG:32618']) {
+        await runSpec(page, {
+            workspaces: [{ coordinateFormat, precisionGrid: coordinateFormat === 'EPSG:4326' ? 1e-7 : 0.01 }],
+            data: [area, zones], map: { layerRefs: [{ dataRef: 'zones' }], camera: { center } },
+        });
+        for (const [height, zoom] of [[400, 13], [760, 13], [760, 11.5], [600, 2]]) {
+            const [actual, expected] = await page.evaluate(({ center, height, zoom }) => {
+                const map = window.grammar.maps[0];
+                map.canvas.style.height = height + 'px';
+                window.turnCamera('map0', { center, zoom });
+                const read = () => [map.camera.getEye()[2], map.camera.getNear(), map.camera.getFar()];
+                const actual = read();
+                map.setView({ center: { longitude: center[0], latitude: center[1] }, zoom });
+                return [actual, read()];
+            }, { center, height, zoom });
+            actual.forEach((value, i) => expect(value / expected[i], coordinateFormat).toBeCloseTo(1, 5));
+        }
+    }
+    await expect(page.evaluate(() => window.turnCamera('map0', { fitBounds: true, zoom: 11 })))
+        .rejects.toThrow('camera.fitBounds');
+    await expect(page.evaluate(() => window.turnCamera('map0', { zoom: 31 }))).rejects.toThrow('camera.zoom');
+});
+
+test('skips camera.zoom on a hidden canvas, which frames as a visible one once shown and turned again', async ({ page }) => {
+    const spec: UrbanSpec = { data: [area, zones], map: { camera: { zoom: 17 }, layerRefs: [{ dataRef: 'zones' }] } };
+    const view = () => page.evaluate(() => {
+        const { camera } = window.grammar.maps[0];
+        return { ...window.cameraView('map0'), near: camera.getNear(), far: camera.getFar() };
+    });
+    type View = Awaited<ReturnType<typeof view>>;
+    const expectView = (actual: View, expected: View, name: string) => {
+        for (const key of ['eye', 'lookAt', 'up'] as const)
+            actual[key].forEach((value, i) => expect(value, `${name}: ${key}[${i}]`).toBeCloseTo(expected[key][i], 3));
+        expect(actual.near / expected.near, `${name}: near`).toBeCloseTo(1, 5);
+        expect(actual.far / expected.far, `${name}: far`).toBeCloseTo(1, 5);
+    };
+    await runSpec(page, spec);
+    const visible = await view();
+
+    // A host can run a spec in a container hidden with display: none, as Curio does for a collapsed node, where the
+    // canvas has no CSS height and so the zoom no scale. The run draws the map, which keeps the view that fits its
+    // layers, as a camera without zoom does; it was refused with "camera.zoom requires a nonempty viewport."
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = 'none'; });
+    await runSpec(page, { ...spec, map: { layerRefs: [{ dataRef: 'zones' }] } });
+    const fitted = await view();
+    await runSpec(page, spec);
+    expect(await page.evaluate(() => window.grammar.maps[0].canvas.clientHeight)).toBe(0);
+    expectView(await view(), fitted, 'hidden');
+
+    // Once the container shows, the host turns the map again, and the zoom frames it as on the visible canvas.
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = ''; });
+    await page.evaluate(() => window.turnCamera('map0', { zoom: 17 }));
+    expectView(await view(), visible, 'shown and turned again');
+});
+
+test('keeps the view of a map without layers on a hidden canvas, which its center and zoom frame once shown and turned again', async ({ page }) => {
+    await page.route('https://tiles.example.test/**', route => route.fulfill({
+        contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tileOf([255, 0, 255]),
+    }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+    const center: [number, number] = [-43.1, -22.9];
+    const spec = (zoom: number): UrbanSpec => ({ map: { layerRefs: [], camera: { center, zoom }, basemap } });
+    const view = () => page.evaluate(() => {
+        const { camera } = window.grammar.maps[0];
+        return { ...window.cameraView('map0'), near: camera.getNear(), far: camera.getFar() };
+    });
+    type View = Awaited<ReturnType<typeof view>>;
+    const expectView = (actual: View, expected: View, name: string) => {
+        for (const key of ['eye', 'lookAt', 'up', 'origin'] as const)
+            actual[key].forEach((value, i) => expect(value, `${name}: ${key}[${i}]`).toBeCloseTo(expected[key][i], 3));
+        expect(actual.near / expected.near, `${name}: near`).toBeCloseTo(1, 5);
+        expect(actual.far / expected.far, `${name}: far`).toBeCloseTo(1, 5);
+    };
+    await runSpec(page, spec(13));
+    const visible = await view();
+
+    // In a container hidden with display: none the canvas has no CSS height, and so the zoom no scale. The run puts the
+    // map's origin, which the basemap's tiles are placed from, at the center, as on the visible canvas, and the map keeps
+    // its view, looking straight down at the center at any zoom: autk-map's setView refused the run with "View requires
+    // a nonempty viewport."
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = 'none'; });
+    await runSpec(page, spec(13));
+    expect(await page.evaluate(() => window.grammar.maps[0].canvas.clientHeight)).toBe(0);
+    const hidden = await view();
+    for (const key of ['origin', 'lookAt'] as const)
+        hidden[key].forEach((value, i) => expect(value, `hidden: ${key}[${i}]`).toBeCloseTo(visible[key][i], 3));
+    [0, 1].forEach((i) => expect(hidden.eye[i], `hidden: eye[${i}]`).toBeCloseTo(hidden.lookAt[i], 3));
+    expect(hidden.eye[2]).toBeGreaterThan(hidden.lookAt[2]);
+    await runSpec(page, spec(15));
+    expectView(await view(), hidden, 'hidden at another zoom');
+
+    // Once the container shows, the host turns the map again, and the center and zoom frame it as on the visible canvas.
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = ''; });
+    await page.evaluate((center) => window.turnCamera('map0', { center, zoom: 13 }), center);
+    expectView(await view(), visible, 'shown and turned again');
+});
+
 test('turns the camera around the point it looks at', async ({ page }) => {
     const spec = (camera?: object): UrbanSpec => ({
         data: [{ type: 'geojson', geojsonFileUrl: '/data/mnt_neighs.geojson', outputTableName: 'n' }],
@@ -4138,7 +4584,7 @@ test('turns the camera around the point it looks at', async ({ page }) => {
 
     await runSpec(page, spec({ zoom: 12, pitch: 60, bearing: 90 }));
     const after = await page.evaluate(() => window.cameraState('map0'));
-    const distance = 10000 / 2 ** 2;
+    const distance = await mercatorDistance(page, 12);
     // The same point is looked at, and the eye is `distance` away from it, tilted 60 degrees from the vertical.
     expect(after.lookAt[0]).toBeCloseTo(before.lookAt[0], 3);
     expect(after.lookAt[1]).toBeCloseTo(before.lookAt[1], 3);
@@ -4208,7 +4654,7 @@ test("looks at camera.center, put in the CRS of the map's workspace, and turns t
     const [turnedX, turnedY] = lookedAt(turned);
     expect(Math.abs(turnedX - x)).toBeLessThan(0.01);
     expect(Math.abs(turnedY - y)).toBeLessThan(0.01);
-    const distance = 10000 / 2 ** 3;
+    const distance = await mercatorDistance(page, 13);
     const [tilt, heading] = [55, 30].map((degrees) => (degrees * Math.PI) / 180);
     expect(turned.eye[0] - turned.lookAt[0]).toBeCloseTo(-distance * Math.sin(tilt) * Math.sin(heading), 2);
     expect(turned.eye[1] - turned.lookAt[1]).toBeCloseTo(-distance * Math.sin(tilt) * Math.cos(heading), 2);
@@ -4270,7 +4716,7 @@ function expectTourView(name: string, view: CameraView, expected: TourView): voi
 }
 
 test("plays camera.motion once the map is drawn, from the view its camera sets, and ends where the steps add up to", async ({ page }) => {
-    const camera: CameraSpec = { zoom: 12, pitch: 30 };
+    const camera = { zoom: 15.5, pitch: 30 };
     const motion: CameraMotionStep[] = [
         { type: 'zoom', amount: 1, seconds: 0.25 },
         { type: 'pitch', amount: 20, seconds: 0.25, pan: 200 },
@@ -4280,10 +4726,11 @@ test("plays camera.motion once the map is drawn, from the view its camera sets, 
     const spec = (withMotion: boolean): UrbanSpec => ({
         data: [area, zones], map: { camera: { ...camera, ...(withMotion && { motion }) }, layerRefs: [{ dataRef: 'zones' }] },
     });
-    // The view the camera sets, which the tour starts from: 2500 units from the point the map looks at, tilted 30 degrees.
+    // The view the camera sets, which the tour starts from: tilted 30 degrees.
     await runSpec(page, spec(false));
     const start = await page.evaluate(() => window.cameraView('map0'));
-    expectTourView('the view before the tour', start, { tilt: 30, heading: 0, distance: 2500, x: start.lookAt[0], y: start.lookAt[1] });
+    const distance = await mercatorDistance(page, camera.zoom);
+    expectTourView('the view before the tour', start, { tilt: 30, heading: 0, distance, x: start.lookAt[0], y: start.lookAt[1] });
     expect(await page.evaluate(() => window.grammar.tours.map((tour) => tour === undefined))).toEqual([true]);
 
     // The run does not wait for the tour; its done settles once the last step ends. One level in halves the distance,
@@ -4296,8 +4743,31 @@ test("plays camera.motion once the map is drawn, from the view its camera sets, 
         return tours.map((tour) => tour === undefined);
     })).toEqual([false]);
     const end = await page.evaluate(() => window.cameraView('map0'));
-    expectTourView('the end of the tour', end, { tilt: 50, heading: 90, distance: 1250, x: start.lookAt[0], y: start.lookAt[1] + 200, bank: 30 });
+    expectTourView('the end of the tour', end, { tilt: 50, heading: 90, distance: distance / 2, x: start.lookAt[0], y: start.lookAt[1] + 200, bank: 30 });
     await expectDrawn(page, 'map0');
+});
+
+test('camera route stops on input, replays and stops on destroy', async ({ page }) => {
+    await runSpec(page, { data: [area, zones], map: {
+        camera: { route: { path: [[0, 0], [0, 0], [0.01, 0.01]], eyeHeight: 9 } },
+        layerRefs: [{ dataRef: 'zones' }],
+    } });
+    const heights = await page.evaluate(async () => {
+        const grammar = window.grammar;
+        const tour = grammar.tours[0]!;
+        const camera = grammar.maps[0].camera;
+        const first = camera.getEye()[2];
+        document.getElementById('map0')!.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+        await tour.done;
+        const replay = tour.replay!();
+        const second = camera.getEye()[2];
+        grammar.destroy();
+        await replay.done;
+        let refused = false;
+        try { replay.replay!(); } catch { refused = true; }
+        return [first, second, refused];
+    });
+    expect(heights).toEqual([9, 9, true]);
 });
 
 test('turns the view of a camera tour at the times a clock the test controls says', async ({ page }) => {
@@ -4307,6 +4777,7 @@ test('turns the view of a camera tour at the times a clock the test controls say
     await runSpec(page, { data: [area, zones], map: { camera: { zoom: 12, pitch: 30 }, layerRefs: [{ dataRef: 'zones' }] } });
     const start = await page.evaluate(() => window.cameraView('map0'));
     const [x, y] = start.lookAt;
+    const distance = await mercatorDistance(page, 12);
 
     // Stop the clock, on a frame's time, then play a tour from the view the camera set, with the grammar's player.
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
@@ -4322,12 +4793,12 @@ test('turns the view of a camera tour at the times a clock the test controls say
         await page.clock.runFor(ms);
         expectTourView(name, await page.evaluate(() => window.cameraView('map0')), expected);
     };
-    await after(128, 'a quarter of the zoom', { tilt: 30, heading: 0, distance: 2500 * 2 ** -0.125, x, y });
-    await after(128, 'half the zoom', { tilt: 30, heading: 0, distance: 2500 * 2 ** -0.5, x, y });
-    await after(256, 'the end of the zoom', { tilt: 30, heading: 0, distance: 1250, x, y });
-    await after(256, 'half the bearing, turning counterclockwise', { tilt: 30, heading: -45, distance: 1250, x, y });
+    await after(128, 'a quarter of the zoom', { tilt: 30, heading: 0, distance: distance * 2 ** -0.125, x, y });
+    await after(128, 'half the zoom', { tilt: 30, heading: 0, distance: distance * 2 ** -0.5, x, y });
+    await after(256, 'the end of the zoom', { tilt: 30, heading: 0, distance: distance / 2, x, y });
+    await after(256, 'half the bearing, turning counterclockwise', { tilt: 30, heading: -45, distance: distance / 2, x, y });
     expect(await page.evaluate(() => window.tourEnded), 'the tour plays on until its last step ends').toBe(false);
-    await after(256, 'the end of the bearing', { tilt: 30, heading: -90, distance: 1250, x, y });
+    await after(256, 'the end of the bearing', { tilt: 30, heading: -90, distance: distance / 2, x, y });
     expect(await page.evaluate(() => window.tourEnded), 'done settles as the last step ends').toBe(true);
 });
 
@@ -4493,6 +4964,58 @@ function geotiffUrl(columns: number, rows: number, [west, south, east, north]: n
     return `data:image/tiff;base64,${Buffer.from(view.buffer).toString('base64')}`;
 }
 
+/**
+ * An RGB GeoTIFF made by the test, as a data URL a geotiff source loads: three bands of bytes, red, green and blue,
+ * `columns` cells across and `rows` down over `[west, south, east, north]` in degrees, each cell's three bytes
+ * `rgbAt(column, row)` with its row counted from the south, as autk-db lays out a raster's bands. Uncompressed, in one
+ * strip with each cell's bytes together, placed by its pixel scale and its tie point, and with no nodata value.
+ */
+function rgbGeotiffUrl(columns: number, rows: number, [west, south, east, north]: number[], rgbAt: (column: number, row: number) => number[]): string {
+    const [SHORT, LONG, DOUBLE] = [3, 4, 12];
+    const size: Record<number, number> = { [SHORT]: 2, [LONG]: 4, [DOUBLE]: 8 };
+    const entries: Array<[tag: number, type: number, values: number[]]> = [
+        [256, LONG, [columns]], [257, LONG, [rows]], [258, SHORT, [8, 8, 8]], [259, SHORT, [1]], [262, SHORT, [2]],
+        [273, LONG, [0]], [277, SHORT, [3]], [278, LONG, [rows]], [279, LONG, [columns * rows * 3]], [284, SHORT, [1]],
+        [33550, DOUBLE, [(east - west) / columns, (north - south) / rows, 0]], [33922, DOUBLE, [0, 0, 0, west, north, 0]],
+    ];
+    // An entry holds values of up to 4 bytes itself, and points to longer ones, which follow the directory.
+    const inline = ([, type, values]: [number, number, number[]]) => size[type] * values.length <= 4;
+    const align = (offset: number) => Math.ceil(offset / 8) * 8;
+    let extra = align(8 + 2 + entries.length * 12 + 4);
+    const cells = entries.reduce((offset, entry) => (inline(entry) ? offset : align(offset + size[entry[1]] * entry[2].length)), extra);
+    entries[5][2] = [cells];
+    const view = new DataView(new ArrayBuffer(cells + columns * rows * 3));
+    const write = (at: number, type: number, value: number) => {
+        if (type === SHORT) view.setUint16(at, value, true);
+        else if (type === LONG) view.setUint32(at, value, true);
+        else view.setFloat64(at, value, true);
+    };
+    view.setUint16(0, 0x4949, true);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    view.setUint16(8, entries.length, true);
+    entries.forEach((entry, i) => {
+        const [tag, type, values] = entry;
+        const at = 10 + i * 12;
+        view.setUint16(at, tag, true);
+        view.setUint16(at + 2, type, true);
+        view.setUint32(at + 4, values.length, true);
+        if (inline(entry)) values.forEach((value, k) => write(at + 8 + size[type] * k, type, value));
+        else {
+            view.setUint32(at + 8, extra, true);
+            values.forEach((value, k) => write(extra + size[type] * k, type, value));
+            extra = align(extra + size[type] * values.length);
+        }
+    });
+    view.setUint32(10 + entries.length * 12, 0, true);
+    // A GeoTIFF's rows run from the north.
+    for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++)
+            rgbAt(column, rows - 1 - row).forEach((value, band) => view.setUint8(cells + 3 * (row * columns + column) + band, value));
+    }
+    return `data:image/tiff;base64,${Buffer.from(view.buffer).toString('base64')}`;
+}
+
 test("looks at a terrain map's ground at its height, keeps the eye and the camera's tour above that ground, and keeps the fitted view's distance without zoom", async ({ page }) => {
     // Ground about 2 km high, as in Denver, made here: 41 by 41 heights over about 860 by 890 m, rising 60 m from west to
     // east and 40 m from south to north. The camera looked at z = 0 and set the eye's distance from there, so at zoom 15
@@ -4530,12 +5053,13 @@ test("looks at a terrain map's ground at its height, keeps the eye and the camer
         expect(offset[2], `${name}: the eye's height above the point looked at`).toBeCloseTo(distance * Math.cos((tilt * Math.PI) / 180), 1);
     };
 
-    // From the view that fits the ground, tilted 20 degrees: the eye 312.5 m from the middle of the ground.
+    // From the view that fits the ground, tilted 20 degrees.
     await runSpec(page, onDem({ zoom: 15, pitch: 20 }));
     const terrain = await terrainOf();
     expect(terrain.minHeight).toBeCloseTo(1950, 1);
     expect(terrain.maxHeight).toBeCloseTo(2050, 1);
-    expectOnGround('zoom 15, pitch 20', terrain, await view(), 312.5, 20);
+    const distance = await mercatorDistance(page, 15);
+    expectOnGround('zoom 15, pitch 20', terrain, await view(), distance, 20);
     await expectDrawn(page, 'map0');
 
     // A tour turns the view around the ground its line of sight meets: a zoom level in halves the eye's distance from it.
@@ -4543,7 +5067,7 @@ test("looks at a terrain map's ground at its height, keeps the eye and the camer
         window.playTour('map0', [{ type: 'zoom', amount: 1, seconds: 0.25 }]);
         await window.tour?.done;
     });
-    expectOnGround('a tour of a zoom level in', terrain, await view(), 156.25, 20);
+    expectOnGround('a tour of a zoom level in', terrain, await view(), distance / 2, 20);
     await expectDrawn(page, 'map0');
 
     // The README's camera, around a center of the ground about 2017 m high: the center is the point looked at.
@@ -4553,7 +5077,7 @@ test("looks at a terrain map's ground at its height, keeps the eye and the camer
     const [x, y] = worldMercator(...center);
     expect(Math.abs(turned.lookAt[0] + turned.origin[0] - x), 'x of the point looked at, in World Mercator meters').toBeLessThan(0.01);
     expect(Math.abs(turned.lookAt[1] + turned.origin[1] - y), 'y of the point looked at, in World Mercator meters').toBeLessThan(0.01);
-    expectOnGround('the README camera at a center', await terrainOf(), turned, 312.5, 50);
+    expectOnGround('the README camera at a center', await terrainOf(), turned, distance, 50);
 
     // Without zoom, the eye keeps the distance of the view that fits the ground, from the point it looks at on the
     // ground. autk-map measures that view from z = 0, so the eye's height above z = 0 less the ground's, about 2 km, set
@@ -4872,7 +5396,7 @@ test('tilts the view of map-camera to its zoom, pitch and bearing around the poi
     await run(page, 'map-camera');
     const view = await page.evaluate(() => window.cameraState('map0'));
     const { zoom, pitch, bearing } = camera as Required<CameraSpec>;
-    const distance = 10000 / 2 ** (zoom - 10);
+    const distance = await mercatorDistance(page, zoom);
     const [tilt, heading] = [pitch, bearing].map((degrees) => (degrees * Math.PI) / 180);
     // The map still looks at the point it fits, from `distance` away, tilted `pitch` from the vertical and facing `bearing`
     // clockwise from north, so the eye is south-west of that point.
@@ -4890,11 +5414,11 @@ test('tours camera-tour around the Stock Exchange: in, tilted while moving north
     // The run does not wait for the tour: read the view once it has ended, never on the way.
     await page.evaluate(() => window.grammar.tours[0]?.done);
     const end = await page.evaluate(() => window.cameraView('map0'));
-    // From 10000 / 2^(zoom - 10) away, straight above the Stock Exchange: 1.5 levels in, 55 degrees of tilt while the
+    // From the initial zoom, straight above the Stock Exchange: 1.5 levels in, 55 degrees of tilt while the
     // point the view turns around moves 150 m north, the top of the view, then a quarter turn clockwise, to face east.
     const [x, y] = worldMercator(...center);
     expectTourView('the end of the tour', end, {
-        tilt: 55, heading: 90, distance: (10000 / 2 ** (zoom - 10)) * 2 ** -1.5, x: x - end.origin[0], y: y - end.origin[1] + 150,
+        tilt: 55, heading: 90, distance: (await mercatorDistance(page, zoom)) * 2 ** -1.5, x: x - end.origin[0], y: y - end.origin[1] + 150,
     });
     await expectDrawn(page, 'map0');
 });

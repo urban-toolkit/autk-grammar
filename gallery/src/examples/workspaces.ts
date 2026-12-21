@@ -22,12 +22,12 @@ export const spec: UrbanSpec = {
     map: [
         {
             workspace: 'manhattan',
-            camera: { zoom: 8.1 },
+            camera: { zoom: 11.6 },
             layerRefs: [{ dataRef: 'manhattan', title: 'Manhattan' }],
         },
         {
             workspace: 'city',
-            camera: { zoom: 6.9 },
+            camera: { zoom: 10.4 },
             layerRefs: [
                 {
                     dataRef: 'city',

@@ -119,6 +119,30 @@ function selectionRefusal(selection: unknown): string | undefined {
  * `sizeRefusal`); a host that skips it gets the sentence.
  */
 export function checkPlotKeys(spec: PlotSpec): void {
+    if (spec.mark === 'density') {
+        const { bandwidth, points } = spec.transform?.options ?? {};
+        if (bandwidth !== undefined && (!Number.isFinite(bandwidth) || bandwidth <= 0))
+            throw new Error('Density bandwidth must be positive and finite.');
+        if (points !== undefined && (!Number.isSafeInteger(points) || points < 2))
+            throw new Error('Density points must be an integer of at least two.');
+    }
+    if (spec.series !== undefined) {
+        if (typeof spec.series !== 'string' || !spec.series.trim() || spec.color !== undefined || spec.topK !== undefined)
+            throw new Error('Plot series needs a field and cannot be combined with color or topK.');
+        const supported = spec.mark === 'line' || spec.mark === 'linechart'
+            ? spec.transform?.preset === 'reduce-series'
+            : (spec.mark === 'scatter' || spec.mark === 'bubble' || spec.mark === 'bar') && !spec.transform;
+        if (!supported) throw new Error('Plot series requires scatter, bubble, untransformed bars or reduce-series lines.');
+    }
+    if (spec.mark === 'table' && spec.columnFormats !== undefined) {
+        const formats = spec.columnFormats;
+        if (!formats || typeof formats !== 'object' || Array.isArray(formats) ||
+            Object.entries(formats).some(([key, value]) => !spec.axis.includes(key) ||
+                typeof value !== 'string' || !D3_FORMAT.test(value)))
+            throw new Error('columnFormats needs a D3 format for each named table column.');
+    }
+    if (spec.topK !== undefined && (!['bar', 'pie', 'donut'].includes(spec.mark) || !Number.isInteger(spec.topK?.k) || spec.topK.k < 1))
+        throw new Error('Plot topK requires a bar, pie or donut chart and a positive integer k.');
     const refusal = schemeRefusal('colorMapInterpolator', spec.colorMapInterpolator, false)
         ?? schemeRefusal('categoricalColorMapInterpolator', spec.categoricalColorMapInterpolator, true)
         ?? colorMapRangeRefusal(spec.colorMapRange, spec.colorMapDomain)
@@ -215,16 +239,20 @@ export function plotOptions(spec: PlotSpec, rows: readonly (Feature | null | und
     // color column, and take the scheme of its kind, as every other mark does. The grammar's scheme names are
     // autk-core's, as strings.
     const recolorsByAxis = spec.mark === 'parallel-coordinates' && (spec.events ?? []).length > 0;
-    const scheme = !recolorsByAxis && colorsByCategories(spec.color, rows)
+    const scheme = !recolorsByAxis && (spec.series !== undefined || colorsByCategories(spec.color, rows))
         ? spec.categoricalColorMapInterpolator
         : spec.colorMapInterpolator;
     const interpolator = scheme as unknown as ColorMapInterpolator | undefined;
     const colorMap: ColorMapOptions | undefined = interpolator !== undefined || domainSpec
         ? { ...(interpolator !== undefined && { interpolator }), ...(domainSpec && { domainSpec }) } as ColorMapOptions
         : undefined;
+    const columnFormats = spec.mark === 'table' && spec.columnFormats;
     return {
         labels: { axis: axisTitles(spec), title: spec.title },
-        ...(colorMap && { style: { colorMap } }),
+        ...((colorMap || columnFormats) && { style: {
+            ...(colorMap && { colorMap }),
+            ...(columnFormats && { columnFormats }),
+        } }),
         ...(spec.tickFormats !== undefined && { ticks: ticksOf(spec, spec.tickFormats) }),
     };
 }
@@ -239,9 +267,8 @@ const BRUSHES = new Set<string>(['brush', 'brushX', 'brushY']);
  * The size of autk-plot's config a plot spec sets: its `width`, in pixels or `'auto'`, and its `height`. A plot of width
  * `'auto'` follows the width of its element, and autk-plot clears a brush drawn on it at each new width unless it is
  * told to scale the brush to it (`preserveBrushOnResize`), which suits a plot whose rows and axes stay as they were at
- * any width. A plot of the grammar draws the same rows on the same axes at any width, since none of its marks takes its
- * transform from its size, as autk-plot's hexbin does: so a plot of width `'auto'` keeps its brush. Unless its `events`
- * list two kinds of brush: autk-plot draws the brush of the last kind listed, and scales a brush back as a `brush`, else
+ * any width. A plot of width `'auto'` keeps its brush unless it recomputes pixel bins (hexbin) or its
+ * events list two kinds of brush: autk-plot draws the brush of the last kind listed, and scales a brush back as a `brush`, else
  * a `brushX`, else a `brushY`, which would place another kind wrongly, or nowhere. Such a plot's brush is cleared.
  *
  * A table is handed no width for `'auto'`: it fills its element at any width, so autk-plot would only draw it again at
@@ -256,7 +283,7 @@ export function plotSize(spec: PlotSpec): PlotSize {
     return {
         ...(width && { width }),
         ...(spec.height && { height: spec.height }),
-        ...(width === 'auto' && brushKinds.size <= 1 && { preserveBrushOnResize: true }),
+        ...(width === 'auto' && spec.mark !== 'hexbin' && brushKinds.size <= 1 && { preserveBrushOnResize: true }),
     };
 }
 

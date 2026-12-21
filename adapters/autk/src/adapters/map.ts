@@ -5,17 +5,20 @@ import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
 import { DrawnLayers, LayerExports, exportKey, exportOf, exportOptions, mapIdOf, osmElementsOf } from '../drawn';
 import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
-import { TILE_SOURCES } from '@urban-toolkit/autk-map';
+import { TILE_SOURCES, TERRAIN_TILE_SOURCES } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, crsScaleAt, EARTH_RADIUS, isSupportedCrs, lonLatToCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
+import { loadFlows } from '../flows';
 import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
-import { centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resolveCameraCenter, transformPoint } from '../camera';
+import { applyParam, checkParams } from '../params';
+import { prepareRoute, routeRefusal } from '../route';
+import { playRoute, centerOnMap, centerRefusal, followTileGround, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, transformPoint } from '../camera';
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
 export function layerIdOf(layerRef: MapLayerSpec): string {
@@ -69,17 +72,13 @@ function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
 }
 
 /**
- * Draws a map's basemap with autk-map's `loadTiles`, once the map's layers and terrain are loaded. autk-map places the
- * tiles from the map's origin, which the first layer it loads sets, else the terrain. It loads no tiles on a map without
- * one, nor from a source it refuses, such as a `urlTemplate` without `{y}`: autk-map 5 throws why, which the refusal
- * names (4.1.1 logged it on the console and went on). So a basemap on a map that draws neither is refused, and so is one
- * autk-map did not load.
+ * The first layer, raster terrain or an explicit view supplies the origin for autk-map's tiles.
  */
 function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
     const title = basemapTitleOf(spec);
     const source = basemapSource(spec, index);
     if (!map.layerManager.hasOrigin)
-        throw new Error(`Map ${index}: a basemap needs a layer or a terrain to place its tiles from, and this map draws neither.`);
+        throw new Error(`Map ${index}: a basemap needs a layer, raster terrain or a camera center and zoom.`);
     // autk-map 5 throws for a source it refuses, where 4.1.1 logged it and loaded nothing.
     try {
         map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
@@ -283,6 +282,9 @@ function applyMapColors(map: AutkMap, spec: MapSpec): void {
 
 /** Refuses a `widthBy` that is not a path, and one set with `width`, which gives every line one width. */
 function checkWidthBy(layerRef: MapLayerSpec, layerId: string): void {
+    const scale = layerRef.widthScale;
+    if (scale !== undefined && (!Number.isFinite(scale) || scale <= 0 || layerRef.width !== undefined || layerRef.widthBy !== undefined))
+        throw new Error(`Layer "${layerId}": widthScale needs a positive factor without width or widthBy.`);
     const path: unknown = layerRef.widthBy;
     if (path === undefined) return;
     if (typeof path !== 'string' || path === '')
@@ -421,7 +423,7 @@ function checkPositions(positions: unknown, key: string, layerId: string): void 
  * its components holding their instances up to a running count, `nPoints`. So the calls that hide and show features,
  * autk-map's `setSkipped` and the layer's own, a host's after the run included, count.
  */
-function hiddenNow(layer: unknown): ReadonlySet<number> {
+export function hiddenNow(layer: unknown): ReadonlySet<number> {
     const { skippedIds, skippedVertices, components } = (layer ?? {}) as { skippedIds?: unknown; skippedVertices?: unknown; components?: unknown };
     if (Array.isArray(skippedIds)) return new Set(skippedIds as number[]);
     const hidden = new Set<number>();
@@ -512,6 +514,11 @@ function rasterBand(collection: { features?: { properties?: unknown }[] }, path:
  * by its height, would stand still. The schema refuses the same pitches and centers, and the steps of a shape it reads.
  */
 function cameraRefusal(camera: CameraSpec): string | undefined {
+    if (camera.fitBounds && (camera.center !== undefined || camera.zoom !== undefined || camera.route !== undefined))
+        return 'camera.fitBounds cannot be combined with center, zoom or route.';
+    if (camera.route !== undefined) return routeRefusal(camera);
+    if (camera.zoom !== undefined && (!Number.isFinite(camera.zoom) || camera.zoom < 0 || camera.zoom > 30))
+        return 'camera.zoom must be between 0 and 30.';
     const { pitch } = camera as { pitch?: unknown };
     if (pitch === undefined || (typeof pitch === 'number' && pitch >= 0 && pitch < 90))
         return centerRefusal(camera.center) ?? motionRefusal(camera.motion, { tilt: camera.pitch ?? 0, bank: 0 });
@@ -520,11 +527,61 @@ function cameraRefusal(camera: CameraSpec): string | undefined {
 }
 
 /**
+ * The height of a map's canvas in CSS pixels, which gives a zoom level its scale, or `undefined` on a canvas with no CSS
+ * height, such as one in a container hidden with `display: none`: a zoom has no scale there, and autk-map's `setView`
+ * throws "View requires a nonempty viewport." Neither the canvas's `height` attribute, in device pixels, nor the
+ * renderer's size, at least 1 CSS pixel, stands in for it. Every view the adapter sets from a zoom reads the height
+ * here, `zoomDistance` and `setLayerlessView`, so each keeps the map's view on a hidden canvas, and a host sets the
+ * camera again once the canvas shows.
+ */
+function zoomScaleHeight(map: AutkMap): number | undefined {
+    const height = map.canvas.clientHeight;
+    return height > 0 ? height : undefined;
+}
+
+/**
+ * Puts the origin of a map without layers at `center`, `[longitude, latitude]`, where autk-map places its tiles from,
+ * and looks at it from the distance of `zoom`, with autk-map's `setView`. On a canvas without a zoom scale (see
+ * `zoomScaleHeight`) it puts the origin there alone, as `setView` does, and the map keeps its view, looking at the
+ * center: `applyCamera`, which the run calls next, skips the zoom there too.
+ */
+function setLayerlessView(map: AutkMap, [longitude, latitude]: [number, number], zoom: number): void {
+    if (zoomScaleHeight(map) !== undefined) {
+        map.setView({ center: { longitude, latitude }, zoom });
+        return;
+    }
+    const [x, y] = lonLatToCrs(map.workspaceCrs, longitude, latitude);
+    map.layerManager.initializeOrigin({ type: 'FeatureCollection', features: [], bbox: [x, y, x, y] });
+}
+
+/**
+ * Match AutkMap.setView's 256 CSS pixel tiles. Its initialTileView helper is private, and calling setView
+ * would reset the camera and require a geographic center even when the target comes from fitBounds.
+ * `undefined` on a canvas without a zoom scale (see `zoomScaleHeight`).
+ */
+function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number | undefined {
+    const height = zoomScaleHeight(map);
+    if (height === undefined) return undefined;
+    const crs = map.workspaceCrs;
+    let worldWidth = 2 * Math.PI * EARTH_RADIUS;
+    if (crs === 'EPSG:4326') worldWidth = 360;
+    else if (crs !== 'EPSG:3395' && crs !== 'EPSG:3857') {
+        const [ox, oy] = map.layerManager.hasOrigin ? map.layerManager.origin : [0, 0];
+        worldWidth *= crsScaleAt(crs, [x + ox, y + oy]).x;
+    }
+    const unitsPerPixel = worldWidth / (256 * 2 ** zoom);
+    return unitsPerPixel * height / (2 * Math.tan(map.camera.getFovyRadians() / 2));
+}
+
+/**
  * Moves a map's camera as `camera` says, from the view that fits the map's layers. The camera reports each change,
  * so the map redraws without a request. It refuses a pitch that is not at least 0 and less than 90 degrees, and a
  * `center` that `resolveCameraCenter` has not put on the map. On a map whose terrain the grammar raised, it looks at
  * the ground, at the terrain's height under the point it looks at, and sets the eye's distance from that point: `zoom`'s,
- * else that of the view that fits the terrain.
+ * else that of the view that fits the terrain. On a map whose terrain autk-map streams from tiles, it looks at the
+ * ground of the tiles loaded so far, at 0 where none has, and the camera follows the ground as they load
+ * (`followTileGround`). On a canvas with no CSS height, such as one in a hidden container, it skips `zoom` and keeps
+ * the eye's distance, as without zoom: a host calls it again once the canvas shows.
  *
  * The map adapter calls it once the map's layers are loaded and before the map's first `draw()`. A host that builds
  * its own map from a spec's `map` entry calls it at the same point, so the map looks from where the grammar's would.
@@ -532,8 +589,15 @@ function cameraRefusal(camera: CameraSpec): string | undefined {
 export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     const refused = cameraRefusal(camera);
     if(refused) throw new Error(refused);
+    if (camera.fitBounds) {
+        if (!map.layerManager.bounds) throw new Error('camera.fitBounds needs a layer with bounds.');
+        map.fitBounds();
+    }
     const center = camera.center && centerOnMap(map, camera.center);
-    if(camera.zoom === undefined && !camera.pitch && !camera.bearing && !center) return;
+    if(camera.zoom === undefined && !camera.pitch && !camera.bearing && !center) {
+        followTileGround(map);
+        return;
+    }
 
     // Turn the view around the point it looks at, `center` or else the one the view looks at now: the eye moves on a
     // sphere around that point, so the data stays in view at any pitch. `pitch` is the angle from straight down and
@@ -544,7 +608,10 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     // ground, and the eye's distance is measured from it. Without zoom, it is the height of the eye of the view this
     // turns, as on a flat map: the view that fits the layers, or the terrain, which autk-map measures from z = 0.
     const ground = groundHeight(map, x, y);
-    const distance = camera.zoom !== undefined ? 10000 / Math.pow(2, camera.zoom - 10) : Math.abs(view.getEye()[2]);
+    // On a hidden canvas `zoom` is skipped, and the eye keeps its distance as without zoom, so the run draws the map: a
+    // host turns it again once the canvas shows, as with any view of a canvas that changed size.
+    const zoomed = camera.zoom !== undefined ? zoomDistance(map, camera.zoom, x, y) : undefined;
+    const distance = zoomed ?? Math.abs(view.getEye()[2]);
     const pitch = (camera.pitch ?? 0) * Math.PI / 180;
     const bearing = (camera.bearing ?? 0) * Math.PI / 180;
     const eye = [
@@ -556,7 +623,11 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     // tilt leaves it. autk-map's pan, tilt and zoom at the cursor move along it and take it to be across the line of
     // sight; a horizontal one is not, beyond a pitch of 0. The view itself is the same either way.
     const up = [Math.cos(pitch) * Math.sin(bearing), Math.cos(pitch) * Math.cos(bearing), Math.sin(pitch)];
-    view.resetCamera(up, [x, y, ground], eye);
+    // Keep distant views and sub-unit views (including geographic workspaces) inside the clipping planes.
+    if (zoomed === undefined) view.resetCamera(up, [x, y, ground], eye);
+    else resetZoomView(view, up, [x, y, ground], eye);
+    // Terrain tiles load after this, and raise the ground under the view.
+    followTileGround(map);
 }
 
 /**
@@ -763,8 +834,22 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const elements = layerRef.osmElements === true && computeCache?.has(key) ? await osmElementsOf(context, name, key, exports) : undefined;
             const type     = drawnType(layerRef, ((elements ? undefined : computeTypes?.get(key)) ?? tableToTypeMap[name]) as LayerType | undefined, layerId);
             const getFnv   = layerRef.getFnv;
-            // A layer's own colors color the categories of a vector layer; a raster is colored by a scheme.
-            if(type === 'raster' && layerRef.colorMapCategoryColors !== undefined)
+            const rgb = layerRef.rgbBands;
+            if (rgb !== undefined) {
+                if (type !== 'raster' || !Array.isArray(rgb) || rgb.length !== 3 ||
+                    rgb.some(id => typeof id !== 'string' || !id.trim()))
+                    throw new Error(`Layer "${layerId}": rgbBands requires three named bands of a raster.`);
+                if (getFnv != null || layerRef.colorMapInterpolator != null || layerRef.colorMapRange != null ||
+                    layerRef.transferFunction != null || layerRef.normalization != null || layerRef.catchAllCategory != null ||
+                    layerRef.colorMapCenter != null || layerRef.colorMapReverse || layerRef.color != null)
+                    throw new Error(`Layer "${layerId}": rgbBands cannot be combined with scalar or single-color styling.`);
+                if (layerRef.colorMapDomain && !layerRef.colorMapCategoryColors)
+                    throw new Error(`Layer "${layerId}": RGB categories require colorMapCategoryColors.`);
+                // Without categories autk-map draws the bands as they are, a true color image with no color scale.
+                if (!layerRef.colorMapCategoryColors && (layerRef.legend === true || layerRef.isColorMap === true))
+                    throw new Error(`Layer "${layerId}": rgbBands draws the three bands as a true color image, which has no color scale, so it takes no legend and no isColorMap: true. For an image of class colors, name the classes in colorMapDomain and their colors in colorMapCategoryColors.`);
+            }
+            if(type === 'raster' && !rgb && layerRef.colorMapCategoryColors !== undefined)
                 throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
             if(type === 'raster')
                 checkRasterDomain(layerRef, layerId);
@@ -781,12 +866,20 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 ? rasterBand(data, getFnv, (message) => new Error(`Layer "${layerId}": getFnv ${message}`))
                 : '';
 
+            let rgbIds: [string, string, string] | undefined;
+            if (rgb) {
+                const resolve = (name: string) => rasterBand(data, name, message => new Error(`Layer "${layerId}": rgbBands ${message}`));
+                rgbIds = [resolve(rgb[0]), resolve(rgb[1]), resolve(rgb[2])];
+                if (new Set(rgbIds).size !== 3 || rgbIds.some(id => !bandValues(data, id)))
+                    throw new Error(`Layer "${layerId}": rgbBands requires three distinct raster bands.`);
+            }
+
             // autk-map 5 throws for a layer whose features give it nothing to draw, as for buildings without a height, and
             // makes no layer of them: the run leaves the layer out, as it did when 4.1.1 logged it and went on.
             try {
                 if(type === 'raster') {
                     setRasterOrigin(map, data);
-                    map.loadCollection(layerId, { collection: data, type: 'raster', property: band });
+                    map.loadCollection(layerId, { collection: data, type: 'raster', property: rgbIds ?? band });
                 } else {
                     // autk-map leaves out a building part without a height, unless it is told to give each a random one.
                     const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
@@ -810,11 +903,20 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(layerRef.widthBy !== undefined)
                 applyWidthBy(map, layerId, layerRef.widthBy, type, data);
+            const factor = layerRef.widthScale;
+            if (factor !== undefined) {
+                const widths = map.layerManager.searchByLayerId(layerId)?.layerRenderInfo.polylinesWidthByComponent;
+                if (type !== 'roads' || !widths)
+                    throw new Error(`Layer "${layerId}": widthScale requires a roads layer with component widths.`);
+                map.updateRenderInfo(layerId, { polylinesWidthByComponent: widths.map(w => w * factor) });
+            }
 
             // pointSize is in meters on the ground, and autk-map's in planar units, which Mercator stretches away
             // from the equator: the layer's points are sized at the middle of its extent.
             const crs = context.getWorkspaceConfiguration().crs;
-            const pointSize = planarPointSize(layerRef.pointSize, type, crs, () => extentOf(data));
+            const pointSize = layerRef.pointSizeUnits === 'planar' && type === 'points'
+                ? layerRef.pointSize
+                : planarPointSize(layerRef.pointSize, type, crs, () => extentOf(data));
             if(pointSize !== undefined)
                 map.updateRenderInfo(layerId, { pointSize });
 
@@ -885,7 +987,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     ? ColorMapInterpolator.CAT_OBSERVABLE10
                     : undefined);
             // A vector layer's own colors take the place of a scheme: autk-core colors a scale by one or the other. A
-            // raster layer is refused them above. A vector layer hands autk-map a categorical scheme, named or the
+            // scalar raster layer is refused them above. A vector layer hands autk-map a categorical scheme, named or the
             // default, as the scheme's own colors, the colors autk-core gives the scheme's categories. autk-map matches a
             // string value to the categories of colors of the layer's own as written, and draws a feature without the
             // value in invalidValueColor. Handed the scheme, it read a string that reads as a number as that number, and
@@ -912,6 +1014,11 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(domain)
                     colormapConfig.domainSpec = { type: ColorMapDomainStrategy.USER, params: domain };
                 map.updateColorMap(layerId, { colorMap: colormapConfig });
+                // An RGB layer takes no color map, so autk-map forced the isColorMap above back to false; this decode of
+                // its pixels into classes then put back the flag it had as it was made, false too. The layer holds the
+                // classes now, and is colored by them again, so its legend lists them.
+                if(rgbIds && layerRef.colorMapCategoryColors && colorsByValue(layerRef, type))
+                    map.updateRenderInfo(layerId, { isColorMap: true });
             } else if(rasterTransfer) {
                 map.updateColorMap(layerId, { colorMap: {} });
             }
@@ -942,10 +1049,20 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             if(targets && targets.map && context){
 
                 checkLayerIds(spec, index);
+                if (spec.flowData) {
+                    const ids = spec.layerRefs.map(layerIdOf);
+                    if (spec.basemap) ids.push(basemapTitleOf(spec));
+                    if (ids.some(id => id === 'flow-origins' || id === 'flow-destinations'))
+                        throw new Error('flowData reserves flow-origins and flow-destinations.');
+                }
+                if (spec.params !== undefined) checkParams(spec.params, spec.layerRefs.map(layerIdOf));
                 for(const layerRef of spec.layerRefs) {
                     checkColorMapRange(layerRef);
                     checkCategoryColors(layerRef);
                     checkPointSize(layerRef.pointSize, layerIdOf(layerRef));
+                    if (layerRef.pointSizeUnits !== undefined &&
+                        (layerRef.pointSize === undefined || !['meters', 'planar'].includes(layerRef.pointSizeUnits)))
+                        throw new Error('pointSizeUnits requires pointSize and must be meters or planar.');
                     if(layerRef.skippedComps !== undefined)
                         checkPositions(layerRef.skippedComps, 'skippedComps', layerIdOf(layerRef));
                     checkWidthBy(layerRef, layerIdOf(layerRef));
@@ -957,6 +1074,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     throw new Error(`Map ${index}: ${refusedUi}`);
                 checkLegend(spec, index);
                 // Refused before the map is made, so a refused camera leaves nothing on the page.
+                if (spec.camera?.fitBounds && spec.terrain) throw new Error('camera.fitBounds needs a flat map.');
                 const refusedCamera = spec.camera && cameraRefusal(spec.camera);
                 if(refusedCamera)
                     throw new Error(`Map ${index}: ${refusedCamera}`);
@@ -980,7 +1098,21 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const crs = context.getWorkspaceConfiguration().crs;
                 // Refused before the map is made, so a refused basemap or terrain leaves nothing on the page.
                 checkBasemapCrs(spec, crs, index);
-                const refusedTerrain = spec.terrain && (terrainCrsRefusal(crs) ?? await terrainUnitRefusal(context, spec.terrain, crs));
+                if ((spec.flowData || spec.regions?.length || spec.flows?.length) && !isSupportedCrs(crs))
+                    throw new Error('Named regions and flows need a CRS supported by autk-core.');
+                if (spec.camera?.route && (spec.terrain || !isSupportedCrs(crs)))
+                    throw new Error(`Map ${index}: camera.route needs a flat map with a CRS supported by autk-core.`);
+                let refusedTerrain = spec.terrain && terrainCrsRefusal(crs);
+                if (spec.terrain && !refusedTerrain) {
+                    if ('tileSource' in spec.terrain) {
+                        if (!isSupportedCrs(crs))
+                            refusedTerrain = 'terrain tiles need a CRS supported by autk-core.';
+                        else if (spec.terrain.tileSource !== 'awsTerrarium' || 'dataRef' in spec.terrain || 'band' in spec.terrain)
+                            refusedTerrain = 'terrain tiles require awsTerrarium without dataRef or band.';
+                    } else {
+                        refusedTerrain = await terrainUnitRefusal(context, spec.terrain, crs);
+                    }
+                }
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
                 // AutkGrammar may have let the run go while it waited.
@@ -998,18 +1130,31 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.
+                let route: ReturnType<typeof prepareRoute> | undefined;
                 let drawn: Array<{ rows: string[]; collection: FeatureCollection } | undefined>;
                 try {
                     applyMapColors(map, spec);
+                    for (const p of spec.params ?? []) if (p.target === 'style') applyParam(map, p);
 
                     await map.init();
                     drawn = await loadLayers(map, context, spec);
-                    if(spec.terrain)
+                    for (const p of spec.params ?? []) if (p.target !== 'style') applyParam(map, p);
+                    if(spec.terrain && !('tileSource' in spec.terrain))
                         await loadTerrain(map, context, spec.terrain, index);
-                    // The tiles need the map origin, which the first layer of a table sets, else the terrain.
+                    // Establish a geographic origin before the first tile request on a layerless map.
+                    if(!map.layerManager.hasOrigin && (spec.basemap || spec.terrain) && spec.camera?.center && spec.camera.zoom !== undefined)
+                        setLayerlessView(map, spec.camera.center, spec.camera.zoom);
+                    if(spec.terrain && 'tileSource' in spec.terrain) {
+                        if(!map.layerManager.hasOrigin)
+                            throw new Error(`Map ${index}: terrain tiles need a layer or a camera center and zoom.`);
+                        map.loadTerrain({ source: TERRAIN_TILE_SOURCES.awsTerrarium });
+                    }
                     if(spec.basemap)
                         loadBasemap(map, spec, index);
+                    if (spec.regions || spec.flows || spec.flowData)
+                        await loadFlows(map, context, spec, live);
                     showLegendOf(map, spec);
+                    if (spec.camera?.route) route = prepareRoute(map, spec.camera.route);
                     // The point the camera looks at, in the CRS of the map's workspace, which is current here.
                     if(spec.camera?.center)
                         await resolveCameraCenter(context, map, spec.camera.center)
@@ -1037,8 +1182,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(maps)
                     maps[index] = map;
 
-                if(spec.camera)
-                    applyCamera(map, spec.camera);
+                if (route) playRoute(map, route);
+                else if (spec.camera) applyCamera(map, spec.camera);
 
                 // A map of a run let go that was destroyed on this canvas while this one loaded unconfigured the WebGPU
                 // context the two share, and destroyUnkept configured it again only for the maps the grammar kept then.
