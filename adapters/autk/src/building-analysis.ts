@@ -103,7 +103,7 @@ function buildingSummary(map: AutkMap, id: string, buildings: FeatureCollection,
         if (clear) clear.disabled = !count;
         if (output) output.textContent = count
             ? 'Selected: ' + count + ' · With height data: ' + measured + ' (' + Math.round(100 * measured / count)
-                + '%) · Tallest: ' + (tallest ? tallest.toFixed(0) + ' m' : '—')
+                + '%) · Tallest: ' + (tallest ? tallest.toFixed(0) + ' m' : 'unknown')
                 + ' · Average display height: ' + average?.toFixed(0) + ' m'
             : 'Double-click buildings to see their heights.';
     }

@@ -2,7 +2,7 @@ import { AutkPlot, PlotEvent } from '@urban-toolkit/autk-plot';
 import type { SelectionShares } from '@urban-toolkit/autk-plot';
 
 const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00');
-const bins = ['0–5', '5–10', '10–15', '15–20', '20–25', '25–30', '30+'];
+const bins = ['0 to 5', '5 to 10', '10 to 15', '15 to 20', '20 to 25', '25 to 30', '30+'];
 
 export function tripSummary(rows: Record<string, unknown>[], draw: (indices: number[]) => void) {
     const numeric = (value: unknown) =>
@@ -12,7 +12,7 @@ export function tripSummary(rows: Record<string, unknown>[], draw: (indices: num
         const hour = numeric(c4), seconds = numeric(c5), fare = numeric(c6);
         if (!Number.isInteger(hour) || hour < 0 || hour > 23
             || !Number.isFinite(seconds) || seconds < 0 || !Number.isFinite(fare))
-            throw new Error('tripSummary expects hours 0–23, nonnegative duration seconds and numeric fares.');
+            throw new Error('tripSummary expects hours 0 to 23, nonnegative duration seconds and numeric fares.');
         return { hour, seconds, fare, bin: Math.min(6, Math.floor(seconds / 300)) };
     });
     const all = trips.map((_, i) => i);
