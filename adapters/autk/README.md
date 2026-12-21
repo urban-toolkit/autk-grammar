@@ -519,7 +519,9 @@ await grammar.tours[0]?.done;  // the tour has ended: the view is where its step
 ### `terrain`
 
 For streaming elevation, use `terrain: { tileSource: 'awsTerrarium' }` in a supported projected CRS in meters.
-A map without data layers can set its origin with a camera center and zoom. Omit `terrain` for imagery alone.
+A map without data layers can set its origin with a camera center and zoom. On a canvas with no CSS height, such as
+one in a container hidden with `display: none`, the run sets that origin and the map keeps its view, looking at the
+center: call `applyCamera` again once the canvas shows. Omit `terrain` for imagery alone.
 The run sets the `camera` before the tiles load, from the ground loaded so far: z = 0 where no tile has loaded. As the
 tiles under the point the camera looks at load, the camera rises or sinks with their ground, keeping its distance from
 it. A tour playing then starts again from its first step, from its start view raised as much, and its `done` settles

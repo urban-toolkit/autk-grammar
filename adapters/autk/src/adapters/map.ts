@@ -8,7 +8,7 @@ import { AutkMap } from '@urban-toolkit/autk-map';
 import { TILE_SOURCES, TERRAIN_TILE_SOURCES } from '@urban-toolkit/autk-map';
 import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/autk-map';
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
-import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, crsScaleAt, EARTH_RADIUS, isSupportedCrs, valueAtPath } from '@urban-toolkit/autk-core';
+import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, crsScaleAt, EARTH_RADIUS, isSupportedCrs, lonLatToCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
@@ -527,15 +527,41 @@ function cameraRefusal(camera: CameraSpec): string | undefined {
 }
 
 /**
+ * The height of a map's canvas in CSS pixels, which gives a zoom level its scale, or `undefined` on a canvas with no CSS
+ * height, such as one in a container hidden with `display: none`: a zoom has no scale there, and autk-map's `setView`
+ * throws "View requires a nonempty viewport." Neither the canvas's `height` attribute, in device pixels, nor the
+ * renderer's size, at least 1 CSS pixel, stands in for it. Every view the adapter sets from a zoom reads the height
+ * here, `zoomDistance` and `setLayerlessView`, so each keeps the map's view on a hidden canvas, and a host sets the
+ * camera again once the canvas shows.
+ */
+function zoomScaleHeight(map: AutkMap): number | undefined {
+    const height = map.canvas.clientHeight;
+    return height > 0 ? height : undefined;
+}
+
+/**
+ * Puts the origin of a map without layers at `center`, `[longitude, latitude]`, where autk-map places its tiles from,
+ * and looks at it from the distance of `zoom`, with autk-map's `setView`. On a canvas without a zoom scale (see
+ * `zoomScaleHeight`) it puts the origin there alone, as `setView` does, and the map keeps its view, looking at the
+ * center: `applyCamera`, which the run calls next, skips the zoom there too.
+ */
+function setLayerlessView(map: AutkMap, [longitude, latitude]: [number, number], zoom: number): void {
+    if (zoomScaleHeight(map) !== undefined) {
+        map.setView({ center: { longitude, latitude }, zoom });
+        return;
+    }
+    const [x, y] = lonLatToCrs(map.workspaceCrs, longitude, latitude);
+    map.layerManager.initializeOrigin({ type: 'FeatureCollection', features: [], bbox: [x, y, x, y] });
+}
+
+/**
  * Match AutkMap.setView's 256 CSS pixel tiles. Its initialTileView helper is private, and calling setView
  * would reset the camera and require a geographic center even when the target comes from fitBounds.
- * `undefined` on a canvas with no CSS height, such as one in a container hidden with `display: none`: the zoom has no
- * scale there. Neither the canvas's `height` attribute, in device pixels, nor the renderer's size, at least 1 CSS pixel,
- * stands in for it.
+ * `undefined` on a canvas without a zoom scale (see `zoomScaleHeight`).
  */
 function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number | undefined {
-    const height = map.canvas.clientHeight;
-    if (!(height > 0)) return undefined;
+    const height = zoomScaleHeight(map);
+    if (height === undefined) return undefined;
     const crs = map.workspaceCrs;
     let worldWidth = 2 * Math.PI * EARTH_RADIUS;
     if (crs === 'EPSG:4326') worldWidth = 360;
@@ -1116,10 +1142,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     if(spec.terrain && !('tileSource' in spec.terrain))
                         await loadTerrain(map, context, spec.terrain, index);
                     // Establish a geographic origin before the first tile request on a layerless map.
-                    if(!map.layerManager.hasOrigin && (spec.basemap || spec.terrain) && spec.camera?.center && spec.camera.zoom !== undefined) {
-                        const [longitude, latitude] = spec.camera.center;
-                        map.setView({ center: { longitude, latitude }, zoom: spec.camera.zoom });
-                    }
+                    if(!map.layerManager.hasOrigin && (spec.basemap || spec.terrain) && spec.camera?.center && spec.camera.zoom !== undefined)
+                        setLayerlessView(map, spec.camera.center, spec.camera.zoom);
                     if(spec.terrain && 'tileSource' in spec.terrain) {
                         if(!map.layerManager.hasOrigin)
                             throw new Error(`Map ${index}: terrain tiles need a layer or a camera center and zoom.`);

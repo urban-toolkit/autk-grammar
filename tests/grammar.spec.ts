@@ -4532,6 +4532,48 @@ test('skips camera.zoom on a hidden canvas, which frames as a visible one once s
     expectView(await view(), visible, 'shown and turned again');
 });
 
+test('keeps the view of a map without layers on a hidden canvas, which its center and zoom frame once shown and turned again', async ({ page }) => {
+    await page.route('https://tiles.example.test/**', route => route.fulfill({
+        contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tileOf([255, 0, 255]),
+    }));
+    const basemap = { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } };
+    const center: [number, number] = [-43.1, -22.9];
+    const spec = (zoom: number): UrbanSpec => ({ map: { layerRefs: [], camera: { center, zoom }, basemap } });
+    const view = () => page.evaluate(() => {
+        const { camera } = window.grammar.maps[0];
+        return { ...window.cameraView('map0'), near: camera.getNear(), far: camera.getFar() };
+    });
+    type View = Awaited<ReturnType<typeof view>>;
+    const expectView = (actual: View, expected: View, name: string) => {
+        for (const key of ['eye', 'lookAt', 'up', 'origin'] as const)
+            actual[key].forEach((value, i) => expect(value, `${name}: ${key}[${i}]`).toBeCloseTo(expected[key][i], 3));
+        expect(actual.near / expected.near, `${name}: near`).toBeCloseTo(1, 5);
+        expect(actual.far / expected.far, `${name}: far`).toBeCloseTo(1, 5);
+    };
+    await runSpec(page, spec(13));
+    const visible = await view();
+
+    // In a container hidden with display: none the canvas has no CSS height, and so the zoom no scale. The run puts the
+    // map's origin, which the basemap's tiles are placed from, at the center, as on the visible canvas, and the map keeps
+    // its view, looking straight down at the center at any zoom: autk-map's setView refused the run with "View requires
+    // a nonempty viewport."
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = 'none'; });
+    await runSpec(page, spec(13));
+    expect(await page.evaluate(() => window.grammar.maps[0].canvas.clientHeight)).toBe(0);
+    const hidden = await view();
+    for (const key of ['origin', 'lookAt'] as const)
+        hidden[key].forEach((value, i) => expect(value, `hidden: ${key}[${i}]`).toBeCloseTo(visible[key][i], 3));
+    [0, 1].forEach((i) => expect(hidden.eye[i], `hidden: eye[${i}]`).toBeCloseTo(hidden.lookAt[i], 3));
+    expect(hidden.eye[2]).toBeGreaterThan(hidden.lookAt[2]);
+    await runSpec(page, spec(15));
+    expectView(await view(), hidden, 'hidden at another zoom');
+
+    // Once the container shows, the host turns the map again, and the center and zoom frame it as on the visible canvas.
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = ''; });
+    await page.evaluate((center) => window.turnCamera('map0', { center, zoom: 13 }), center);
+    expectView(await view(), visible, 'shown and turned again');
+});
+
 test('turns the camera around the point it looks at', async ({ page }) => {
     const spec = (camera?: object): UrbanSpec => ({
         data: [{ type: 'geojson', geojsonFileUrl: '/data/mnt_neighs.geojson', outputTableName: 'n' }],
