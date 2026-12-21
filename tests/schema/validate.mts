@@ -652,6 +652,38 @@ const newKeys: Array<[string, string[]]> = [
     ['SourcePhase', ['']],
     ...['OsmDataSourceSpec', 'CsvDataSourceSpec', 'JsonDataSourceSpec', 'CustomDataSourceSpec', 'GeoTiffDataSourceSpec', 'HeatmapSourceSpec',
         'JoinSourceSpec', 'SqlSourceSpec', 'UpdateSourceSpec', 'DropSourceSpec'].map((definition): [string, string[]] => [definition, ['after']]),
+    ['UrbanSpec', [
+        'map.camera.fitBounds', 'map.camera.route', 'map.terrain.tileSource', 'map.showUi.selection', 'map.params',
+        'map.regions', 'map.flows', 'map.flowData', 'map.buildingAnalysis', 'links.action',
+        'plot.series', 'plot.scales', 'plot.scales.x', 'plot.scales.y', 'plot.scales.dimensions', 'plot.scales.x.domain',
+        'plot.filter', 'plot.topK', 'plot.topK.k', 'plot.topK.others', 'plot.annotations',
+    ]],
+    ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
+    ['TerrainTileSpec', ['', 'tileSource']],
+    ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],
+    ['HeatmapSourceSpec', ['smoothingSigma']],
+    ['MapParam', ['', 'name', 'target', 'layer', 'value']],
+    ['NamedRegionSpec', ['', 'name', 'color', 'ring']],
+    ['NamedFlowSpec', ['', 'name', 'color', 'from', 'to', 'a', 'b']],
+    ['FlowDataSpec', [
+        '', 'dataRef', 'origin', 'destination', 'limit',
+        'tripSummary', 'tripSummary.hour', 'tripSummary.durationSeconds', 'tripSummary.fareUsd',
+    ]],
+    ['BuildingAnalysisSpec', ['', 'type', 'buildings', 'parks', 'water']],
+    ['PlotFilter', ['', 'attribute', 'op', 'value']],
+    ['PlotAnnotation', ['', 'id', 'label', 'color', 'type', 'x', 'y', 'fit', 'series']],
+    ['TablePlotSpec', ['columnFormats']],
+    ['BubblePlotSpec', ['', 'mark', 'axis']],
+    ['DensityPlotSpec', [
+        '', 'mark', 'axis', 'transform', 'transform.preset', 'transform.options', 'transform.options.bandwidth',
+        'transform.options.points',
+    ]],
+    ['SlicePlotSpec', [
+        '', 'mark', 'axis', 'transform', 'transform.preset', 'transform.options', 'transform.options.reducer',
+        'transform.options.value',
+    ]],
+    ['BoxPlotSpec', ['', 'mark', 'axis', 'transform']],
+    ['HexbinPlotSpec', ['', 'mark', 'axis', 'transform']],
 ];
 for (const [definition, paths] of newKeys) {
     for (const path of paths) {
