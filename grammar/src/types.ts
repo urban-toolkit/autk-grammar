@@ -724,7 +724,9 @@ export type MapLayerSpec = {
     getFnv?: string,
     /**
      * Three raster bands in red, green, blue order, by ID or label. Replaces getFnv.
-     * For class images, pair colorMapDomain with colorMapCategoryColors to decode the original pixels.
+     * For class images, pair colorMapDomain with colorMapCategoryColors to decode the original pixels: the layer then
+     * draws each class in its color, and its legend lists the classes. Without them the layer is a true color image,
+     * which has no color scale, so a run refuses `legend` and `isColorMap: true` on it.
      * @uniqueItems true
      */
     rgbBands?: [string, string, string],

@@ -2825,6 +2825,56 @@ test('refuses colorMapCenter and colorMapReverse with colorMapDomain on a raster
     }
 });
 
+// An image of class colors, as a map of sidewalks comes: two cells across and two down over `area`, red where the column
+// and the row from the south are the same and blue elsewhere, in an RGB GeoTIFF the test makes.
+const classImage: DataSourceSpec = {
+    type: 'geotiff', outputTableName: 'classes',
+    geotiffFileUrl: rgbGeotiffUrl(2, 2, [-74.0, 40.735, -73.96, 40.775], (column, row) => (column === row ? [255, 0, 0] : [0, 0, 255])),
+};
+
+test('draws the classes of an RGB image of class colors in their colors, and lists them in the legend', async ({ page }) => {
+    const layer: MapLayerSpec = {
+        dataRef: 'classes', rgbBands: ['band_1', 'band_2', 'band_3'],
+        colorMapDomain: ['sidewalk', 'road'], colorMapCategoryColors: ['#ff0000', '#0000ff'],
+    };
+    for (const legend of [undefined, true]) {
+        await runSpec(page, { data: [classImage], map: { layerRefs: [{ ...layer, ...(legend && { legend }) }] } });
+        // autk-map decodes each cell's color into its class, the first of colorMapDomain for red, and draws the class in
+        // its color. autk-db lays out the bands from the south, so the cells run red, blue, blue, red.
+        const cells = await page.evaluate(() => window.rasterCells('map0', 'classes'));
+        expect(cells.values, `codes, legend ${legend}`).toEqual([0, 1, 1, 0]);
+        expect(cells.rgba, `colors, legend ${legend}`).toEqual([[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255], [255, 0, 0, 255]].flat());
+        // The layer is colored by its classes, which the legend lists. The decode put back the flag the image was made
+        // with, false: with legend: true the run failed, saying the layer was drawn in one color, and without it the
+        // legend did not show.
+        expect((await layerById(page)).classes, `layer, legend ${legend}`)
+            .toMatchObject({ isColorMap: true, domain: ['sidewalk', 'road'], labels: ['sidewalk', 'road'] });
+        expect(await page.evaluate(() => window.legend()), `legend ${legend}`).toEqual({ title: 'classes', labels: ['sidewalk', 'road'], visible: true });
+    }
+});
+
+test('draws an RGB image in true color, red, green and blue from the bands rgbBands names, and refuses a legend on it', async ({ page }) => {
+    // Four cells of bytes, west to east and then south to north, none at 0 or 255.
+    const pixels = [[200, 30, 10], [40, 220, 60], [90, 120, 240], [10, 20, 30]];
+    const image: DataSourceSpec = {
+        type: 'geotiff', outputTableName: 'image',
+        geotiffFileUrl: rgbGeotiffUrl(2, 2, [-74.0, 40.735, -73.96, 40.775], (column, row) => pixels[row * 2 + column]),
+    };
+    const spec = (options: Partial<MapLayerSpec>): UrbanSpec =>
+        ({ data: [image], map: { layerRefs: [{ dataRef: 'image', rgbBands: ['band_3', 'band_1', 'band_2'], ...options }] } });
+    await runSpec(page, spec({}));
+    // Red comes from the third band, green from the first and blue from the second, each byte drawn as it is, opaque:
+    // bytes take no stretch, though no cell reaches 0 or 255.
+    const cells = await page.evaluate(() => window.rasterCells('map0', 'image'));
+    expect(cells.rgba.map((value) => Math.round(value))).toEqual(pixels.flatMap(([red, green, blue]) => [blue, red, green, 255]));
+    expect((await layerById(page)).image.isColorMap).toBe(false);
+    // A true color image has no color scale to show. The run refused legend: true saying the layer was drawn in one
+    // color, and took isColorMap: true, which autk-map turned off without a word.
+    const refusal = 'Layer "image": rgbBands draws the three bands as a true color image, which has no color scale, so it takes no legend and no isColorMap: true.';
+    for (const options of [{ legend: true }, { isColorMap: true }])
+        await expect(runSpec(page, spec(options)), JSON.stringify(options)).rejects.toThrow(refusal);
+});
+
 // Raster layers: the gallery's 30 x 30 noise heatmap, drawn over its neighborhoods.
 const scheme = (name: string) => name as unknown as ColorMapInterpolator;
 function heatmapWith(options: Partial<MapLayerSpec>): UrbanSpec {
@@ -4819,6 +4869,58 @@ function geotiffUrl(columns: number, rows: number, [west, south, east, north]: n
     for (let row = 0; row < rows; row++) {
         for (let column = 0; column < columns; column++)
             view.setFloat32(cells + 4 * (row * columns + column), valueAt(column, rows - 1 - row), true);
+    }
+    return `data:image/tiff;base64,${Buffer.from(view.buffer).toString('base64')}`;
+}
+
+/**
+ * An RGB GeoTIFF made by the test, as a data URL a geotiff source loads: three bands of bytes, red, green and blue,
+ * `columns` cells across and `rows` down over `[west, south, east, north]` in degrees, each cell's three bytes
+ * `rgbAt(column, row)` with its row counted from the south, as autk-db lays out a raster's bands. Uncompressed, in one
+ * strip with each cell's bytes together, placed by its pixel scale and its tie point, and with no nodata value.
+ */
+function rgbGeotiffUrl(columns: number, rows: number, [west, south, east, north]: number[], rgbAt: (column: number, row: number) => number[]): string {
+    const [SHORT, LONG, DOUBLE] = [3, 4, 12];
+    const size: Record<number, number> = { [SHORT]: 2, [LONG]: 4, [DOUBLE]: 8 };
+    const entries: Array<[tag: number, type: number, values: number[]]> = [
+        [256, LONG, [columns]], [257, LONG, [rows]], [258, SHORT, [8, 8, 8]], [259, SHORT, [1]], [262, SHORT, [2]],
+        [273, LONG, [0]], [277, SHORT, [3]], [278, LONG, [rows]], [279, LONG, [columns * rows * 3]], [284, SHORT, [1]],
+        [33550, DOUBLE, [(east - west) / columns, (north - south) / rows, 0]], [33922, DOUBLE, [0, 0, 0, west, north, 0]],
+    ];
+    // An entry holds values of up to 4 bytes itself, and points to longer ones, which follow the directory.
+    const inline = ([, type, values]: [number, number, number[]]) => size[type] * values.length <= 4;
+    const align = (offset: number) => Math.ceil(offset / 8) * 8;
+    let extra = align(8 + 2 + entries.length * 12 + 4);
+    const cells = entries.reduce((offset, entry) => (inline(entry) ? offset : align(offset + size[entry[1]] * entry[2].length)), extra);
+    entries[5][2] = [cells];
+    const view = new DataView(new ArrayBuffer(cells + columns * rows * 3));
+    const write = (at: number, type: number, value: number) => {
+        if (type === SHORT) view.setUint16(at, value, true);
+        else if (type === LONG) view.setUint32(at, value, true);
+        else view.setFloat64(at, value, true);
+    };
+    view.setUint16(0, 0x4949, true);
+    view.setUint16(2, 42, true);
+    view.setUint32(4, 8, true);
+    view.setUint16(8, entries.length, true);
+    entries.forEach((entry, i) => {
+        const [tag, type, values] = entry;
+        const at = 10 + i * 12;
+        view.setUint16(at, tag, true);
+        view.setUint16(at + 2, type, true);
+        view.setUint32(at + 4, values.length, true);
+        if (inline(entry)) values.forEach((value, k) => write(at + 8 + size[type] * k, type, value));
+        else {
+            view.setUint32(at + 8, extra, true);
+            values.forEach((value, k) => write(extra + size[type] * k, type, value));
+            extra = align(extra + size[type] * values.length);
+        }
+    });
+    view.setUint32(10 + entries.length * 12, 0, true);
+    // A GeoTIFF's rows run from the north.
+    for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++)
+            rgbAt(column, rows - 1 - row).forEach((value, band) => view.setUint8(cells + 3 * (row * columns + column) + band, value));
     }
     return `data:image/tiff;base64,${Buffer.from(view.buffer).toString('base64')}`;
 }

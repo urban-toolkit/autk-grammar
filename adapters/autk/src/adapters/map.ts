@@ -812,6 +812,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     throw new Error(`Layer "${layerId}": rgbBands cannot be combined with scalar or single-color styling.`);
                 if (layerRef.colorMapDomain && !layerRef.colorMapCategoryColors)
                     throw new Error(`Layer "${layerId}": RGB categories require colorMapCategoryColors.`);
+                // Without categories autk-map draws the bands as they are, a true color image with no color scale.
+                if (!layerRef.colorMapCategoryColors && (layerRef.legend === true || layerRef.isColorMap === true))
+                    throw new Error(`Layer "${layerId}": rgbBands draws the three bands as a true color image, which has no color scale, so it takes no legend and no isColorMap: true. For an image of class colors, name the classes in colorMapDomain and their colors in colorMapCategoryColors.`);
             }
             if(type === 'raster' && !rgb && layerRef.colorMapCategoryColors !== undefined)
                 throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
@@ -978,6 +981,11 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(domain)
                     colormapConfig.domainSpec = { type: ColorMapDomainStrategy.USER, params: domain };
                 map.updateColorMap(layerId, { colorMap: colormapConfig });
+                // An RGB layer takes no color map, so autk-map forced the isColorMap above back to false; this decode of
+                // its pixels into classes then put back the flag it had as it was made, false too. The layer holds the
+                // classes now, and is colored by them again, so its legend lists them.
+                if(rgbIds && layerRef.colorMapCategoryColors && colorsByValue(layerRef, type))
+                    map.updateRenderInfo(layerId, { isColorMap: true });
             } else if(rasterTransfer) {
                 map.updateColorMap(layerId, { colorMap: {} });
             }
