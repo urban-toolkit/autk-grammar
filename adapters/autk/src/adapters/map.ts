@@ -18,7 +18,7 @@ import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { applyParam, checkParams } from '../params';
 import { prepareRoute, routeRefusal } from '../route';
-import { playRoute, centerOnMap, centerRefusal, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, transformPoint } from '../camera';
+import { playRoute, centerOnMap, centerRefusal, followTileGround, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, transformPoint } from '../camera';
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
 export function layerIdOf(layerRef: MapLayerSpec): string {
@@ -552,8 +552,10 @@ function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number 
  * so the map redraws without a request. It refuses a pitch that is not at least 0 and less than 90 degrees, and a
  * `center` that `resolveCameraCenter` has not put on the map. On a map whose terrain the grammar raised, it looks at
  * the ground, at the terrain's height under the point it looks at, and sets the eye's distance from that point: `zoom`'s,
- * else that of the view that fits the terrain. On a canvas with no CSS height, such as one in a hidden container, it
- * skips `zoom` and keeps the eye's distance, as without zoom: a host calls it again once the canvas shows.
+ * else that of the view that fits the terrain. On a map whose terrain autk-map streams from tiles, it looks at the
+ * ground of the tiles loaded so far, at 0 where none has, and the camera follows the ground as they load
+ * (`followTileGround`). On a canvas with no CSS height, such as one in a hidden container, it skips `zoom` and keeps
+ * the eye's distance, as without zoom: a host calls it again once the canvas shows.
  *
  * The map adapter calls it once the map's layers are loaded and before the map's first `draw()`. A host that builds
  * its own map from a spec's `map` entry calls it at the same point, so the map looks from where the grammar's would.
@@ -566,7 +568,10 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
         map.fitBounds();
     }
     const center = camera.center && centerOnMap(map, camera.center);
-    if(camera.zoom === undefined && !camera.pitch && !camera.bearing && !center) return;
+    if(camera.zoom === undefined && !camera.pitch && !camera.bearing && !center) {
+        followTileGround(map);
+        return;
+    }
 
     // Turn the view around the point it looks at, `center` or else the one the view looks at now: the eye moves on a
     // sphere around that point, so the data stays in view at any pitch. `pitch` is the angle from straight down and
@@ -595,6 +600,8 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     // Keep distant views and sub-unit views (including geographic workspaces) inside the clipping planes.
     if (zoomed === undefined) view.resetCamera(up, [x, y, ground], eye);
     else resetZoomView(view, up, [x, y, ground], eye);
+    // Terrain tiles load after this, and raise the ground under the view.
+    followTileGround(map);
 }
 
 /**

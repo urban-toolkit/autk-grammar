@@ -920,6 +920,57 @@ test('loads imagery and streaming terrain without a data table', async ({ page }
     }
 });
 
+test('measures the camera from the ground of terrain tiles as they load, and plays a tour again from that ground', async ({ page }) => {
+    // Terrarium tiles give red * 256 + green + blue / 256 - 32768 meters: [136, 192, 0] is 2240 m, about Mexico City's.
+    // The route holds the tiles until `gate` settles, so a tour can start before they load.
+    let gate = Promise.resolve();
+    await page.route('https://s3.amazonaws.com/elevation-tiles-prod/terrarium/**', async (route) => {
+        await gate;
+        // A tile the map of a run let go asked for is no longer wanted.
+        await route.fulfill({ contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: tileOf([136, 192, 0]) }).catch(() => {});
+    });
+    const center: [number, number] = [-99.13, 19.43];
+    const spec = (camera: CameraSpec): UrbanSpec => ({ map: { layerRefs: [], camera, terrain: { tileSource: 'awsTerrarium' } } });
+    const lookedAt = () => page.evaluate(() => window.cameraView('map0').lookAt[2]);
+    const distanceOf = (view: CameraView) => Math.hypot(...view.eye.map((value, i) => value - view.lookAt[i]));
+    for (const camera of [{ center, zoom: 16 }, { center, zoom: 15, pitch: 60 }]) {
+        await runSpec(page, spec(camera));
+        // Once the tiles under the point the camera looks at load, it looks at their ground, and the eye stands the zoom's
+        // distance from it, above the ground. The camera looked at z = 0, and so the eye stood about 1.7 km high, under
+        // the ground the tiles raise.
+        await expect.poll(lookedAt, JSON.stringify(camera)).toBeCloseTo(2240, 1);
+        const view = await page.evaluate(() => window.cameraView('map0'));
+        const distance = await mercatorDistance(page, camera.zoom);
+        const pitch = (camera.pitch ?? 0) * Math.PI / 180;
+        expect(distanceOf(view) / distance, JSON.stringify(camera)).toBeCloseTo(1, 4);
+        expect(view.eye[2] - view.lookAt[2], JSON.stringify(camera)).toBeCloseTo(distance * Math.cos(pitch), 1);
+        expect(view.eye[2], JSON.stringify(camera)).toBeGreaterThan(2240 + 800);
+    }
+
+    // A tour that starts before the tiles load turns the view around z = 0, so its zoom took the eye under the ground. Once
+    // the tiles a second later give the ground, the tour plays again from its start, raised to that ground: the same
+    // tour, whose done settles once that play ends, 7 seconds in rather than 6.
+    let open = () => {};
+    gate = new Promise<void>((resolve) => { open = resolve; });
+    await runSpec(page, spec({ center, zoom: 15, motion: [{ type: 'zoom', amount: 1, seconds: 6 }] }));
+    const started = await page.evaluate(() => {
+        window.tour = window.grammar.tours[0];
+        return performance.now();
+    });
+    await page.waitForTimeout(1000);
+    open();
+    const ended = await page.evaluate(async (since) => {
+        const tour = window.grammar.tours[0];
+        await tour?.done;
+        return { same: tour !== undefined && tour === window.tour, elapsed: performance.now() - since };
+    }, started);
+    expect(ended.same, 'grammar.tours holds the tour the run played').toBe(true);
+    expect(ended.elapsed, 'the tour played again once the tiles loaded').toBeGreaterThan(6500);
+    const view = await page.evaluate(() => window.cameraView('map0'));
+    expect(view.lookAt[2]).toBeCloseTo(2240, 1);
+    expect(distanceOf(view) / await mercatorDistance(page, 16)).toBeCloseTo(1, 4);
+});
+
 test('refuses a basemap without an origin, and drapes one over a terrain without a layer', async ({ page }) => {
     // The tiles come from a route, not the network. autk-map fetches tiles in CORS mode.
     const tile = tileOf([255, 0, 255]);

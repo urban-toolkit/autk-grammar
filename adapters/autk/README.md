@@ -520,6 +520,11 @@ await grammar.tours[0]?.done;  // the tour has ended: the view is where its step
 
 For streaming elevation, use `terrain: { tileSource: 'awsTerrarium' }` in a supported projected CRS in meters.
 A map without data layers can set its origin with a camera center and zoom. Omit `terrain` for imagery alone.
+The run sets the `camera` before the tiles load, from the ground loaded so far: z = 0 where no tile has loaded. As the
+tiles under the point the camera looks at load, the camera rises or sinks with their ground, keeping its distance from
+it. A tour playing then starts again from its first step, from its start view raised as much, and its `done` settles
+once that play ends. The camera stops following the ground once the tiles have loaded, or when the user drags, scrolls
+or presses a key on the map.
 
 ```ts
 map: { layerRefs: [], camera: { center: [-43.1, -22.9], zoom: 13 },
@@ -537,7 +542,7 @@ A map's `terrain` raises its ground to the heights a raster band gives, through 
 
 A run refuses a `dataRef` that names no raster table of the map's workspace, and a `band` that names none of the bands of a raster of several. Before it makes the map, it also refuses a terrain in a workspace whose CRS autk-map knows but is not projected in meters, such as `EPSG:4326`'s degrees: autk-map raises a terrain only in a projected CRS, and turns the band's heights from meters into the CRS's unit, where the camera reads them as the band gives them. In a workspace whose CRS autk-map does not know, such as `EPSG:2263` (see [`workspaces`](#workspaces-1)), the map is made in `EPSG:3395`, and the ground takes the band's heights as they are, in the workspace's units: feet in `EPSG:2263`. A run refuses such a CRS too, before it makes the map, when it is not projected, such as `EPSG:4258`'s degrees, where the heights would rise as degrees: it measures the workspace's unit at the middle of the raster with autk-db's transform, and refuses a unit that spans more than 1000 m on the ground, an angle.
 
-On a map with a terrain, the `camera` looks at the ground: the point it looks at lies at the terrain's height there, and `zoom` sets the eye's distance from that point, so the eye stays above ground high above z = 0. Without `zoom`, the eye keeps the distance of the view that fits the terrain. Each step of a camera tour turns the view around the ground its line of sight meets as the step starts; when it meets none, as with the eye under the ground, around the point the camera looks at. `applyCamera` and `playCameraMotion` measure from the terrain of a map the grammar drew; on a map whose terrain a host raised itself, they measure from z = 0.
+On a map with a terrain, the `camera` looks at the ground: the point it looks at lies at the terrain's height there, and `zoom` sets the eye's distance from that point, so the eye stays above ground high above z = 0. Without `zoom`, the eye keeps the distance of the view that fits the terrain. Each step of a camera tour turns the view around the ground its line of sight meets as the step starts; when it meets none, as with the eye under the ground, around the point the camera looks at. `applyCamera` and `playCameraMotion` measure from the raster terrain of a map the grammar drew, and from the terrain tiles of any map; on a map whose raster terrain a host raised itself, they measure from z = 0.
 
 ```ts
 data: [
