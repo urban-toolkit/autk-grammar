@@ -3351,9 +3351,7 @@ test('draws the windows of a building-windows render pass as points', async ({ p
 
 test("places buildings' windows in a table of their own, the points a building-windows render pass renders from", async ({ page }) => {
     const { tables } = await runSpec(page, {
-        // Rendering three views per window on two floors across the full BOX can lose the
-        // WebGPU device on Apple Metal. Keep several buildings near the stock exchange.
-        ...boxSpec({ bbox: [-74.0125, 40.7055, -74.0095, 40.7078] }),
+        ...boxSpec({ bbox: BOX }),
         compute: [
             { type: 'windows', dataRef: 'box_buildings', floors: 2, outputTableName: 'windows' },
             {
