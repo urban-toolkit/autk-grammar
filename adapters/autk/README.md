@@ -444,7 +444,7 @@ A map's `camera` moves its view from the one that fits its layers:
 
 | Option | Effect |
 |---|---|
-| `zoom` | Web Mercator zoom from 0 to 30, including fractional levels, as in `AutkMap.setView`. Each level doubles the scale. The distance depends on the workspace CRS, canvas height in CSS pixels and vertical field of view. Omit to keep the fitted distance. |
+| `zoom` | Web Mercator zoom from 0 to 30, including fractional levels, as in `AutkMap.setView`. Each level doubles the scale. The distance depends on the workspace CRS, canvas height in CSS pixels and vertical field of view. Omit to keep the fitted distance. A canvas with no CSS height, such as one in a container hidden with `display: none`, also keeps the fitted distance: call `applyCamera` again once it shows. |
 | `pitch` | The tilt from straight down, in degrees, at least 0 and less than 90. At 90 the eye would sit on the ground, edge-on to the flat layers, and the map could not pan, so a run refuses it. |
 | `bearing` | The compass heading the view faces, clockwise from north, from 0 to 360 degrees. |
 | `center` | The point the view looks at, `[longitude, latitude]` in degrees (see [`camera.center`](#cameracenter)). |

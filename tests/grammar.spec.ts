@@ -4401,6 +4401,38 @@ test('camera zoom matches AutkMap.setView across viewport heights and coordinate
     await expect(page.evaluate(() => window.turnCamera('map0', { zoom: 31 }))).rejects.toThrow('camera.zoom');
 });
 
+test('skips camera.zoom on a hidden canvas, which frames as a visible one once shown and turned again', async ({ page }) => {
+    const spec: UrbanSpec = { data: [area, zones], map: { camera: { zoom: 17 }, layerRefs: [{ dataRef: 'zones' }] } };
+    const view = () => page.evaluate(() => {
+        const { camera } = window.grammar.maps[0];
+        return { ...window.cameraView('map0'), near: camera.getNear(), far: camera.getFar() };
+    });
+    type View = Awaited<ReturnType<typeof view>>;
+    const expectView = (actual: View, expected: View, name: string) => {
+        for (const key of ['eye', 'lookAt', 'up'] as const)
+            actual[key].forEach((value, i) => expect(value, `${name}: ${key}[${i}]`).toBeCloseTo(expected[key][i], 3));
+        expect(actual.near / expected.near, `${name}: near`).toBeCloseTo(1, 5);
+        expect(actual.far / expected.far, `${name}: far`).toBeCloseTo(1, 5);
+    };
+    await runSpec(page, spec);
+    const visible = await view();
+
+    // A host can run a spec in a container hidden with display: none, as Curio does for a collapsed node, where the
+    // canvas has no CSS height and so the zoom no scale. The run draws the map, which keeps the view that fits its
+    // layers, as a camera without zoom does; it was refused with "camera.zoom requires a nonempty viewport."
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = 'none'; });
+    await runSpec(page, { ...spec, map: { layerRefs: [{ dataRef: 'zones' }] } });
+    const fitted = await view();
+    await runSpec(page, spec);
+    expect(await page.evaluate(() => window.grammar.maps[0].canvas.clientHeight)).toBe(0);
+    expectView(await view(), fitted, 'hidden');
+
+    // Once the container shows, the host turns the map again, and the zoom frames it as on the visible canvas.
+    await page.evaluate(() => { document.getElementById('stage')!.style.display = ''; });
+    await page.evaluate(() => window.turnCamera('map0', { zoom: 17 }));
+    expectView(await view(), visible, 'shown and turned again');
+});
+
 test('turns the camera around the point it looks at', async ({ page }) => {
     const spec = (camera?: object): UrbanSpec => ({
         data: [{ type: 'geojson', geojsonFileUrl: '/data/mnt_neighs.geojson', outputTableName: 'n' }],

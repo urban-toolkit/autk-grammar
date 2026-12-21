@@ -529,10 +529,13 @@ function cameraRefusal(camera: CameraSpec): string | undefined {
 /**
  * Match AutkMap.setView's 256 CSS pixel tiles. Its initialTileView helper is private, and calling setView
  * would reset the camera and require a geographic center even when the target comes from fitBounds.
+ * `undefined` on a canvas with no CSS height, such as one in a container hidden with `display: none`: the zoom has no
+ * scale there. Neither the canvas's `height` attribute, in device pixels, nor the renderer's size, at least 1 CSS pixel,
+ * stands in for it.
  */
-function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number {
+function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number | undefined {
     const height = map.canvas.clientHeight;
-    if (!(height > 0)) throw new Error('camera.zoom requires a nonempty viewport.');
+    if (!(height > 0)) return undefined;
     const crs = map.workspaceCrs;
     let worldWidth = 2 * Math.PI * EARTH_RADIUS;
     if (crs === 'EPSG:4326') worldWidth = 360;
@@ -549,7 +552,8 @@ function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number 
  * so the map redraws without a request. It refuses a pitch that is not at least 0 and less than 90 degrees, and a
  * `center` that `resolveCameraCenter` has not put on the map. On a map whose terrain the grammar raised, it looks at
  * the ground, at the terrain's height under the point it looks at, and sets the eye's distance from that point: `zoom`'s,
- * else that of the view that fits the terrain.
+ * else that of the view that fits the terrain. On a canvas with no CSS height, such as one in a hidden container, it
+ * skips `zoom` and keeps the eye's distance, as without zoom: a host calls it again once the canvas shows.
  *
  * The map adapter calls it once the map's layers are loaded and before the map's first `draw()`. A host that builds
  * its own map from a spec's `map` entry calls it at the same point, so the map looks from where the grammar's would.
@@ -573,7 +577,10 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     // ground, and the eye's distance is measured from it. Without zoom, it is the height of the eye of the view this
     // turns, as on a flat map: the view that fits the layers, or the terrain, which autk-map measures from z = 0.
     const ground = groundHeight(map, x, y);
-    const distance = camera.zoom !== undefined ? zoomDistance(map, camera.zoom, x, y) : Math.abs(view.getEye()[2]);
+    // On a hidden canvas `zoom` is skipped, and the eye keeps its distance as without zoom, so the run draws the map: a
+    // host turns it again once the canvas shows, as with any view of a canvas that changed size.
+    const zoomed = camera.zoom !== undefined ? zoomDistance(map, camera.zoom, x, y) : undefined;
+    const distance = zoomed ?? Math.abs(view.getEye()[2]);
     const pitch = (camera.pitch ?? 0) * Math.PI / 180;
     const bearing = (camera.bearing ?? 0) * Math.PI / 180;
     const eye = [
@@ -586,7 +593,7 @@ export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     // sight; a horizontal one is not, beyond a pitch of 0. The view itself is the same either way.
     const up = [Math.cos(pitch) * Math.sin(bearing), Math.cos(pitch) * Math.cos(bearing), Math.sin(pitch)];
     // Keep distant views and sub-unit views (including geographic workspaces) inside the clipping planes.
-    if (camera.zoom === undefined) view.resetCamera(up, [x, y, ground], eye);
+    if (zoomed === undefined) view.resetCamera(up, [x, y, ground], eye);
     else resetZoomView(view, up, [x, y, ground], eye);
 }
 
