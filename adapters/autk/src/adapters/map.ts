@@ -117,7 +117,7 @@ function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
         throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!map.getTileStats(title))
-        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.`);
+        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate has neither {z}, {x} and {y} nor {bbox-epsg-3857}.`);
 
     if (isPick !== true || pickingLayerOf(map) !== undefined) return;
     map.updateRenderInfo(title, { isClick: true });

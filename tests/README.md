@@ -8,7 +8,7 @@ CI (`.github/workflows/e2e.yml`) runs them on every pull request to `main` and e
 
 - **locked**: the Autark versions in `package-lock.json`.
 - **latest**: the newest `@urban-toolkit/autk-*` releases on npm. A failure here while `locked` passes means a new Autark release broke the grammar.
-- **vendored**: the locked versions, with the autk-map packed in `tests/vendor` in place of npm's. People can select the tiles of its tile layers, which no autk-map on npm lets them do yet. This leg runs `tests/basemap-tiles.spec.ts` alone, which selects the tiles of a basemap and fails with any other autk-map. The leg and the folder go once Autark releases the change (see [`vendor/README.md`](vendor/README.md)).
+- **vendored**: the locked versions, with the autk-map packed in `tests/vendor` in place of npm's. People can select the tiles of its tile layers, and an address can name a tile by its edges, which no autk-map on npm allows yet. This leg runs `tests/basemap-tiles.spec.ts` alone, which does both on a basemap and fails with any other autk-map. The leg and the folder go once Autark releases the changes (see [`vendor/README.md`](vendor/README.md)).
 
 The workflow names the set in the environment variable `AUTARK`. When it is `vendored`, `tests/playwright.config.ts` collects `basemap-tiles.spec.ts` alone, and otherwise every other test file.
 
@@ -26,7 +26,7 @@ To run them as the `vendored` leg does, put the packed autk-map in place of npm'
 ```sh
 rm -rf node_modules/.vite node_modules/@urban-toolkit/autk-map
 mkdir node_modules/@urban-toolkit/autk-map
-tar -xzf tests/vendor/urban-toolkit-autk-map-5.0.0-curio.1.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-map
+tar -xzf tests/vendor/urban-toolkit-autk-map-5.0.0-curio.2.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-map
 AUTARK=vendored npm run test:e2e
 ```
 

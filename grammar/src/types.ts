@@ -948,7 +948,10 @@ export type BasemapPreset = 'esriWorldImagery' | 'openStreetMap' | 'osmLight' | 
 export type BasemapSource = {
     /**
      * URL with `{z}`, `{x}` and `{y}` placeholders (`{reverseY}` for a source that counts rows from the south), and
-     * `{s}` for a subdomain.
+     * `{s}` for a subdomain. For a server that is asked for a box, such as a WMS server or an ArcGIS image service,
+     * `{bbox-epsg-3857}` names the tile by its edges, instead of these numbers or beside them: west, south, east and
+     * north in EPSG:3857 meters, separated by commas. Ask such a server for an image in EPSG:3857 of `tileSize` by
+     * `tileSize` pixels. The edges need an autk-map that knows them: 5.0.0 refuses them as an unknown placeholder.
      * @minLength 1
      */
     urlTemplate: string,
@@ -973,8 +976,8 @@ export type BasemapSpec = {
     /**
      * Where the tiles come from: a preset (`esriWorldImagery` for satellite and aerial imagery, `openStreetMap`, and
      * `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark) or a source of your own. Each provider sets its own terms of use, and the attribution stays
-     * visible on the map. The Autark adapter refuses a source autk-map does not load, such as a `urlTemplate` without
-     * `{z}`, `{x}` and `{y}`.
+     * visible on the map. The Autark adapter refuses a source autk-map does not load, such as a `urlTemplate` that names
+     * its tiles neither by `{z}`, `{x}` and `{y}` nor by their edges, `{bbox-epsg-3857}`.
      */
     source: BasemapPreset | BasemapSource,
     /**

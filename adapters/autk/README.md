@@ -706,7 +706,7 @@ A map's `basemap` draws web map tiles under its layers, fetched as the camera mo
 
 | Option | Effect |
 |---|---|
-| `source` | Where the tiles come from: a preset of autk-map's `TILE_SOURCES` (`esriWorldImagery`, `openStreetMap`, and `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark), or a source of your own, `{ urlTemplate, attribution }` with optionally `minZoom`, `maxZoom`, `tileSize` and `subdomains`. A name that is not a preset is refused, and so is a source autk-map does not load, such as a `urlTemplate` without `{z}`, `{x}` and `{y}`: autk-map logs why on the console. |
+| `source` | Where the tiles come from: a preset of autk-map's `TILE_SOURCES` (`esriWorldImagery`, `openStreetMap`, and `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark), or a source of your own, `{ urlTemplate, attribution }` with optionally `minZoom`, `maxZoom`, `tileSize` and `subdomains`. A `urlTemplate` names each tile by `{z}`, `{x}` and `{y}`, or by its edges (see [below](#two-ways-to-name-a-tile)). A name that is not a preset is refused, and so is a source autk-map does not load, such as a `urlTemplate` that names its tiles neither way: the run's error says why. |
 | `title` | The basemap's name in the map's layer list, where it can be hidden and shown, and in its `map:picking` events. `Basemap` by default. A title that is another layer's id in that map is refused. |
 | `opacity` | From 0 to 1, 1 by default. |
 | `isPick` | Lets people select the tiles (see [Selecting tiles](#selecting-tiles)). `false` by default. |
@@ -718,6 +718,30 @@ Each provider sets its own terms of use, and the attribution stays visible on th
 ```ts
 map: { layerRefs: [{ dataRef: 'buildings' }], basemap: { source: 'osmLight', opacity: 0.8 } }
 ```
+
+### Two ways to name a tile
+
+The `urlTemplate` of a source of your own takes placeholders for the tile it asks for:
+
+| Placeholders | The tile's | For |
+|---|---|---|
+| `{z}`, `{x}` and `{y}` | zoom, column and row, with `{reverseY}` for a source that counts rows from the south | a server of ready-made tiles |
+| `{bbox-epsg-3857}` | west, south, east and north edges in EPSG:3857 meters, separated by commas | a server that is asked for a box, such as a WMS server or an ArcGIS image service |
+
+A template can hold both, and `{s}` for a subdomain with either. Ask a server for a box in EPSG:3857, and for an image of `tileSize` by `tileSize` pixels, 256 by default:
+
+```ts
+basemap: {
+  source: {
+    urlTemplate: 'https://imagery.example.org/arcgis/rest/services/Photo2025/ImageServer/exportImage'
+      + '?bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&format=jpgpng&f=image',
+    attribution: 'Example County',
+    maxZoom: 20,
+  },
+}
+```
+
+Such a server has no list of zooms, so `minZoom` and `maxZoom` say what the map asks for. The edges need an autk-map that knows them: with autk-map 5.0.0, a run refuses `{bbox-epsg-3857}` as an unknown placeholder.
 
 ### Selecting tiles
 

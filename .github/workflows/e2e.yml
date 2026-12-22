@@ -33,8 +33,9 @@ jobs:
       matrix:
         # locked: the versions in package-lock.json
         # latest: the newest Autark releases on npm, to catch releases that break the grammar
-        # vendored: the locked versions with the autk-map of tests/vendor, whose basemap tiles can be selected, which no
-        #           autk-map on npm can do yet. It goes, with that folder, once Autark releases the change.
+        # vendored: the locked versions with the autk-map of tests/vendor, whose basemap tiles can be selected, and asked
+        #           for by their edges, which no autk-map on npm can do yet. It goes, with that folder, once Autark
+        #           releases the changes.
         autark: [locked, latest, vendored]
 
     steps:
@@ -66,7 +67,7 @@ jobs:
       - name: Use the autk-map of tests/vendor
         if: matrix.autark == 'vendored'
         run: |
-          version=5.0.0-curio.1
+          version=5.0.0-curio.2
           installed=node_modules/@urban-toolkit/autk-map
           rm -rf "$installed"
           mkdir "$installed"

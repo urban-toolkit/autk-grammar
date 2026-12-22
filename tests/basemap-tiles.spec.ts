@@ -4,9 +4,9 @@ import type { BasemapSpec, DataSourceSpec, MapSpec } from '@urban-toolkit/the-ur
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import { exampleTiles, layerById, openTestPage, pickMiddle, runListening, runSpec, serveTiles, tileAt } from './test-page';
 
-// Selecting the tiles of a basemap, which needs an autk-map whose tiles can be selected. npm has none yet, so only the
-// `vendored` leg of the E2E workflow collects this file, which runs it with the autk-map of tests/vendor (see
-// tests/playwright.config.ts). With another autk-map every test here fails.
+// Selecting the tiles of a basemap, and asking for them by their edges, which need an autk-map that can do both. npm has
+// none yet, so only the `vendored` leg of the E2E workflow collects this file, which runs it with the autk-map of
+// tests/vendor (see tests/playwright.config.ts). With another autk-map every test here fails.
 
 let pageErrors: string[] = [];
 let extensionRequests: ExtensionRequests = { served: [], missing: [] };
@@ -73,6 +73,21 @@ function numbersInside([z, x, y]: number[], pickZoom: number): number[] {
     return Array.from({ length: side * side }, (_, i) => (y * side + Math.floor(i / side)) * 2 ** pickZoom + x * side + (i % side));
 }
 
+/** Half the side of the square EPSG:3857 draws the world in, in meters. */
+const HALF_WORLD = 20037508.342789244;
+
+/** The west, south, east and north edges of the tile `[z, x, y]`, in EPSG:3857 meters. */
+function edgesOf([z, x, y]: number[]): number[] {
+    const side = (2 * HALF_WORLD) / 2 ** z;
+    return [x * side - HALF_WORLD, HALF_WORLD - (y + 1) * side, (x + 1) * side - HALF_WORLD, HALF_WORLD - y * side];
+}
+
+/** Whether an address asks for the tile `[z, x, y]` by its edges, to within a millimeter: `bbox` holds them in order. */
+function asksFor(address: string, tile: number[]): boolean {
+    const asked = new URL(address).searchParams.get('bbox')!.split(',').map(Number);
+    return asked.length === 4 && edgesOf(tile).every((edge, i) => Math.abs(edge - asked[i]) < 0.001);
+}
+
 /** The numbers of the tiles a basemap of the map on #canvasId holds selected, in increasing order. */
 async function selectedTiles(page: Page, title = 'Basemap', canvasId = 'map0'): Promise<number[]> {
     return (await layerById(page, canvasId))[title].highlightedIds!.sort((a, b) => a - b);
@@ -116,6 +131,30 @@ test("selects the tiles of pickedComps from the start, without an event, by thei
     // autk-map would leave a number past the zoom's last tile out without a word.
     await expect(runSpec(page, { map: tileMap({ source: { ...exampleTiles, maxZoom: 15 }, isPick: true, pickedComps: [last + 1] }) }))
         .rejects.toThrow(`Map 0: the basemap's pickedComps names tile ${last + 1}, but the tiles of zoom 15, its source's finest, used without a pickZoom, are numbered from 0 to ${last}.`);
+});
+
+test('asks for each tile by its edges, beside its numbers or alone, and selects the tiles as any others', async ({ page }) => {
+    const asked: string[] = [];
+    page.on('request', (request) => {
+        if (request.url().startsWith('https://tiles.example.test/')) asked.push(request.url());
+    });
+
+    // Beside the numbers, each request holds the edges of the tile its path names.
+    const beside = 'https://tiles.example.test/{z}/{x}/{y}.png?bbox={bbox-epsg-3857}';
+    await runSpec(page, { map: tileMap({ source: { ...exampleTiles, urlTemplate: beside } }) });
+    await tileInTheMiddle(page, 17);
+    expect(asked.length).toBeGreaterThan(0);
+    const wrong = asked.filter((address) => !asksFor(address, new URL(address).pathname.match(/\d+/g)!.map(Number)));
+    expect(wrong, 'requests whose edges are not those of their tile').toEqual([]);
+
+    // Alone, as a server that is asked for a box takes them: the map draws every tile in view, asks for the one at its
+    // middle by its edges, and a double-click there selects the tiles inside it.
+    const alone = 'https://tiles.example.test/image?bbox={bbox-epsg-3857}&size=256,256';
+    await runListening(page, { map: tileMap({ source: { ...exampleTiles, urlTemplate: alone }, isPick: true, pickZoom: 17 }) });
+    const middle = await tileInTheMiddle(page, 17);
+    const boxes = asked.filter((address) => address.startsWith('https://tiles.example.test/image?'));
+    expect(boxes.some((address) => asksFor(address, middle)), 'a request for the tile at the middle of the map').toBe(true);
+    expect((await pickMiddle(page)).selection).toEqual(numbersInside(middle, 17));
 });
 
 test("lights and clears tiles by a call with a basemap's title, on every map or on the one mapId names, unless a layer draws a table of that name", async ({ page }) => {
