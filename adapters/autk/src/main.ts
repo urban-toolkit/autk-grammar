@@ -14,7 +14,7 @@ import { createPlotAdapter, linkPlotToLayer, setPlotColors, stopFollowing } from
 import type { AutkPlotAdapter } from "./adapters/plot";
 import { checkPlotKeys, plotColorsOf, plotKey } from "./plot-options";
 import type { PlotColors } from "./plot-options";
-import { layerIdOf, shownPicks } from "./adapters/map";
+import { basemapTitleOf, layerIdOf, shownPicks } from "./adapters/map";
 import { enterWorkspace, layerOf, tableKey } from "./workspace";
 import { wiredAdapters } from "./compute-steps";
 import { mountParams } from './params';
@@ -22,7 +22,7 @@ import { releaseTour, tourOf } from "./camera";
 import type { CameraTour } from "./camera";
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache, ComputeLayerTypes, GrammarEventEmitter } from "./types";
 import type { AutkGrammarOptions, GrammarMapLayer, GrammarPlotSelectionEvent, MapId } from "./types";
-import { AutoPlots, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
+import { AutoPlots, DrawnBasemap, DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows, addPlotLink, checkLinkedRows, isOnMap, mapIdOf } from "./drawn";
 import { SelectionLinks } from './selection-links';
 import { translateIds } from "./rows";
 
@@ -119,6 +119,8 @@ export class AutkGrammar {
     private _computeTypes: ComputeLayerTypes = new Map();
     private _data: Record<string, Promise<FeatureCollection>> = {};
     private _layers: DrawnLayers = [];
+    /** The basemaps of the last run's maps, which `highlightOnMap` finds by their titles. */
+    private _basemaps: DrawnBasemap[] = [];
     private _maps: AutkMap[] = [];
     private readonly _analyses = new Map<AutkMap, ReturnType<typeof buildingAnalysis>>();
 
@@ -321,6 +323,7 @@ export class AutkGrammar {
         this._analyses.clear();
         this._maps.length = 0;
         this._layers.length = 0;
+        this._basemaps = [];
         this._plotRegistry.clear();
         this._plotLinks.clear();
         this._selectionLinks = undefined;
@@ -428,6 +431,10 @@ export class AutkGrammar {
         // destroy(), or a later run, can let the run go while the database switches, too.
         if (!live()) return;
         if (db) this._workspaceCrs = db.getWorkspaceConfiguration().crs;
+        this._basemaps = asList(spec.map).flatMap((mapSpec, mapIndex) => {
+            const map = this._maps[mapIndex];
+            return map && mapSpec.basemap ? [{ map, mapIndex, mapId: mapIdOf(mapSpec, mapIndex), layerId: basemapTitleOf(mapSpec) }] : [];
+        });
         this._wireLinks(spec);
         // The plots show their first selections in the run's colors too, though another run drew its plots since.
         if (this._plotRegistry.size > 0) setPlotColors(plotColors);
@@ -472,12 +479,30 @@ export class AutkGrammar {
      * selection is updated too, to the same rows: the plot finds them by their feature ids, since it can draw the
      * table's rows in another order and draws the rows without a geometry, which a layer leaves out.
      *
-     * @param dataRef The table's name.
-     * @param featureIds The features to highlight: their positions among those the layer draws.
+     * When no layer of any map draws a table of that name, the name is a basemap's `title`, `Basemap` for one that sets
+     * none, and the call selects tiles of it, in place of those selected before: on every map whose basemap has that
+     * title, or only on the map `mapId` names. It does nothing on a map with terrain, nor with an autk-map whose tiles
+     * cannot be selected, such as 5.0.0.
+     *
+     * @param dataRef The table's name, or a basemap's `title`.
+     * @param featureIds The features to highlight: their positions among those the layer draws. For a basemap, the
+     * numbers of the tiles to select, as a `map:picking` event gives them (see {@link GrammarPickingEvent}): a number no
+     * tile has is ignored, and more than 1,048,576 tiles leave the selection as it is, with a warning in the console.
      * @param mapId The map to highlight on, by its {@link MapId}: a string names a map by its `id`, a number by its
-     * index in the spec's `map` list. Without it, every map that draws the table.
+     * index in the spec's `map` list. Without it, every map that draws the table, or has the basemap.
+     *
+     * @example
+     * // Selects two tiles side by side, in columns 77200 and 77201 and row 98530 of a basemap whose pickZoom is 18.
+     * grammar.highlightOnMap('Basemap', [77200, 77201].map((x) => 98530 * 2 ** 18 + x));
      */
     highlightOnMap(dataRef: string, featureIds: number[], mapId?: MapId): void {
+        // A name means one thing on every map: a table when any layer draws it, else a basemap.
+        if (!this._layers.some((layer) => layer.dataRef === dataRef)) {
+            for (const basemap of this._basemaps) {
+                if (basemap.layerId === dataRef && isOnMap(basemap, mapId)) basemap.map.setSelection(dataRef, featureIds);
+            }
+            return;
+        }
         const layers = this._layersOf(dataRef, mapId);
         for (const { map, layerId } of layers) {
             map.setSelection(layerId, featureIds);
@@ -490,11 +515,12 @@ export class AutkGrammar {
     /**
      * Clears highlighted features on every layer that draws the table `dataRef`, in every map (see {@link mapLayers}),
      * or only in the map `mapId` names. If a plot is linked to one of those layers, by a link or its `mapRef`, the plot
-     * selection is cleared too.
+     * selection is cleared too. When no layer of any map draws a table of that name, the name is a basemap's `title`, as
+     * in {@link highlightOnMap}, and the call clears the tiles selected on it.
      *
-     * @param dataRef The table's name.
+     * @param dataRef The table's name, or a basemap's `title`.
      * @param mapId The map to clear, by its {@link MapId}: a string names a map by its `id`, a number by its index in
-     * the spec's `map` list. Without it, every map that draws the table.
+     * the spec's `map` list. Without it, every map that draws the table, or has the basemap.
      */
     clearHighlightOnMap(dataRef: string, mapId?: MapId): void {
         this.highlightOnMap(dataRef, [], mapId);
@@ -606,7 +632,8 @@ export class AutkGrammar {
      * for that one layer: the layer highlights the features, and the plots linked to it select the same rows. Only the
      * layer of a map that picks takes picks, and autk-map lets one layer of a map pick, so a layer that no longer picks,
      * since a link or a plot's `mapRef` made another layer of its map pick, is refused. So is one linked to a
-     * plot that sets `selection`, which sets what both show too.
+     * plot that sets `selection`, which sets what both show too. The tiles a basemap's `pickedComps` names are selected,
+     * and refused, the same way.
      */
     private _pickFromTheStart(spec: UrbanSpec): void {
         const plots = asList(spec.plot);
@@ -628,6 +655,14 @@ export class AutkGrammar {
                 this._selectInLinkedPlots([layer], layerRef.pickedComps);
             }
         });
+        for (const { map, mapIndex, layerId } of this._basemaps) {
+            const pickedComps = asList(spec.map)[mapIndex].basemap?.pickedComps;
+            if (!pickedComps) continue;
+            const picking = map.activeClickLayer?.layerInfo.id;
+            if (picking !== layerId)
+                throw new Error(`Map ${mapIndex}: the basemap's pickedComps draws tiles as selected on the layer that picks, but a link or a plot's mapRef made layer "${picking}" of the map pick: autk-map lets one layer of a map pick.`);
+            map.setSelection(layerId, pickedComps);
+        }
     }
 
     /**

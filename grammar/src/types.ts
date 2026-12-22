@@ -965,7 +965,9 @@ export type BasemapSource = {
 }
 
 /**
- * Web map tiles drawn under a map's layers, fetched as the camera moves.
+ * Web map tiles drawn under a map's layers, fetched as the camera moves. With `isPick`, people select them.
+ * @if { "required": ["pickedComps"] }
+ * @then { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } }
  */
 export type BasemapSpec = {
     /**
@@ -976,8 +978,8 @@ export type BasemapSpec = {
      */
     source: BasemapPreset | BasemapSource,
     /**
-     * Name of the basemap in the map's layer list, where it can be hidden and shown. It cannot be another layer's
-     * title or `dataRef` in that map. Defaults to `Basemap`.
+     * Name of the basemap in the map's layer list, where it can be hidden and shown, and in its `map:picking` events. It
+     * cannot be another layer's title or `dataRef` in that map. Defaults to `Basemap`.
      * @minLength 1
      */
     title?: string,
@@ -987,6 +989,41 @@ export type BasemapSpec = {
      * @maximum 1
      */
     opacity?: number,
+    /**
+     * Let people select tiles of the basemap, as a layer's `isPick` lets them pick its features. Defaults to `false`. A
+     * double-click selects every tile of zoom `pickZoom` inside the tile the map draws under the pointer, or drops them
+     * when they are all selected. The map marks the selected tiles in its `highlightColor`. Each `map:picking` event has
+     * the basemap's `title` as its `layerId` and gives the number of every selected tile: `y * 2 ** pickZoom + x` for the
+     * tile in column `x` and row `y`, counted as in `pickedComps`. One layer of a map picks, and the basemap counts as the
+     * first: a layer that sets `isPick`, or that a link or a plot's `mapRef` makes pick, takes the picks from it. A run
+     * refuses it on a map with `terrain`, and with an autk-map whose tiles cannot be selected, such as 5.0.0. Read by the
+     * Autark adapter; the deck.gl adapter ignores it.
+     */
+    isPick?: boolean,
+    /**
+     * Tiles selected from the start, as if the user had selected them, by their numbers, at most 1,048,576. Defaults to
+     * none. At zoom `pickZoom` the world is `2 ** pickZoom` columns of tiles wide, counted from 0 at 180 degrees west, and
+     * as many rows high, counted from 0 in the north, as the `{x}` and `{y}` of a `urlTemplate` count them. The tile in
+     * column `x` and row `y` has the number `y * 2 ** pickZoom + x`, as in `map:picking` events. It needs `isPick: true`
+     * on the basemap, so it also needs a map without `terrain`, and an autk-map whose tiles can be selected, which those
+     * of 5.0.0 cannot. A run refuses it when a layer of the map picks instead, by its `isPick`, a link or a plot's
+     * `mapRef`. Read by the Autark adapter; the deck.gl adapter ignores it.
+     */
+    pickedComps?: TileNumber[],
+    /**
+     * Zoom of the tiles people select, a whole number from 0 to 26: each zoom splits the tiles of the one before into
+     * four. Defaults to the source's `maxZoom`, 19 for a preset, or to 26 for a source that goes past it. The map draws
+     * the tiles of whatever zoom suits its view, and a double-click on one takes every tile of `pickZoom` inside it, or,
+     * once the map is zoomed in past `pickZoom`, the one around it. A selection holds at most 1,048,576 tiles, as many as
+     * lie in a tile ten zooms coarser than `pickZoom`, so a double-click from farther out than that changes nothing. The
+     * number of a tile, `y * 2 ** pickZoom + x`, is counted at this zoom (see `pickedComps`). It has no effect where tiles
+     * cannot be selected: on a map with `terrain`, which refuses `isPick`, and in an autk-map such as 5.0.0. Read by the
+     * Autark adapter; the deck.gl adapter ignores it.
+     * @minimum 0
+     * @maximum 26
+     * @multipleOf 1
+     */
+    pickZoom?: number,
 }
 
 /**
@@ -1226,8 +1263,8 @@ export type MapSpec = {
     style?: string | MapStyleColors,
     /**
      * The color of the features the map draws as picked, by the user, a layer's `pickedComps`, a link or a call such as
-     * `highlightOnMap`, `#rrggbb`. Each map has its own; autk-map's is `#5dade2`. Read by the Autark adapter; the deck.gl
-     * adapter ignores it.
+     * `highlightOnMap`, `#rrggbb`, and of the selected tiles of its basemap. Each map has its own; autk-map's is
+     * `#5dade2`. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     highlightColor?: HexColor,
     /**
@@ -1278,6 +1315,14 @@ type TickFormat = string;
  * @multipleOf 1
  */
 type RowPosition = number;
+
+/**
+ * A tile of a basemap, by its number among the tiles of the basemap's `pickZoom`: `y * 2 ** pickZoom + x`, for the tile
+ * in column `x` and row `y`.
+ * @minimum 0
+ * @multipleOf 1
+ */
+type TileNumber = number;
 
 /**
  * A plot's width or height in pixels, above 0.
