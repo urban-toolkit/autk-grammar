@@ -28,9 +28,15 @@ const linuxGpuArgs = [
     '--disable-vulkan-surface',
 ];
 
+// The E2E workflow names the set of Autark packages it runs the tests with in AUTARK (see README.md).
+// basemap-tiles.spec.ts selects the tiles of a basemap, which only the autk-map of the set `vendored` can do: a run with
+// that set collects this file alone, and any other run every other file.
+const vendored = process.env.AUTARK === 'vendored';
+
 export default defineConfig({
     testDir: '.',
-    testMatch: '*.spec.ts',
+    testMatch: vendored ? 'basemap-tiles.spec.ts' : '*.spec.ts',
+    testIgnore: vendored ? [] : ['basemap-tiles.spec.ts'],
     // Fetches the DuckDB extensions the tests serve the page that the copy does not hold yet (see duckdb-extensions.ts).
     globalSetup: './duckdb-extensions.ts',
     outputDir: 'test-results',

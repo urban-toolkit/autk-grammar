@@ -86,8 +86,16 @@ export type AutkGrammarSpec = UrbanSpec;
 export interface GrammarPickingEvent {
     /** The map the pick was made on, by its {@link MapId}: its `id`, else its index in the spec's `map` list. */
     mapId: MapId;
-    /** The picked layer's id in its map: its `title`, else its `dataRef`. */
+    /** The picked layer's id in its map: its `title`, else its `dataRef`. A basemap's is its `title`, else `Basemap`. */
     layerId: string;
+    /**
+     * All that the layer shows picked once the pick is made, not only what the pick changed: empty when that is nothing.
+     * For a layer, the positions of the features among those it draws. For a basemap, the numbers of the selected tiles
+     * among those of its `pickZoom`: tile `n` is in column `n % 2 ** pickZoom`, counted from 0 at 180 degrees west, and
+     * row `Math.floor(n / 2 ** pickZoom)`, counted from 0 in the north, the `{x}` and `{y}` of a `urlTemplate`. Such a
+     * number can pass 32 bits, which a bitwise operator would cut it to, and there can be a million of them, too many to
+     * spread into a call's arguments, as `Math.max(...selection)` would.
+     */
     selection: number[];
 }
 

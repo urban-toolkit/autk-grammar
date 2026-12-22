@@ -1,11 +1,12 @@
-import { test, expect, type Page, type Request, type Response } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
-    CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec,
-    MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    BasemapSpec, CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec,
+    HeatmapSourceSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
-import type { CameraView, DrawnMark, LayerState, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
+import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
+import { exampleTiles, layerById, mapLayers, openTestPage, pickMiddle, runListening, runSpec, serveTiles, tileAt, tileOf } from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
 
@@ -13,7 +14,6 @@ import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geoj
 // release that breaks the grammar fails here. See tests/README.md.
 
 let pageErrors: string[] = [];
-let adapterLogged = false;
 let extensionRequests: ExtensionRequests = { served: [], missing: [] };
 
 test.beforeEach(async ({ page }) => {
@@ -29,64 +29,8 @@ test.afterEach(() => {
     expect(extensionRequests.missing, 'DuckDB asked for extensions the tests\' copy does not hold: add them to EXTENSIONS in tests/duckdb-extensions.ts').toEqual([]);
 });
 
-/**
- * Opens the test page once tests/app/main.ts has defined its helpers, which it says by setting `window.pageReady` last,
- * and waits for a WebGPU adapter. main.ts is a module script, which runs before the page's load event, so a page that
- * has loaded without the flag never ran main.ts to its end. When a request failed and no page error was seen, as when a
- * request of its module graph fails, the page is opened again, at most twice, and the requests that failed are logged.
- * Otherwise, as when main.ts throws, the test fails at once with an error that names the page error.
- */
-async function openTestPage(page: Page) {
-    const failedRequests: string[] = [];
-    const errors: string[] = [];
-    const onRequestFailed = (request: Request) => failedRequests.push(`${request.url()} (${request.failure()?.errorText})`);
-    const onResponse = (response: Response) => {
-        if (response.status() >= 400) failedRequests.push(`${response.url()} (HTTP ${response.status()})`);
-    };
-    const onPageError = (error: Error) => errors.push(error.message);
-    page.on('requestfailed', onRequestFailed);
-    page.on('response', onResponse);
-    page.on('pageerror', onPageError);
-    try {
-        for (let load = 1; ; load++) {
-            failedRequests.length = 0;
-            errors.length = 0;
-            await page.goto('/');
-            // goto waits for the load event, so this waits only for a page whose load event has not fired yet.
-            await page.waitForFunction(() => window.pageReady === true || document.readyState === 'complete', undefined, { polling: 100 });
-            if (await page.evaluate(() => window.pageReady === true)) break;
-            const notRun = 'The test page loaded without running tests/app/main.ts';
-            if (errors.length) throw new Error(`${notRun}, after a page error: ${errors.join('; ')}`);
-            if (!failedRequests.length) throw new Error(`${notRun}, though no request failed and no page error was seen.`);
-            if (load === 3) throw new Error(`${notRun} ${load} times; the last time these requests failed: ${failedRequests.join('; ')}`);
-            console.log(`${notRun}; these requests failed: ${failedRequests.join('; ')}. Opening it again.`);
-        }
-    } finally {
-        page.off('requestfailed', onRequestFailed);
-        page.off('response', onResponse);
-        page.off('pageerror', onPageError);
-    }
-    // A freshly launched Chrome can answer requestAdapter() with null until its GPU process has
-    // started (about a second on the Linux GPU runner), so wait for an adapter before running specs.
-    const adapter = await page.evaluate(async () => {
-        for (let attempt = 0; attempt < 40; attempt++) {
-            const found = await navigator.gpu?.requestAdapter();
-            if (found) return `${found.info?.vendor} ${found.info?.architecture}`;
-            await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-        return null;
-    });
-    expect(adapter, 'this browser has no WebGPU adapter').not.toBeNull();
-    if (!adapterLogged) console.log(`WebGPU adapter: ${adapter}`);
-    adapterLogged = true;
-}
-
 function run(page: Page, example: string): Promise<RunSummary> {
     return page.evaluate((name) => window.runExample(name), example);
-}
-
-function runSpec(page: Page, spec: UrbanSpec, plotTargets?: 'one' | 'each'): Promise<RunSummary> {
-    return page.evaluate(([s, targets]) => window.runSpec(s, targets), [spec, plotTargets] as const);
 }
 
 /**
@@ -677,14 +621,6 @@ const spots: DataSourceSpec = {
     },
 };
 
-function mapLayers(page: Page, canvasId = 'map0'): Promise<LayerState[]> {
-    return page.evaluate((id) => window.mapLayers(id), canvasId);
-}
-
-async function layerById(page: Page, canvasId = 'map0'): Promise<Record<string, LayerState>> {
-    return Object.fromEntries((await mapLayers(page, canvasId)).map((layer) => [layer.id, layer]));
-}
-
 test('names a layer by its title, and the legend and the lookup by data name follow it', async ({ page }) => {
     await runSpec(page, {
         data: [area, zones, paths],
@@ -763,20 +699,6 @@ test('draws a basemap of web map tiles under the layers, from a preset or a sour
         map: { layerRefs: [{ dataRef: 'zones' }], basemap: { source: 'openStreetMap', title: 'zones' } },
     })).rejects.toThrow('Map 0: the basemap\'s title "zones" is also a layer\'s.');
 });
-
-/** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
-function tileOf([r, g, b]: readonly number[]): Buffer {
-    const tile = new PNG({ width: 256, height: 256 });
-    for (let i = 0; i < tile.data.length; i += 4) tile.data.set([r, g, b, 255], i);
-    return PNG.sync.write(tile);
-}
-
-/** The tile of zoom `z` of the web map tile grid that holds a point given in degrees, as `[z, x, y]`. */
-function tileAt(lon: number, lat: number, z: number): number[] {
-    const n = 2 ** z;
-    const phi = (lat * Math.PI) / 180;
-    return [z, Math.floor(((lon + 180) / 360) * n), Math.floor(((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * n)];
-}
 
 /**
  * The share of the pixels of the map on #map0, or on #canvasId, drawn in `[r, g, b]`, give or take 8 in each channel, read
@@ -1020,6 +942,76 @@ test("refuses a basemap on a map whose workspace is in a CRS autk-core does not 
             basemap: { source: { urlTemplate: 'https://tiles.example.test/{z}/{x}/{y}.png', attribution: 'Example tiles' } },
         },
     })).rejects.toThrow("Map 0: autk-core does not know EPSG:2263, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.");
+});
+
+/** A map that draws nothing but a basemap of `exampleTiles`, with the keys `basemap` and `map` add. */
+const tileMap = (basemap: Partial<BasemapSpec>, map: Partial<MapSpec> = {}): MapSpec =>
+    ({ layerRefs: [], camera: { center: [-43.1, -22.9], zoom: 13 }, ...map, basemap: { source: exampleTiles, ...basemap } });
+
+/** What the last run left on the page of its maps: the maps the grammar knows, and autk-map's controls. */
+const mapsLeft = (page: Page) => page.evaluate(() => ({
+    maps: window.grammar.maps.length,
+    controls: document.querySelectorAll('#stage .autk-map-branding, #stage [id^="autkMapUi-"], #stage [id^="autkMapSubMenu-"], #stage [id^="autkMapLegend-"]').length,
+}));
+
+test('refuses isPick on the basemap of a map with terrain, before the map is made', async ({ page }) => {
+    // autk-map selects no tiles on terrain. No map asks for a tile or a height; were one asked for, a route would answer
+    // it, not the network.
+    const asked: string[] = [];
+    for (const url of ['https://tiles.example.test/**', 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/**'])
+        await page.route(url, (route) => {
+            asked.push(route.request().url());
+            return route.fulfill({ status: 404 });
+        });
+    for (const terrain of [{ tileSource: 'awsTerrarium' as const }, { dataRef: 'dem' }]) {
+        await expect(runSpec(page, { map: tileMap({ isPick: true }, { terrain }) }), JSON.stringify(terrain))
+            .rejects.toThrow('Map 0: Tiles cannot be selected on a map with terrain. Take out terrain, or isPick from the basemap.');
+        expect(await mapsLeft(page), JSON.stringify(terrain)).toEqual({ maps: 0, controls: 0 });
+    }
+    expect(asked).toEqual([]);
+});
+
+test('selects the tiles of a basemap with isPick when the installed autk-map can, and refuses it, leaving no map, when it cannot', async ({ page }) => {
+    await serveTiles(page);
+    // A basemap without isPick draws with any autk-map, and does not pick.
+    await runSpec(page, { map: tileMap({ pickZoom: 16 }) });
+    expect((await layerById(page)).Basemap.isPick).toBe(false);
+    // What the installed autk-map can do is read from what it does: 5.0.0 leaves Click off on tiles told to take it.
+    const canSelect = await page.evaluate(() => {
+        const [map] = window.grammar.maps;
+        map.updateRenderInfo('Basemap', { isClick: true });
+        return map.activeClickLayer?.layerInfo.id === 'Basemap';
+    });
+    console.log(`The installed autk-map ${canSelect ? 'can' : 'cannot'} select tiles.`);
+
+    if (!canSelect) {
+        await expect(runSpec(page, { map: tileMap({ isPick: true, pickZoom: 16 }) }))
+            .rejects.toThrow('Map 0: the installed autk-map cannot select tiles. Take isPick out of the basemap, or install an Autark release that can.');
+        expect(await mapsLeft(page)).toEqual({ maps: 0, controls: 0 });
+        return;
+    }
+    await runListening(page, { map: tileMap({ isPick: true, pickZoom: 16 }) });
+    expect((await layerById(page)).Basemap.isPick).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.grammar.maps[0].getTileStats('Basemap')?.readyTiles ?? 0)).toBeGreaterThan(0);
+    const { layerId, selection } = await pickMiddle(page);
+    expect(layerId).toBe('Basemap');
+    expect(selection.length).toBeGreaterThan(0);
+});
+
+test("reports a basemap's picks by its title, with the tiles' numbers as autk-map gives them, a million of them too", async ({ page }) => {
+    // The test sends the event autk-map sends, so it runs with any autk-map.
+    await serveTiles(page);
+    await runSpec(page, { map: tileMap({ title: 'Photo' }, { id: 'photo' }) });
+    expect(await page.evaluate(() => {
+        // As many tiles as a selection holds, up to the last of zoom 26, the finest.
+        const numbers = Array.from({ length: 2 ** 20 }, (_, i) => 4 ** 26 - 2 ** 20 + i);
+        const reported: unknown[] = [];
+        window.grammar.interactions.on('map:picking', ({ selection, ...event }) => {
+            reported.push({ ...event, unchanged: selection.length === numbers.length && selection.every((number, i) => number === numbers[i]) });
+        });
+        window.grammar.maps[0].events.emit('click' as never, { selection: numbers, layerId: 'Photo' } as never);
+        return reported;
+    })).toEqual([{ mapId: 'photo', layerId: 'Photo', unchanged: true }]);
 });
 
 test('links plots to a map by id: two plots of one table, a named layer, and a pick back', async ({ page }) => {

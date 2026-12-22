@@ -435,6 +435,25 @@ expect('layer pickedComps of a negative position', layer({ isPick: true, pickedC
 expect('layer pickedComps of a position between two', layer({ isPick: true, pickedComps: [1.5] }), false);
 expect('layer pickedComps as strings', layer({ isPick: true, pickedComps: ['1'] }), false);
 expect('layer pickedComps as a number', layer({ isPick: true, pickedComps: 1 }), false);
+const basemap = (keys: object) => ({ map: { ...layers, basemap: { source: 'esriWorldImagery', ...keys } } });
+expect('basemap that picks', basemap({ isPick: true }), true);
+expect('basemap that does not pick', basemap({ isPick: false }), true);
+expect('basemap isPick as a string', basemap({ isPick: 'yes' }), false);
+expect('basemap pickZoom', basemap({ pickZoom: 17 }), true);
+expect('basemap pickZoom of 0', basemap({ isPick: true, pickZoom: 0 }), true);
+expect('basemap pickZoom of 26', basemap({ isPick: true, pickZoom: 26 }), true);
+expect('basemap pickZoom below 0', basemap({ isPick: true, pickZoom: -1 }), false);
+expect('basemap pickZoom past 26', basemap({ isPick: true, pickZoom: 27 }), false);
+expect('basemap pickZoom between two zooms', basemap({ isPick: true, pickZoom: 17.5 }), false);
+expect('basemap pickZoom as a string', basemap({ isPick: true, pickZoom: '19' }), false);
+expect('basemap pickedComps on a basemap that picks', basemap({ isPick: true, pickZoom: 26, pickedComps: [0, 4 ** 26 - 1] }), true);
+expect('basemap pickedComps empty', basemap({ isPick: true, pickedComps: [] }), true);
+expect('basemap pickedComps without isPick', basemap({ pickedComps: [1] }), false);
+expect('basemap pickedComps with isPick false', basemap({ isPick: false, pickedComps: [1] }), false);
+expect('basemap pickedComps of a negative number', basemap({ isPick: true, pickedComps: [-1] }), false);
+expect('basemap pickedComps of a number between two', basemap({ isPick: true, pickedComps: [1.5] }), false);
+expect('basemap pickedComps as strings', basemap({ isPick: true, pickedComps: ['1'] }), false);
+expect('basemap pickedComps as a number', basemap({ isPick: true, pickedComps: 1 }), false);
 expect('layer buildingsZeroHeight', layer({ buildingsZeroHeight: true }), true);
 expect('layer buildingsZeroHeight as a string', layer({ buildingsZeroHeight: 'yes' }), false);
 expect('layer skippedComps', layer({ skippedComps: [2, 5] }), true);
@@ -630,6 +649,8 @@ const newKeys: Array<[string, string[]]> = [
     ['UrbanSpec', ['map.terrain', 'map.terrain.dataRef', 'map.terrain.band']],
     ['TerrainSpec', ['']],
     ['MapLayerSpec', ['pickedComps', 'isPick']],
+    ['UrbanSpec', ['map.basemap.isPick', 'map.basemap.pickZoom', 'map.basemap.pickedComps']],
+    ['BasemapSpec', ['']],
     ['MapLayerSpec', ['buildingsZeroHeight']],
     ['MapLayerSpec', ['layerType']],
     ['MapLayerSpec', ['skippedComps']],

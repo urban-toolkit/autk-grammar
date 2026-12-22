@@ -14,6 +14,7 @@ import { AutkDb } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
 import { loadFlows } from '../flows';
+import { basemapPickRefusal } from '../basemap-picks';
 import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { applyParam, checkParams } from '../params';
@@ -38,8 +39,8 @@ function checkLayerIds(spec: MapSpec, index: number): void {
 
 const DEFAULT_BASEMAP_TITLE = 'Basemap';
 
-/** The title a basemap has in the layer list, which no layer of the map may share. */
-function basemapTitleOf(spec: MapSpec): string {
+/** The title a basemap has in the layer list, its id in the map, which no layer of the map may share. */
+export function basemapTitleOf(spec: MapSpec): string {
     return spec.basemap?.title ?? DEFAULT_BASEMAP_TITLE;
 }
 
@@ -71,22 +72,58 @@ function checkBasemapCrs(spec: MapSpec, crs: string, index: number): void {
         throw new Error(`Map ${index}: autk-core does not know ${crs}, the CRS of the map's workspace, so autk-map cannot place the basemap's tiles in it: set the workspace's coordinateFormat to a CRS autk-map knows, such as EPSG:3395, autk-db's default, EPSG:3857, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`);
 }
 
+/** Refuses what a map's basemap says of selecting its tiles (see `basemapPickRefusal`). */
+function checkBasemapPicks(spec: MapSpec, index: number): void {
+    if (!spec.basemap) return;
+    const picking = spec.layerRefs.filter((layerRef) => layerRef.isPick === true).pop();
+    const refused = basemapPickRefusal(spec.basemap, {
+        terrain: Boolean(spec.terrain),
+        pickingLayer: picking && layerIdOf(picking),
+        // Read here only for the tiles pickedComps names. The source of any other basemap is checked as its tiles load.
+        maxZoom: spec.basemap.pickedComps === undefined ? undefined : basemapSource(spec, index).maxZoom,
+    });
+    if (refused)
+        throw new Error(`Map ${index}: ${refused}`);
+}
+
+/**
+ * autk-map's options for a basemap's tiles, with `pickZoom`, which an autk-map whose tiles cannot be selected, such as
+ * 5.0.0, does not name and ignores.
+ */
+type TileOptions = Parameters<AutkMap['loadTiles']>[1] & { pickZoom?: number };
+
+/** The id of the layer of `map` that picks, or `undefined` when none does. */
+function pickingLayerOf(map: AutkMap): string | undefined {
+    return map.activeClickLayer?.layerInfo.id;
+}
+
 /**
  * The first layer, raster terrain or an explicit view supplies the origin for autk-map's tiles.
+ *
+ * With `isPick`, the basemap picks unless a layer the map drew does. autk-map lets one layer of a map pick, the last that
+ * asks, and the basemap, which lies under them all, counts as the first, though it loads last.
  */
 function loadBasemap(map: AutkMap, spec: MapSpec, index: number): void {
+    const { opacity, isPick, pickZoom } = spec.basemap!;
     const title = basemapTitleOf(spec);
     const source = basemapSource(spec, index);
     if (!map.layerManager.hasOrigin)
         throw new Error(`Map ${index}: a basemap needs a layer, raster terrain or a camera center and zoom.`);
+    const tiles: TileOptions = { source, opacity, ...(pickZoom !== undefined && { pickZoom }) };
     // autk-map 5 throws for a source it refuses, where 4.1.1 logged it and loaded nothing.
     try {
-        map.loadTiles(title, { source, opacity: spec.basemap!.opacity });
+        map.loadTiles(title, tiles);
     } catch (error) {
         throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!map.getTileStats(title))
-        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate lacks {z}, {x} or {y}.`);
+        throw new Error(`Map ${index}: autk-map did not load the basemap "${title}": the console says why, as for a source whose urlTemplate has neither {z}, {x} and {y} nor {bbox-epsg-3857}.`);
+
+    if (isPick !== true || pickingLayerOf(map) !== undefined) return;
+    map.updateRenderInfo(title, { isClick: true });
+    // An autk-map whose tiles cannot be selected, such as 5.0.0, leaves Click off on them and says nothing.
+    if (pickingLayerOf(map) !== title)
+        throw new Error(`Map ${index}: the installed autk-map cannot select tiles. Take isPick out of the basemap, or install an Autark release that can.`);
 }
 
 function hexColor(value: string, key: string, layerId: string): ColorRGB {
@@ -1068,6 +1105,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     checkWidthBy(layerRef, layerIdOf(layerRef));
                 }
                 checkPickedComps(spec);
+                checkBasemapPicks(spec, index);
                 checkMapColors(spec, index);
                 const refusedUi = showUiRefusal(spec.showUi);
                 if(refusedUi)
