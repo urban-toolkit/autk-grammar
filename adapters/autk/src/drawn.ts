@@ -27,6 +27,12 @@ export interface DrawnLayer {
 /** Every layer the maps of the last run draw, one entry per layer of each map: the maps in order, layers bottom first. */
 export type DrawnLayers = DrawnLayer[];
 
+/**
+ * A basemap a map of the last run draws, whose `layerId` is its `title`, else `Basemap`. It is kept apart from the
+ * layers, each of which draws a table and has the collection of its features.
+ */
+export type DrawnBasemap = Pick<DrawnLayer, 'map' | 'mapIndex' | 'mapId' | 'layerId'>;
+
 /** The layers each plot is linked to, by a link or its `mapRef`, keyed by the plot's `id`, else its `dataRef`. */
 export type PlotLinks = Map<string, DrawnLayer[]>;
 
@@ -116,10 +122,10 @@ export function mapIdOf(spec: MapSpec | undefined, index: number): MapId {
 }
 
 /**
- * Whether a layer is on the map `mapId` names: a string names a map by its `id`, a number by its index. Without one,
- * every layer is.
+ * Whether a layer, or a basemap, is on the map `mapId` names: a string names a map by its `id`, a number by its index.
+ * Without one, every layer is.
  */
-export function isOnMap(layer: DrawnLayer, mapId?: MapId): boolean {
+export function isOnMap(layer: Pick<DrawnLayer, 'mapIndex' | 'mapId'>, mapId?: MapId): boolean {
     if (mapId === undefined) return true;
     return typeof mapId === 'number' ? layer.mapIndex === mapId : layer.mapId === mapId;
 }

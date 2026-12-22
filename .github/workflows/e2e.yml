@@ -20,7 +20,8 @@ jobs:
     name: Browser tests (Autark ${{ matrix.autark }})
     # WebGPU compute needs a real GPU, so this runs on the self-hosted GPU runner.
     runs-on: [self-hosted, linux, gpu]
-    timeout-minutes: 30
+    # A leg takes 20 to 30 minutes, by the runner it lands on.
+    timeout-minutes: 45
 
     # SECURITY (public repo + self-hosted runner): never run fork PRs on `utk`.
     if: >-
@@ -32,7 +33,9 @@ jobs:
       matrix:
         # locked: the versions in package-lock.json
         # latest: the newest Autark releases on npm, to catch releases that break the grammar
-        autark: [locked, latest]
+        # vendored: the locked versions with the autk-map of tests/vendor, whose basemap tiles can be selected, which no
+        #           autk-map on npm can do yet. It goes, with that folder, once Autark releases the change.
+        autark: [locked, latest, vendored]
 
     steps:
       - name: Checkout
@@ -57,6 +60,21 @@ jobs:
             @urban-toolkit/autk-map@latest \
             @urban-toolkit/autk-plot@latest \
             @urban-toolkit/autk-compute@latest
+
+      # Unpacked in place of npm's copy, not installed: the adapter asks for autk-map ^5.0.0, which a prerelease of 5.0.0
+      # does not satisfy, so `npm install` could leave npm's copy beside it, for the adapter to load without a word.
+      - name: Use the autk-map of tests/vendor
+        if: matrix.autark == 'vendored'
+        run: |
+          version=5.0.0-curio.1
+          installed=node_modules/@urban-toolkit/autk-map
+          rm -rf "$installed"
+          mkdir "$installed"
+          tar -xzf "tests/vendor/urban-toolkit-autk-map-$version.tgz" --strip-components=1 -C "$installed"
+          # One line for each autk-map installed anywhere: it must be the only one, at the tarball's version.
+          found="$(find . -path '*/node_modules/@urban-toolkit/autk-map/package.json' -exec node -p 'require(process.argv[1]).version' {} \;)"
+          echo "autk-map installed: $found"
+          test "$found" = "$version"
 
       - name: Show Autark versions
         run: npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true
@@ -95,6 +113,8 @@ jobs:
       - name: Run browser tests
         env:
           CI: 'true'
+          # `vendored` runs basemap-tiles.spec.ts alone, and the others every other test (see tests/playwright.config.ts).
+          AUTARK: ${{ matrix.autark }}
         run: npm run test:e2e
 
       - name: Upload test report

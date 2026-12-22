@@ -605,7 +605,7 @@ map: {
 
 | Key | Effect |
 |---|---|
-| `highlightColor` | The color of the features the map draws as picked: by the user, by a layer's `pickedComps`, by a link, or by a call such as `highlightOnMap`, `#rrggbb`. autk-map's is `#5dade2`. |
+| `highlightColor` | The color of the features the map draws as picked: by the user, by a layer's `pickedComps`, by a link, or by a call such as `highlightOnMap`, `#rrggbb`. The selected tiles of a basemap are marked in it too. autk-map's is `#5dade2`. |
 | `invalidValueColor` | The color of the features of a layer colored by value whose value autk-map cannot color, `#rrggbb`: on a layer of numbers, a feature without the value or with one that does not read as a finite number (`null` and an empty string read as 0); on a layer of categories, a feature without the value or with a category outside its `colorMapDomain`. A number outside the scale takes the color of the scale's nearer end. autk-map's is `#ffffff`. |
 
 autk-map keeps both for each map, unlike autk-plot's mark and highlight colors, which are the page's: each map of a spec draws in its own.
@@ -707,14 +707,50 @@ A map's `basemap` draws web map tiles under its layers, fetched as the camera mo
 | Option | Effect |
 |---|---|
 | `source` | Where the tiles come from: a preset of autk-map's `TILE_SOURCES` (`esriWorldImagery`, `openStreetMap`, and `osmLight` and `osmDark`, the OpenStreetMap tiles muted light or dark), or a source of your own, `{ urlTemplate, attribution }` with optionally `minZoom`, `maxZoom`, `tileSize` and `subdomains`. A name that is not a preset is refused, and so is a source autk-map does not load, such as a `urlTemplate` without `{z}`, `{x}` and `{y}`: autk-map logs why on the console. |
-| `title` | The basemap's name in the map's layer list, where it can be hidden and shown. `Basemap` by default. A title that is another layer's id in that map is refused. |
+| `title` | The basemap's name in the map's layer list, where it can be hidden and shown, and in its `map:picking` events. `Basemap` by default. A title that is another layer's id in that map is refused. |
 | `opacity` | From 0 to 1, 1 by default. |
+| `isPick` | Lets people select the tiles (see [Selecting tiles](#selecting-tiles)). `false` by default. |
+| `pickZoom` | The zoom of the tiles people select, a whole number from 0 to 26. By default the source's `maxZoom`, which is 19 for a preset, or 26 for a source that goes past it. |
+| `pickedComps` | The tiles selected as the map is drawn, by their numbers. It needs `isPick: true`. |
 
 Each provider sets its own terms of use, and the attribution stays visible on the map.
 
 ```ts
 map: { layerRefs: [{ dataRef: 'buildings' }], basemap: { source: 'osmLight', opacity: 0.8 } }
 ```
+
+### Selecting tiles
+
+With `isPick: true`, people select the tiles of a map's `basemap` as they pick the features of a layer. A double-click takes the tile the map draws under the pointer, whatever its zoom, and selects every tile of `pickZoom` inside it, or drops them when they are all selected. So it takes many tiles at once from far out, and one at a time once the map is zoomed in to `pickZoom`. The map marks the selected tiles in its `highlightColor`.
+
+This needs an autk-map whose tiles can be selected. Those of autk-map 5.0.0 cannot: with it, a run refuses `isPick` on a basemap unless a layer of the map picks instead, and draws every other basemap as before.
+
+Each tile has a number: `y * 2 ** pickZoom + x`, where `x` is its column, counted from 0 at 180 degrees west, and `y` its row, counted from 0 in the north, as the `{x}` and `{y}` of a `urlTemplate` count them at zoom `pickZoom`. `map:picking` events give the numbers of all the selected tiles, with the basemap's `title` as the `layerId`. Plain arithmetic turns a number back into its tile:
+
+```ts
+const pickZoom = 19;
+await grammar.run({
+  map: {
+    id: 'photo',
+    camera: { center: [-87.649, 41.872], zoom: 16 },
+    basemap: { source: 'esriWorldImagery', isPick: true, pickZoom },
+    layerRefs: [],
+  },
+});
+grammar.interactions.on('map:picking', ({ mapId, layerId, selection }) => {
+  if (mapId !== 'photo' || layerId !== 'Basemap') return;
+  const columns = 2 ** pickZoom;
+  const tiles = selection.map((n) => ({ z: pickZoom, x: n % columns, y: Math.floor(n / columns) }));
+});
+```
+
+A number can pass 32 bits, which JavaScript's bitwise operators cut it to, so use `%` and `Math.floor` as above. A selection holds at most 1,048,576 tiles, as many as lie in a tile ten zooms coarser than `pickZoom`: a double-click that would pass that changes nothing, and autk-map says so in the console. That is too many to spread into a call's arguments, as `Math.max(...selection)` would.
+
+`pickedComps` and `highlightOnMap` take the same numbers. The map's menu turns Click on and off for a basemap as for a layer, whether or not the spec sets `isPick`, so an app checks the `layerId` of each event. When the menu clears a selection, by turning Click off or giving it to another layer, a `map:picking` event arrives with an empty `selection`.
+
+autk-map lets one layer of a map pick, and the basemap counts as the first of them: a layer that sets `isPick`, or that a link or a plot's `mapRef` makes pick, takes the picks from it.
+
+A run refuses `isPick` on a map with `terrain`, where autk-map selects no tiles, and a `pickZoom` that is not a whole number from 0 to 26. It refuses the basemap's `pickedComps` without `isPick: true`, when a layer of the map picks instead, when an entry is not the number of a tile of `pickZoom`, and past 1,048,576 entries.
 
 ## Layer styling
 
@@ -974,13 +1010,13 @@ plot: [
 
 ## Interactions
 
-A layer with `isPick` and a plot with `events` report what the user selects on `grammar.interactions`: `map:picking` and `plot:selection` give feature ids, the positions of the selected features among those the layer or the plot draws (a map layer leaves out features without a geometry). Every map of the spec reports its picks, though several draw one table. To link a selection to other tables, name the columns whose values identify those rows with `selectFields` on the layer or the plot, for example `selectFields: ['nta2020']`. The grammar does not read it; the events still report feature ids, and the app reads the key values from those rows.
+A layer with `isPick` and a plot with `events` report what the user selects on `grammar.interactions`: `map:picking` and `plot:selection` give feature ids, the positions of the selected features among those the layer or the plot draws (a map layer leaves out features without a geometry). Every map of the spec reports its picks, though several draw one table. To link a selection to other tables, name the columns whose values identify those rows with `selectFields` on the layer or the plot, for example `selectFields: ['nta2020']`. The grammar does not read it; the events still report feature ids, and the app reads the key values from those rows. A `basemap` with `isPick` reports its selected tiles in `map:picking` events too, by their numbers (see [Selecting tiles](#selecting-tiles)).
 
 | Event | Field | Value |
 |---|---|---|
 | `map:picking` | `mapId` | The map the pick was made on: its `id`, else its index in `map` (0 for a single map). |
-| `map:picking` | `layerId` | The picked layer's id in its map: its `title`, else its `dataRef`. |
-| `map:picking` | `selection` | The picked features' ids. |
+| `map:picking` | `layerId` | The picked layer's id in its map: its `title`, else its `dataRef`. A basemap's is its `title`, else `Basemap`. |
+| `map:picking` | `selection` | The picked features' ids. For a basemap, the numbers of the selected tiles. |
 | `plot:selection` | `plotId` | The plot: its `id`, else its `dataRef`. |
 | `plot:selection` | `event` | The interaction: `click`, `brush`, `brushX` or `brushY`. |
 | `plot:selection` | `selection` | The selected features' ids. |
@@ -997,8 +1033,8 @@ An app sets selections with these calls, which take feature ids as the events gi
 | `mapLayers(dataRef, mapId?)` | Every layer that draws the table, each as `{ map, layerId, collection }`: the maps in the spec's order, each map's layers bottom first. `collection` is what the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order, or a raster's one feature. |
 | `mapLayer(dataRef, mapId?)` | The last of those: the last map's layer when several maps draw the table. |
 | `plotCollection(plotId)` | The collection the run handed the plot (its `id`, else its `dataRef`): the table's rows, in the order it draws them, so the ids of its `plot:selection` events are positions in its features. |
-| `highlightOnMap(dataRef, featureIds, mapId?)` | Highlights the features on each of those layers, and selects the same rows in the plots linked to the layers. |
-| `clearHighlightOnMap(dataRef, mapId?)` | Clears those highlights, and the linked plots' selections. |
+| `highlightOnMap(dataRef, featureIds, mapId?)` | Highlights the features on each of those layers, and selects the same rows in the plots linked to the layers. With a basemap's `title`, when no layer of any map draws a table of that name, selects the basemap's tiles of those numbers. |
+| `clearHighlightOnMap(dataRef, mapId?)` | Clears those highlights, and the linked plots' selections. With a basemap's `title`, clears its selected tiles. |
 | `setPlotSelection(plotId, featureIds, mapId?)` | Selects the features in the plot (its `id`, else its `dataRef`), and highlights the same rows on the layers it is linked to. |
 | `clearHighlightOnPlot(plotId, mapId?)` | Clears the plot's selection, and the highlights on the layers it is linked to. |
 
@@ -1008,7 +1044,10 @@ An app sets selections with these calls, which take feature ids as the events gi
 grammar.highlightOnMap('buildings', [3, 7]);           // every map that draws buildings
 grammar.highlightOnMap('buildings', [3, 7], 'after');  // the map whose id is 'after'
 grammar.clearHighlightOnMap('buildings', 0);           // the first map
+grammar.highlightOnMap('Basemap', [98530 * 2 ** 18 + 77200]); // the tile in column 77200 and row 98530, at pickZoom 18
 ```
+
+`mapLayers` and `mapLayer` do not list a basemap, which draws no table: `grammar.maps` gives the map that draws it.
 
 ### `selection`
 
@@ -1027,6 +1066,8 @@ Only the layer of a map that picks takes picks: a click there changes them, and 
 ```ts
 map: { layerRefs: [{ dataRef: 'parcels', isPick: true, pickedComps: [0, 4] }] }
 ```
+
+A `basemap` takes `pickedComps` too, the numbers of the tiles selected as the map is drawn, with the same rules (see [Selecting tiles](#selecting-tiles)).
 
 ## Page layout
 
