@@ -163,6 +163,18 @@ test("titles the axes with axisLabels, an axis without one by its column, and a 
     checkPlotKeys(plot({ axisLabels: [] }));
 });
 
+test('titles a density of groups by its numbers and their density, since the groups have no axis', () => {
+    const titles = (fields: Record<string, unknown> = {}) =>
+        plotOptions(plot({ mark: 'density', axis: ['kind', 'v', '@transform'], transform: { preset: 'density' }, ...fields }), rows).labels?.axis;
+    // It titled the axis of the numbers "kind", and that of their density "v".
+    assert.deepEqual(titles(), ['v', 'value']);
+    assert.deepEqual(titles({ axis: ['v', '@transform'] }), ['v', 'value']);
+    assert.deepEqual(titles({ axisLabels: ['Height'] }), ['Height', 'value']);
+    assert.deepEqual(titles({ axisLabels: ['Height', 'Share of the trees'] }), ['Height', 'Share of the trees']);
+    // A title for each column of axis, its groups among them.
+    assert.deepEqual(titles({ axisLabels: ['Species', 'Height', 'Share of the trees'] }), ['Height', 'Share of the trees']);
+});
+
 test('refuses axis titles that are not strings, more titles than axis columns, or two titles alike', () => {
     const list = 'axisLabels must be a list of titles, one for each column of axis.';
     refused({ axisLabels: 'Name' }, list);
