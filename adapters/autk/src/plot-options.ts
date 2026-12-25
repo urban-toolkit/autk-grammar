@@ -219,10 +219,13 @@ function domainSpecOf(spec: PlotSpec, rows: readonly (Feature | null | undefined
 /**
  * The title of each axis: its `axisLabels` entry, else its column's name, and `value`, autk-plot's own title, for the
  * axis that holds a transform's output, `@transform`. autk-plot titles the axes by the list it is handed, a table's
- * headers too, so the list holds a title for every column.
+ * headers too, so the list holds a title for every column. Only the groups of a density get none: its two axes hold the
+ * numbers and their density. `axisLabels` titles those two, by its last two titles when it titles the groups as well.
  */
 function axisTitles(spec: PlotSpec): string[] {
-    return spec.axis.map((column, at) => spec.axisLabels?.[at] ?? columnTitle(column));
+    const axis = spec.mark === 'density' ? spec.axis.slice(-2) : spec.axis;
+    const given = spec.axisLabels?.slice(-axis.length);
+    return axis.map((column, at) => given?.[at] ?? columnTitle(column));
 }
 
 /**
