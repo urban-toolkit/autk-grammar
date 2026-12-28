@@ -108,7 +108,7 @@ function hasPosition(coordinates: unknown): boolean {
 }
 
 /** Whether a geometry has any position: a null one has none, and nor does an empty one, which a map draws as nothing. */
-function hasShape(geometry: Geometry | null | undefined): boolean {
+export function hasShape(geometry: Geometry | null | undefined): boolean {
     if (!geometry) return false;
     if (geometry.type === 'GeometryCollection') return geometry.geometries.some(hasShape);
     return hasPosition(geometry.coordinates);

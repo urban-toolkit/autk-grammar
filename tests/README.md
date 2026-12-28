@@ -8,9 +8,9 @@ CI (`.github/workflows/e2e.yml`) runs them on every pull request to `main` and e
 
 - **locked**: the Autark versions in `package-lock.json`.
 - **latest**: the newest `@urban-toolkit/autk-*` releases on npm. A failure here while `locked` passes means a new Autark release broke the grammar.
-- **vendored**: the locked versions, with the autk-map packed in `tests/vendor` in place of npm's. People can select the tiles of its tile layers, and an address can name a tile by its edges, which no autk-map on npm allows yet. This leg runs `tests/basemap-tiles.spec.ts` alone, which does both on a basemap and fails with any other autk-map. The leg and the folder go once Autark releases the changes (see [`vendor/README.md`](vendor/README.md)).
+- **vendored**: the locked versions, with the autk-map and the autk-compute packed in `tests/vendor` in place of npm's, which can do what none on npm can yet. This leg runs the two test files that need them, and that fail with npm's: `tests/basemap-tiles.spec.ts` selects the tiles of a basemap and asks for them by their edges, and `tests/impact.spec.ts` renders each row's own looks and counts by class. The leg and the folder go once Autark releases the changes (see [`vendor/README.md`](vendor/README.md)).
 
-The workflow names the set in the environment variable `AUTARK`. When it is `vendored`, `tests/playwright.config.ts` collects `basemap-tiles.spec.ts` alone, and otherwise every other test file.
+The workflow names the set in the environment variable `AUTARK`. When it is `vendored`, `tests/playwright.config.ts` collects these two files alone, and otherwise every other test file.
 
 ## Running locally
 
@@ -21,12 +21,13 @@ npm run test:e2e
 
 The tests need a Chrome with WebGPU. They use the system Chrome when it is installed; otherwise point `CHROME_PATH` at a Chrome binary.
 
-To run them as the `vendored` leg does, put the packed autk-map in place of npm's first. `node_modules/.vite` goes too: Vite keeps the packages it has bundled there, and would go on serving npm's autk-map. `npm ci` brings npm's back.
+To run them as the `vendored` leg does, put the two packed packages in place of npm's first. `node_modules/.vite` goes too: Vite keeps the packages it has bundled there, and would go on serving npm's. `npm ci` brings npm's back.
 
 ```sh
-rm -rf node_modules/.vite node_modules/@urban-toolkit/autk-map
-mkdir node_modules/@urban-toolkit/autk-map
+rm -rf node_modules/.vite node_modules/@urban-toolkit/autk-map node_modules/@urban-toolkit/autk-compute
+mkdir node_modules/@urban-toolkit/autk-map node_modules/@urban-toolkit/autk-compute
 tar -xzf tests/vendor/urban-toolkit-autk-map-5.0.0-curio.2.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-map
+tar -xzf tests/vendor/urban-toolkit-autk-compute-5.0.0-curio.1.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-compute
 AUTARK=vendored npm run test:e2e
 ```
 

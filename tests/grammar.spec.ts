@@ -3322,6 +3322,59 @@ test('runs a render compute pass into a new table', async ({ page }) => {
     expect((await page.evaluate(() => window.mapLayers('map0'))).map((layer) => [layer.id, layer.type])).toEqual([['box_surface', 'surface'], ['visibility', 'buildings']]);
 });
 
+test('renders from a viewpoint at its own height, which autk-db keeps, from a source in meters or in degrees', async ({ page }) => {
+    // Two walls 150 m tall and 500 m long, 100 m apart, and an eye midway that looks straight up through a lens of 90
+    // degrees. On the ground a wall 50 m away and 150 m tall hides all but 50 of every 150 m across the view, about a third
+    // of the frame. At 50 m up, the walls rise 100 m above the eye and hide half of it.
+    const walls = scene('walls', [[block(-90, -50, -250, 250), { height: 150 }], [block(50, 90, -250, 250), { height: 150 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 0)], [eye(0, 0, 50)]]);
+    // The same two eyes in degrees, which autk-db transforms as it loads them.
+    const inDegrees: CustomDataSourceSpec = {
+        type: 'geojson', outputTableName: 'eyes_in_degrees',
+        geojsonObject: { type: 'FeatureCollection', features: [0, 50].map((z) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [-74.0134515834214, 40.712764850600436, z] } })) },
+    };
+    const skyFrom = (dataRef: string): ComputeSpec => ({
+        type: 'render', outputTableName: `sky_${dataRef}`, layers: [{ id: 'walls', dataRef: 'walls', type: 'buildings' }],
+        viewpoints: { dataRef, sampling: { pitchDeg: 90 } }, aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' },
+    });
+    await runSpec(page, { workspaces: inMeters, data: [ground, walls, eyes, inDegrees], compute: [skyFrom('eyes'), skyFrom('eyes_in_degrees')] });
+    for (const table of ['eyes', 'eyes_in_degrees']) {
+        const heights = await page.evaluate(async (name) =>
+            (await window.grammar.data[name]).features.map((feature) => (feature.geometry as { coordinates: number[] }).coordinates[2]), table);
+        expect(heights, `the heights of ${table} in autk-db`).toEqual([0, 50]);
+        expect(await valuesOf(page, `sky_${table}`, 2, 'compute.render.classes.sky'), table).toEqual([0.34375, 0.5]);
+    }
+});
+
+test('looks the way of each row and counts by class, or refuses both when the installed autk-compute can do neither', async ({ page }) => {
+    // A tower to the north of the eye and one to the east, and a row for each way. Autark 5.0.0's autk-compute knows neither
+    // key and would have both rows look east and count both towers as buildings, without a word. One that can do both, as
+    // that of tests/vendor (see impact.spec.ts), sees one tower from each row.
+    const towers = scene('towers', [[block(-20, 20, 40, 50), { height: 90, name: 'north' }], [block(40, 50, -20, 20), { height: 90, name: 'east' }]], 'buildings');
+    const views = scene('views', [[eye(0, 0, 45), { bearing: 0 }], [eye(0, 0, 45), { bearing: 90 }]]);
+    const attempt = async (pass: Partial<ComputeSpec>): Promise<Array<Record<string, number>> | string> => {
+        const layers = [{ id: 'towers', dataRef: 'towers', type: 'buildings' }];
+        try {
+            await runSpec(page, { workspaces: inMeters, data: [ground, towers, views], compute: [{ type: 'render', outputTableName: 'seen', layers, viewpoints: { dataRef: 'views' }, aggregation: { type: 'classes' }, ...pass } as ComputeSpec] });
+        } catch (error) {
+            return (error as Error).message;
+        }
+        return await valuesOf(page, 'seen', 2, 'compute.render.classes') as Array<Record<string, number>>;
+    };
+    // Each tower covers 32 of the 64 columns and all rows of its own look.
+    const own = await attempt({ viewpoints: { dataRef: 'views', direction: { bearing: 'bearing' } } } as Partial<ComputeSpec>);
+    if (typeof own === 'string') expect(own).toContain('Render pass "seen": the installed autk-compute cannot look its own way from each row. Take viewpoints.direction out, or install an Autark release that can.');
+    else expect(own).toEqual([{ buildings: 0.5 }, { buildings: 0.5 }]);
+    const byName = await attempt({ layers: [{ id: 'towers', dataRef: 'towers', type: 'buildings', classProperty: 'name' }], aggregation: { type: 'classes', by: 'class' } } as Partial<ComputeSpec>);
+    if (typeof byName === 'string') expect(byName).toContain('Render pass "seen": the installed autk-compute cannot count by class. Take aggregation.by and each classProperty out, or install an Autark release that can.');
+    else expect(byName).toEqual([{ north: 0, east: 0.5 }, { north: 0, east: 0.5 }]);
+    // Refused by every autk-compute, before it is asked.
+    expect(await attempt({ viewpoints: { dataRef: 'views', direction: { bearing: 'bearing' }, sampling: { directions: 4 } } } as Partial<ComputeSpec>))
+        .toContain('Render pass "seen": viewpoints.direction gives each row its own looks: take out viewpoints.sampling.');
+    // So is a pass that a host hands over without its viewpoints.
+    expect(await attempt({ viewpoints: undefined } as unknown as Partial<ComputeSpec>)).toContain('Render pass "seen": viewpoints must be an object that names the table to look from, { dataRef }, not undefined.');
+});
+
 test('draws the windows of a building-windows render pass as points', async ({ page }) => {
     const { tables } = await runSpec(page, {
         ...boxSpec({ bbox: BOX }),

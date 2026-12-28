@@ -8,9 +8,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const schema = JSON.parse(readFileSync(join(root, 'adapters/autk/build/autk-grammar-schema.json'), 'utf8'));
-const validate = new Ajv({ allErrors: true, allowUnionTypes: true }).compile(schema);
+// What Ajv says as it compiles the schema, which a host that does so by the README's recipe reads in its console.
+const said: string[] = [];
+const hear = (message: unknown) => said.push(String(message));
+const validate = new Ajv({ allErrors: true, allowUnionTypes: true, logger: { log: hear, warn: hear, error: hear } }).compile(schema);
 
 let failures = 0;
+if (said.length > 0) {
+    failures++;
+    console.error(`FAIL the schema compiles without a word: Ajv said ${said.length}, the first of them ${said[0]}`);
+}
 function expect(name: string, doc: unknown, valid: boolean) {
     const ok = validate(doc);
     if (ok !== valid) {
@@ -178,6 +185,35 @@ expect('render pass with a bad aggregation', { compute: [{ ...render, aggregatio
 const drawnTypes = ['surface', 'parks', 'water', 'roads', 'buildings', 'polygons', 'polylines'];
 expect('render pass with a layer of each type it draws', { compute: [{ ...render, layers: drawnTypes.map((type) => ({ id: type, dataRef: type, type })) }] }, true);
 expect('render pass with a points layer, which it cannot draw', { compute: [{ ...render, layers: [{ id: 'p', dataRef: 'p', type: 'points' }] }] }, false);
+const looking = (direction: unknown, viewpoints: Record<string, unknown> = {}) => ({ compute: [{ ...render, viewpoints: { dataRef: 'views', direction, ...viewpoints } }] });
+expect('render pass, each row its own way', looking({ bearing: 'bearing', pitch: 'pitch' }), true);
+expect('render pass, each row level', looking({ bearing: 'bearing' }, { strategy: { type: 'centroid' } }), true);
+expect('render pass, each row along a vector and to both sides', looking({ vector: 'normal', turns: [-30, 0, 30] }), true);
+expect('render pass, each row its own way and by sampling', looking({ bearing: 'bearing' }, { sampling: { directions: 8 } }), false);
+expect('render pass, each row its own way and by windows', looking({ bearing: 'bearing' }, { strategy: { type: 'building-windows', floors: 3 } }), false);
+expect('render pass with an empty direction', looking({}), false);
+expect('render pass with a direction by bearing and vector', looking({ bearing: 'bearing', vector: 'normal' }), false);
+expect('render pass with a direction by vector and pitch', looking({ vector: 'normal', pitch: 'pitch' }), false);
+expect('render pass with a pitch alone', looking({ pitch: 'pitch' }), false);
+expect('render pass with a bearing of its own', looking({ bearing: 90 }), false);
+expect('render pass with a direction as a column', looking('bearing'), false);
+expect('render pass with no turn', looking({ bearing: 'bearing', turns: [] }), false);
+expect('render pass with a turn as a number', looking({ bearing: 'bearing', turns: 30 }), false);
+expect('render pass with a turn as text', looking({ bearing: 'bearing', turns: ['30'] }), false);
+expect('render pass with a direction of a misspelled key', looking({ bearing: 'bearing', turn: [0] }), false);
+const byClass = (layer: Record<string, unknown> = {}, aggregation: Record<string, unknown> = {}) =>
+    ({ compute: [{ ...render, layers: [{ id: 'b', dataRef: 'b', type: 'buildings', classProperty: 'use', ...layer }, { id: 'g', dataRef: 'g', type: 'polygons' }], aggregation: { type: 'classes', by: 'class', ...aggregation } }] });
+expect('render pass by class', byClass(), true);
+expect('render pass by class, with the sky', byClass({ classProperty: 'compute.use' }, { includeBackground: true, backgroundLayerType: 'sky' }), true);
+expect('render pass by class, its layers under their ids', byClass({ classProperty: undefined }), true);
+expect('render pass by type, said aloud', byClass({ classProperty: undefined }, { by: 'type' }), true);
+expect('render pass by type, with a class column', byClass({}, { by: 'type' }), false);
+expect('render pass with a class column, and no by', byClass({}, { by: undefined }), false);
+expect('render pass by class, its column without a name', byClass({ classProperty: '' }), false);
+expect('render pass by class, its column a number', byClass({ classProperty: 3 }), false);
+expect('render pass by layer', byClass({ classProperty: undefined }, { by: 'layer' }), false);
+expect('render pass of objects by class', byClass({ classProperty: undefined }, { type: 'objects' }), false);
+expect('render pass of objects with a class column', byClass({}, { type: 'objects', by: undefined }), false);
 const windowsPass = { type: 'windows', dataRef: 'b', floors: 3, outputTableName: 'w' };
 expect('windows pass', { compute: [windowsPass] }, true);
 expect('windows pass drawn as polygons, in a workspace', { compute: [{ ...windowsPass, layerType: 'polygons', workspace: 'west' }] }, true);
@@ -734,6 +770,11 @@ const newKeys: Array<[string, string[]]> = [
     ['UrbanSpec', ['map.camera.standAt']],
     ['CameraStand', ['', 'dataRef', 'key', 'picked', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'fov']],
     ['StandingDirection', ['']],
+    ['RenderLayerSpec', ['classProperty']],
+    ['RenderViewpointsSpec', ['', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'direction.turns']],
+    ['ViewDirection', ['']],
+    ['RenderAggregationSpec', ['', 'by']],
+    ['RenderCameraSpec', ['']],
     ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
     ['TerrainTileSpec', ['', 'tileSource']],
     ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],

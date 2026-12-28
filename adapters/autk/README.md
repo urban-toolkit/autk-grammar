@@ -316,11 +316,12 @@ A render pass renders tables on the GPU from each viewpoint, in several directio
 |---|---|
 | `outputTableName` | The new table. Required. |
 | `layerType` | How a map draws it. Defaults to the type of the viewpoints table, or to `points` with the `building-windows` strategy, whose result holds one point per window. |
-| `layers` | The tables drawn into the frames: `{ id, dataRef, type, objectIdProperty }`. `id` names the layer in the pass, `type` sets how it is drawn (`surface`, `parks`, `water`, `roads`, `buildings`, `polygons` or `polylines`: a render pass draws no points, and a run refuses any other type), and `objectIdProperty` names the property that holds an object's id. |
+| `layers` | The tables drawn into the frames: `{ id, dataRef, type, objectIdProperty, classProperty }`. `id` names the layer in the pass, `type` sets how it is drawn (`surface`, `parks`, `water`, `roads`, `buildings`, `polygons` or `polylines`: a render pass draws no points, and a run refuses any other type), `objectIdProperty` names the property that holds an object's id, and `classProperty` the column of each row's class (see [Counts by class](#looks-of-each-rows-own-and-counts-by-class)). |
 | `viewpoints.dataRef` | The table whose features the frames are rendered from. |
 | `viewpoints.strategy` | `{ type: 'centroid' }`, the default: a viewpoint at each feature's centroid. `{ type: 'building-windows', floors }`: windows along each building's facades, `floors` rows of them up its height, each looking out from the facade and 30 degrees to either side. The result then holds one point per window instead of the table's features. |
 | `viewpoints.sampling` | With `centroid`, the directions each viewpoint looks in: `directions` of them (1 by default), evenly spaced around the horizon, the first at `azimuthOffsetDeg` degrees counterclockwise from east (0 by default), all at `pitchDeg` degrees above the horizontal (0 by default). |
-| `aggregation` | `{ type: 'classes' }` writes the share of each feature's frame pixels that each layer type covers, from 0 to 1. `includeBackground: true` also counts the pixels no layer covers, such as the sky, as one more class, `backgroundLayerType` (`background` by default). `{ type: 'objects' }` writes, for each object seen, the share of the feature's frames that show it. |
+| `viewpoints.direction` | In place of `sampling`, the way each viewpoint looks, by its own columns (see [Looks of each row's own](#looks-of-each-rows-own-and-counts-by-class)). |
+| `aggregation` | `{ type: 'classes' }` writes the share of each feature's frame pixels that each layer type covers, from 0 to 1, or with `by: 'class'` that each class of the layers' rows covers. `includeBackground: true` also counts the pixels no layer covers, such as the sky, as one more class, `backgroundLayerType` (`background` by default). `{ type: 'objects' }` writes, for each object seen, the share of the feature's frames that show it. |
 | `camera` | The lens of the frames: `fov`, the field of view of each square frame in degrees (90 by default), and `clip: { near, far }`, the nearest and farthest distances drawn, in workspace units (1 and 5000 by default). Unlike a map's `camera`, it sets no position or direction: `viewpoints` does. |
 | `tileSize` | The size of each frame in pixels, a multiple of 8. Defaults to 64. |
 | `writeBack` | Also keep the result in autk-db (see [`writeBack`](#writeback)). |
@@ -336,6 +337,57 @@ await grammar.run({
     aggregation: { type: 'classes', includeBackground: true },
   }],
   map: { layerRefs: [{ dataRef: 'buildings' }, { dataRef: 'skyView', getFnv: 'compute.render.classes.background' }] },
+});
+```
+
+### Looks of each row's own, and counts by class
+
+**These two wait for an Autark release.** The autk-compute of Autark 5.0.0 can do neither, so with it a run refuses them, before it measures anything.
+
+`viewpoints.direction` names the columns that say which way each viewpoint looks, where `sampling` gives all of them the same ways:
+
+| Field | Effect |
+|---|---|
+| `bearing` | The column of a compass heading: degrees clockwise from north, the y axis of the workspace. |
+| `pitch` | The column of an angle above the horizon, in degrees from -90, straight down, to 90, straight up. Without it, every row looks level. |
+| `vector` | In place of both, the column of a direction `[x, y, z]` along east, north and up, of any length, such as the `normal` of a [windows pass](#windows-passes). The text of such a list is read too. |
+| `turns` | The looks of each row, in degrees clockwise around the vertical from its own direction. `[0]` by default; `[-30, 0, 30]` also looks to either side. |
+
+The result has a row for each viewpoint, in the same order, with the mean of its looks. The eye is the row's point, as high as its third coordinate says. Without a third coordinate it is on the ground, at z = 0. Of a row with another shape, it is the middle of the shape. A run refuses rows without a direction, saying how many, and `sampling` or the `building-windows` strategy beside `direction`.
+
+`aggregation.by: 'class'` counts pixels by the class of the row they show, in place of the type of its layer. A layer's `classProperty` names the column of its classes, by its dot path, and a layer without one is a class by itself, its `id`. `compute.render.classes` then holds each class's share, in the order the classes first appear, the background last. Classes that are whole numbers, such as land use codes, come before the others, in the order of the numbers. Layers that share a class add up. A run refuses rows without a class, a class with the background's name, and more than 254 classes.
+
+**Which rows are read.** A pass with either key reads every row of a GeoJSON source, whole, for its layers and its viewpoints. Of any other source, and of a table that a join or an update changed, it reads only the rows autk-db kept. autk-db cuts most tables to the workspace's first one (see [Extent and crop layer](#extent-and-crop-layer)): with a city loaded first, it drops the eyes in the street, and keeps of the ground only what the buildings stand on. So load a table that covers the others first. A run refuses viewpoints without a place, such as an empty point, saying how many. A pass with neither key reads what autk-db kept of every table, as a map draws it.
+
+**The workspace has to be in meters,** as heights are. A run refuses a pass with either key in a workspace in degrees or in feet, such as `EPSG:2263`, where the ground would be 3.28 times too wide beside the heights. World Mercator, autk-db's default, is in meters, but it widens the ground away from the equator, 1.32 times at New York, so a pass finds buildings that much farther away there, and more sky. Set the place's UTM zone in `workspaces`, as below.
+
+```ts
+const box = (x, y, width, depth) => [[[x, y], [x + width, y], [x + width, y + depth], [x, y + depth], [x, y]]];
+const row = (type, coordinates, properties) => ({ type: 'Feature', properties, geometry: { type, coordinates } });
+const table = (outputTableName, layerType, features) =>
+  ({ type: 'geojson', outputTableName, layerType, coordinateFormat: 'EPSG:32618', geojsonObject: { type: 'FeatureCollection', features } });
+
+await grammar.run({
+  workspaces: [{ coordinateFormat: 'EPSG:32618', precisionGrid: 0.01 }],
+  data: [
+    table('ground', 'polygons', [row('Polygon', box(583200, 4507200, 300, 300), { kind: 'grass' })]),
+    table('things', 'buildings', [
+      row('Polygon', box(583300, 4507380, 60, 20), { kind: 'house', height: 25 }),
+      row('Polygon', box(583380, 4507340, 10, 10), { kind: 'tree', height: 12 }),
+    ]),
+    table('views', 'points', [row('Point', [583330, 4507300, 1.6], { bearing: 0 }), row('Point', [583330, 4507300, 1.6], { bearing: 60 })]),
+  ],
+  compute: [{
+    type: 'render',
+    outputTableName: 'seen',
+    layers: [
+      { id: 'things', dataRef: 'things', type: 'buildings', classProperty: 'kind' },
+      { id: 'ground', dataRef: 'ground', type: 'polygons', classProperty: 'kind' },
+    ],
+    viewpoints: { dataRef: 'views', direction: { bearing: 'bearing' } },
+    aggregation: { type: 'classes', by: 'class', includeBackground: true, backgroundLayerType: 'sky' },
+  }],
+  plot: { dataRef: 'seen', mark: 'table', axis: ['bearing', { startsWith: 'compute.render.classes.' }] }, // house, tree, grass, sky
 });
 ```
 
@@ -1271,7 +1323,7 @@ A host that runs part of a spec itself, a server that loads its tables for examp
 | Export | Effect |
 |---|---|
 | `createDataAdapter(targets?, cache?, computeCache?, computeTypes?)` | The data adapter. Its `resolveWorkspaces(db, workspaces)` sets up a spec's `workspaces` before the first source loads, and its `resolveSource(db, source)` loads one `data` entry. Each takes an autk-db database, a new one when `db` is undefined, and returns it. `cache` receives each GeoJSON table and each table a join or an update wrote. `computeCache` and `computeTypes` are the compute adapter's `cache` and `types`: each table a source writes leaves them, so the maps and plots read what a source after compute wrote. |
-| `createComputeAdapter(cache?, types?, sources?)` | The compute adapter. Its `resolveCompute(db, pass)` runs one `compute` entry, on the GPU or, for a windows or clusters pass, on the CPU. The results are kept in `cache`, and in autk-db too for a pass with `writeBack`; `types` receives the layer type of each table a pass wrote under its own `outputTableName`. `sources` is the cache `createDataAdapter` fills, from which a pass reads a `fromFeature` table a GeoJSON source loaded in its workspace's CRS. |
+| `createComputeAdapter(cache?, types?, sources?)` | The compute adapter. Its `resolveCompute(db, pass)` runs one `compute` entry, on the GPU or, for a windows or clusters pass, on the CPU. The results are kept in `cache`, and in autk-db too for a pass with `writeBack`; `types` receives the layer type of each table a pass wrote under its own `outputTableName`. `sources` is the cache `createDataAdapter` fills, from which a pass reads a `fromFeature` table a GeoJSON source loaded in its workspace's CRS, and a render pass with `viewpoints.direction` or `aggregation.by` every row of its layers and its viewpoints. |
 | `createComputeSteps()` | A run's workspaces, sources and compute passes, one call at a time, on an autk-db database the host owns: a data adapter and a compute adapter wired to one another as `AutkGrammar` wires its own, and each pass's result as the grammar holds it (see [Compute steps on a host's database](#compute-steps-on-a-hosts-database)). |
 | `AutkGrammar`'s options `wrapComputeAdapter` and `wrapDataAdapter` (`AutkGrammarOptions`) | A host's own adapters around the grammar's, which every run of the grammar calls instead: a check around each pass, a kind of source of its own, or a database of its own for the run (see [A host's own adapters around a run's](#a-hosts-own-adapters-around-a-runs)). |
 | `AutkGrammar`'s `mapLayers(dataRef, mapId?)` and `plotCollection(plotId)` | What the last run handed each view: each layer's `collection`, the one autk-map was handed for it (the features of its table that have a geometry, or a raster's one), and each plot's collection, its rows (see [Interactions](#interactions)). Each is the collection itself, not a copy, to read and leave as it is; `destroy()` and the next run let them go. |

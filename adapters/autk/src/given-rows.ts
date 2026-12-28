@@ -1,15 +1,17 @@
 import type { AutkDb } from '@urban-toolkit/autk-db';
-import type { FeatureCollection } from 'geojson';
+import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
 import { exportKey, exportOf } from './drawn';
 import type { LayerExports } from './drawn';
 import type { ComputeCache, GeoJsonCache } from './types';
 import { layerOf, notedSourceCrs, tableKey } from './workspace';
 
 /**
- * A table's rows as its source gave them, for a view that needs every row at its own place: a layer of windows, and a
- * camera that stands at a row. autk-db cuts each table it loads to the first one, and a point stays only where it touches
- * one of the first table's polygons. A window's point lies on its wall, so once it is moved to the workspace's CRS and
- * put on its grid, it can lie a hair outside its own building, and autk-db drops the row.
+ * A table's rows as its source gave them, where every row is needed, whole and at its own place: for a layer of windows, a
+ * camera that stands at a row, and the layers and viewpoints of a pass that looks each row's own way or counts by class.
+ * autk-db cuts each table it loads to the first one: a building or a point stays only where it touches one of the first
+ * table's polygons, and any other shape keeps what lies in them. With a city loaded first, an eye in the street is gone, and
+ * all that is left of the ground is what the buildings stand on. A window's point lies on its wall, so once it is moved to
+ * the workspace's CRS and put on its grid, it can lie a hair outside its own building, and autk-db drops the row.
  */
 
 /** A table's rows, and the CRS of their coordinates. */
@@ -32,6 +34,62 @@ export async function givenRows(db: AutkDb, name: string, workspace: string | un
     // A join or an update put autk-db's own copy in the cache, in the workspace's CRS, with no note of another.
     if (given) return { collection: given, crs: notedSourceCrs(given) ?? crs };
     return { collection: await exportOf(exports, exportKey(key), () => layerOf(db, name)), crs };
+}
+
+/**
+ * The rows of the table `name` as a pass draws them or looks from them: every one its GeoJSON source gave, whole, in the
+ * CRS of the workspace `db` works in and on its precision grid, as autk-db keeps what it does not cut, so a look falls
+ * where one of autk-db's own does. Heights stay as they are. A row without a shape there keeps none. An earlier pass's
+ * result comes as it is, and so does autk-db's table of another source, the only copy there is.
+ */
+export async function givenShapes(db: AutkDb, name: string, workspace: string | undefined, { computed, sources }: RowCaches): Promise<FeatureCollection> {
+    const key = tableKey(workspace, name);
+    const given = computed?.has(key) ? undefined : sources?.get(key);
+    if (!given) return (await givenRows(db, name, workspace, { computed })).collection;
+    const { crs, precisionGrid } = db.getWorkspaceConfiguration();
+    const from = notedSourceCrs(given) ?? crs;
+    const rows = given.features as Array<Feature<Geometry | null>>;
+    const places: PlanPoint[] = [];
+    for (const { geometry } of rows) movedShape(geometry, (position) => { places.push([position[0], position[1]]); return position; });
+    const points = await movePoints(db, places, from, crs);
+    const steps = precisionGrid ? 1 / precisionGrid : undefined;
+    let next = 0;
+    const move = (position: Position): Position | undefined => {
+        const point = points[next++];
+        return point && [...point.map((value) => (steps ? Math.round(value * steps) / steps : value)), ...position.slice(2)];
+    };
+    const moved: FeatureCollection & { crs?: unknown } = { ...given, features: rows.map((row) => (row.geometry ? { ...row, geometry: movedShape(row.geometry, move) } : row)) as Feature[] };
+    if (from !== crs) {
+        // What the source says of its box and its CRS is not true of the rows it was moved to.
+        delete moved.bbox;
+        delete moved.crs;
+    }
+    return moved;
+}
+
+/** How many lists deep the positions of each kind of shape lie in its coordinates, so that a list of none is told from a position without numbers. */
+const POSITIONS_AT = { Point: 0, MultiPoint: 1, LineString: 1, MultiLineString: 2, Polygon: 2, MultiPolygon: 3 } as const;
+
+/**
+ * `shape` with each of its positions, in their order, where `move` puts it, or `null` when one of them has no place there. A
+ * position without two numbers, as the one of an empty point, has none in any CRS, and `move` is not asked for it.
+ */
+function movedShape(shape: Geometry | null, move: (position: Position) => Position | undefined): Geometry | null {
+    if (!shape) return null;
+    if (shape.type === 'GeometryCollection') {
+        const members = shape.geometries.map((member) => movedShape(member, move));
+        return members.includes(null) ? null : { ...shape, geometries: members as Geometry[] };
+    }
+    let whole = true;
+    const moved = (coordinates: unknown[], depth: number): unknown[] => {
+        if (depth > 0) return (coordinates as unknown[][]).map((member) => moved(member, depth - 1));
+        const [x, y] = coordinates ?? [];
+        const position = Number.isFinite(x) && Number.isFinite(y) ? move(coordinates as Position) : undefined;
+        whole &&= position !== undefined;
+        return position ?? [];
+    };
+    const coordinates = moved(shape.coordinates, POSITIONS_AT[shape.type]);
+    return whole ? { ...shape, coordinates } as Geometry : null;
 }
 
 /** A position's `x` and `y`. */

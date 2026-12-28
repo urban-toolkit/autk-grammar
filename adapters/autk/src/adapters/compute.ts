@@ -5,8 +5,13 @@ import { AutkComputeEngine } from '@urban-toolkit/autk-compute';
 import { FeatureCollection } from 'geojson';
 import { ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { computeLayerNames, runCompute } from '../compute-params';
-import { clustersTable, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../compute-tables';
+import { clustersTable, hasShape, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../compute-tables';
+import { givenShapes } from '../given-rows';
+import { backgroundOf, classesOf, cutByClass } from '../render-layers';
+import { abilitiesNeeded, abilityRefusal, eyesOf, partsRefusal, passKeysRefusal, placesIn, viewpointsOf } from '../render-looks';
+import type { PassParams, RenderRunner } from '../render-looks';
 import { enterWorkspace, inWorkspaceCrs, tableKey, layerOf } from '../workspace';
+import { unitRefusal } from '../workspace-unit';
 import { writeBack } from '../write-back';
 import { rowKeys } from '../rows';
 
@@ -16,8 +21,17 @@ import { rowKeys } from '../rows';
  */
 const RENDER_LAYER_TYPES: ReadonlyArray<RenderLayerSpec['type']> = ['surface', 'parks', 'water', 'roads', 'buildings', 'polygons', 'polylines'];
 
+/** Why a render pass refuses its layers, one of a type it cannot draw, or `undefined` when it draws them all. */
+function typeRefusal(layers: RenderComputeSpec['layers']): string | undefined {
+    const layer = layers.find(({ type }) => !(RENDER_LAYER_TYPES as readonly string[]).includes(type));
+    return layer && `layer "${layer.id}" has the type "${layer.type}", which a render pass cannot draw. A layer's type is one of ${RENDER_LAYER_TYPES.join(', ')}.`;
+}
+
 /** The `type` of each kind of compute pass; a pass without one is a GPGPU pass. */
 const COMPUTE_TYPES: ReadonlyArray<NonNullable<ComputeSpec['type']>> = ['gpgpu', 'render', 'windows', 'clusters'];
+
+/** Runs a render pass on the installed autk-compute, one function for all of them, so what it can do is asked once a page. */
+const renderPass: RenderRunner = (params) => new AutkComputeEngine().renderPipeline(params);
 
 /** The type of the table `name`, which the database knows or an earlier pass wrote. */
 function layerTypeOf(db: AutkDb, name: string, workspace: string | undefined, types?: ComputeLayerTypes): LayerType | undefined {
@@ -49,7 +63,8 @@ function sourceRowsKept(kept: FeatureCollection, source: FeatureCollection | und
  * first. `types` receives the layer type of each
  * table a pass wrote under its own `outputTableName`, which a map needs to draw it. `sources` is the cache the data
  * adapter fills: a pass reads a `fromFeature` table from it next, the features autk-db kept of it, when a GeoJSON source
- * put the table there with its coordinates in the workspace's CRS.
+ * put the table there with its coordinates in the workspace's CRS, and a render pass with a `direction` or a count `by`
+ * reads its layers and its viewpoints from it, every row the source gave.
  */
 export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerTypes, sources?: GeoJsonCache): ComputeAdapter {
 
@@ -75,30 +90,47 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
         if (spec.outputTableName && type) types?.set(tableKey(spec.workspace, name), type);
     }
 
+    /** Every row the source of a table gave, whole, for a pass that looks each row's own way or counts by class. */
+    const readWhole = (db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> => givenShapes(db, name, workspace, { computed: cache, sources });
+
+    /** The rows of such a pass's layer: those of {@link readWhole} that have a shape, since autk-core stops at one without, or at an empty polygon. */
+    async function readLayer(db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> {
+        const table = await readWhole(db, name, workspace);
+        return { ...table, features: table.features.filter((row) => hasShape(row.geometry)) };
+    }
+
+    /** Why such a pass, which looks from the rows of `views`, is refused in its workspace, one that is not in meters. Without a place among them, it is refused for that. */
+    async function workspaceRefusal(db: AutkDb, views: FeatureCollection): Promise<string | undefined> {
+        const [place] = placesIn(views);
+        return place && await unitRefusal(db, [place.origin[0], place.origin[1]]);
+    }
+
     async function resolveRender(db: AutkDb, spec: RenderComputeSpec): Promise<void> {
-        for (const layer of spec.layers) {
-            if (!(RENDER_LAYER_TYPES as readonly string[]).includes(layer.type))
-                throw new Error(`Render pass "${spec.outputTableName}": layer "${layer.id}" has the type "${layer.type}", which a render pass cannot draw. A layer's type is one of ${RENDER_LAYER_TYPES.join(', ')}.`);
+        const refuse = (message: string) => new Error(`Render pass "${spec.outputTableName}": ${message}`);
+        const refused = partsRefusal(spec) ?? typeRefusal(spec.layers) ?? passKeysRefusal(spec) ?? await abilityRefusal(renderPass, abilitiesNeeded(spec));
+        if (refused) throw refuse(refused);
+
+        const { viewpoints, aggregation, camera, tileSize } = spec;
+        const byClass = aggregation.type === 'classes' && aggregation.by === 'class';
+        // Without either key, a pass reads its tables as a map draws them, cut to the first one, as it did before it had them.
+        const whole = viewpoints.direction !== undefined || aggregation.by !== undefined;
+        const layers = await Promise.all(spec.layers.map(async (layer) => ({ layer, dataRef: layer.dataRef, collection: await (whole ? readLayer : read)(db, layer.dataRef, spec.workspace) })));
+        const views = await (whole ? readWhole : read)(db, viewpoints.dataRef, spec.workspace);
+        const unit = whole ? await workspaceRefusal(db, views) : undefined;
+        if (unit) throw refuse(unit);
+        let params: PassParams;
+        try {
+            // autk-compute gives a row without a place 0 of every class, the sky among them.
+            if (whole) eyesOf(views, viewpoints.dataRef);
+            params = {
+                layers: byClass ? layers.flatMap(cutByClass) : layers.map(({ layer: { id, type, objectIdProperty }, collection }) => ({ id, collection, type, objectIdProperty })),
+                viewpoints: viewpointsOf(viewpoints, views), aggregation, camera, tileSize,
+            };
+            if (byClass) classesOf(params.layers, backgroundOf(aggregation));
+        } catch (error) {
+            throw refuse(error instanceof Error ? error.message : String(error));
         }
-
-        const layers = await Promise.all(spec.layers.map(async (layer) => ({
-            id: layer.id,
-            collection: await read(db, layer.dataRef, spec.workspace),
-            type: layer.type,
-            objectIdProperty: layer.objectIdProperty,
-        })));
-
-        const result = await new AutkComputeEngine().renderPipeline({
-            layers,
-            viewpoints: {
-                collection: await read(db, spec.viewpoints.dataRef, spec.workspace),
-                strategy: spec.viewpoints.strategy,
-                sampling: spec.viewpoints.sampling,
-            },
-            aggregation: spec.aggregation,
-            camera: spec.camera,
-            tileSize: spec.tileSize,
-        });
+        const result = await renderPass(params);
 
         // With `building-windows` the result holds one point per window, not the viewpoints' features.
         await store(db, result, spec.viewpoints.dataRef, `Render pass "${spec.outputTableName}"`, spec,

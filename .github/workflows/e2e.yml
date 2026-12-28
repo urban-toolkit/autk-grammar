@@ -33,9 +33,9 @@ jobs:
       matrix:
         # locked: the versions in package-lock.json
         # latest: the newest Autark releases on npm, to catch releases that break the grammar
-        # vendored: the locked versions with the autk-map of tests/vendor, whose basemap tiles can be selected, and asked
-        #           for by their edges, which no autk-map on npm can do yet. It goes, with that folder, once Autark
-        #           releases the changes.
+        # vendored: the locked versions with the autk-map and the autk-compute of tests/vendor, which can do what none on
+        #           npm can yet: select a basemap's tiles and ask for them by their edges, and render each row's own looks,
+        #           count by class and count an object's pixels. It goes, with that folder, once Autark releases the changes.
         autark: [locked, latest, vendored]
 
     steps:
@@ -62,20 +62,23 @@ jobs:
             @urban-toolkit/autk-plot@latest \
             @urban-toolkit/autk-compute@latest
 
-      # Unpacked in place of npm's copy, not installed: the adapter asks for autk-map ^5.0.0, which a prerelease of 5.0.0
+      # Unpacked in place of npm's copies, not installed: the adapter asks for each as ^5.0.0, which a prerelease of 5.0.0
       # does not satisfy, so `npm install` could leave npm's copy beside it, for the adapter to load without a word.
-      - name: Use the autk-map of tests/vendor
+      - name: Use the packages of tests/vendor
         if: matrix.autark == 'vendored'
         run: |
-          version=5.0.0-curio.2
-          installed=node_modules/@urban-toolkit/autk-map
-          rm -rf "$installed"
-          mkdir "$installed"
-          tar -xzf "tests/vendor/urban-toolkit-autk-map-$version.tgz" --strip-components=1 -C "$installed"
-          # One line for each autk-map installed anywhere: it must be the only one, at the tarball's version.
-          found="$(find . -path '*/node_modules/@urban-toolkit/autk-map/package.json' -exec node -p 'require(process.argv[1]).version' {} \;)"
-          echo "autk-map installed: $found"
-          test "$found" = "$version"
+          use() {
+            installed="node_modules/@urban-toolkit/$1"
+            rm -rf "$installed"
+            mkdir "$installed"
+            tar -xzf "tests/vendor/urban-toolkit-$1-$2.tgz" --strip-components=1 -C "$installed"
+            # One line for each copy installed anywhere: it must be the only one, at the tarball's version.
+            found="$(find . -path "*/$installed/package.json" -exec node -p 'require(process.argv[1]).version' {} \;)"
+            echo "$1 installed: $found"
+            test "$found" = "$2"
+          }
+          use autk-map 5.0.0-curio.2
+          use autk-compute 5.0.0-curio.1
 
       - name: Show Autark versions
         run: npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true
@@ -114,7 +117,7 @@ jobs:
       - name: Run browser tests
         env:
           CI: 'true'
-          # `vendored` runs basemap-tiles.spec.ts alone, and the others every other test (see tests/playwright.config.ts).
+          # `vendored` runs the tests that need its packages, and the others every other test (see tests/playwright.config.ts).
           AUTARK: ${{ matrix.autark }}
         run: npm run test:e2e
 

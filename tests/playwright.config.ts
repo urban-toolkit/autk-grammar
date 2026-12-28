@@ -29,14 +29,16 @@ const linuxGpuArgs = [
 ];
 
 // The E2E workflow names the set of Autark packages it runs the tests with in AUTARK (see README.md).
-// basemap-tiles.spec.ts selects the tiles of a basemap, which only the autk-map of the set `vendored` can do: a run with
-// that set collects this file alone, and any other run every other file.
+// Two files need what only the packages of the set `vendored` can do: basemap-tiles.spec.ts, which selects the tiles of a
+// basemap, and impact.spec.ts, whose render passes look each row's own way and count by class. A run with that set
+// collects these alone, and any other run every other file.
 const vendored = process.env.AUTARK === 'vendored';
+const needVendored = ['basemap-tiles.spec.ts', 'impact.spec.ts'];
 
 export default defineConfig({
     testDir: '.',
-    testMatch: vendored ? 'basemap-tiles.spec.ts' : '*.spec.ts',
-    testIgnore: vendored ? [] : ['basemap-tiles.spec.ts'],
+    testMatch: vendored ? needVendored : '*.spec.ts',
+    testIgnore: vendored ? [] : needVendored,
     // Fetches the DuckDB extensions the tests serve the page that the copy does not hold yet (see duckdb-extensions.ts).
     globalSetup: './duckdb-extensions.ts',
     outputDir: 'test-results',

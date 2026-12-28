@@ -2049,6 +2049,115 @@ export type RenderLayerSpec = {
     type: 'surface' | 'parks' | 'water' | 'roads' | 'buildings' | 'polygons' | 'polylines',
     /** Property that holds the object's id, for `aggregation.type` `objects`. */
     objectIdProperty?: string,
+    /**
+     * Column that holds the class each row counts under, such as the use of a building, when `aggregation.by` is `class`.
+     * A name is a dot path, and a class is text. Without it, the layer counts as one class, its `id`.
+     * @minLength 1
+     */
+    classProperty?: string,
+}
+
+/**
+ * The way each row of a render pass's viewpoints looks, by the row's columns: `bearing`, with a `pitch` or level, or
+ * `vector`. With `turns`, each row looks several times.
+ * @if { "required": ["bearing"] }
+ * @then { "not": { "required": ["vector"] } }
+ * @else { "required": ["vector"], "not": { "required": ["pitch"] } }
+ * @propertyNames {"enum": ["bearing", "pitch", "vector", "turns"]}
+ */
+export interface ViewDirection extends DirectionColumns {
+    /**
+     * The looks of each row: angles in degrees, clockwise around the vertical from the row's own direction, such as
+     * `[-30, 0, 30]`. Its metrics are the mean of its looks. Defaults to `[0]`, one look its own way.
+     * @minItems 1
+     */
+    turns?: number[],
+}
+
+/**
+ * Where the frames of a pass are rendered from: the features of a table, and the directions each one looks in. With
+ * `direction`, each looks its own way, and `sampling` and the `building-windows` strategy have no place beside it.
+ * @if { "required": ["direction"] }
+ * @then { "not": { "anyOf": [{ "required": ["sampling"] }, { "required": ["strategy"], "properties": { "strategy": { "type": "object", "properties": { "type": { "const": "building-windows" } } } } }] } }
+ */
+export type RenderViewpointsSpec = {
+    /** Name of the table whose features are the viewpoints. */
+    dataRef: string,
+    /**
+     * Where the viewpoints are: each feature's centroid (the default), looking in the directions `sampling` or
+     * `direction` sets, or `building-windows`: windows along each building's facades, each looking out from the facade
+     * and 30 degrees to either side. The result then holds one point per window instead of the table's features.
+     */
+    strategy?: { type: 'centroid' } | {
+        type: 'building-windows',
+        /** Rows of windows on each facade, spread evenly up the building's height. */
+        floors: number,
+    },
+    /** The directions each viewpoint looks in, around the horizon. Read with the `centroid` strategy only. */
+    sampling?: {
+        /** Directions sampled around each viewpoint, evenly spaced. Defaults to 1. */
+        directions?: number,
+        /**
+         * Angle of the first direction, in degrees counterclockwise from east (0 looks east, 90 north); the others
+         * follow every 360 / `directions` degrees. Defaults to 0.
+         */
+        azimuthOffsetDeg?: number,
+        /**
+         * Angle of every direction above the horizontal, in degrees: up when positive, down when negative.
+         * Defaults to 0.
+         */
+        pitchDeg?: number,
+    },
+    /**
+     * The way each viewpoint looks, by its own columns, in place of `sampling`, such as the `normal` of a windows table.
+     * The eye is the feature's point, as high as its third coordinate says, or on the ground, at z = 0, without one. The
+     * viewpoints and the layers are read whole: of a GeoJSON source every row, and of any other source the rows autk-db
+     * kept. A run refuses a row whose columns hold no direction, and a workspace in degrees or in feet, since heights are
+     * in meters. With the autk-compute of Autark 5.0.0, which has no such looks, it refuses the key.
+     */
+    direction?: ViewDirection,
+}
+
+/**
+ * What each feature of a pass's result receives: `classes`, the share of its frames' pixels each class covers, from 0 to
+ * 1; `objects`, for each object seen, the share of its frames that show it.
+ */
+export type RenderAggregationSpec =
+    | {
+        type: 'classes',
+        /**
+         * What a pixel counts under: `type`, the type of the layer it shows, the default, or `class`, the class of its
+         * row, by the layer's `classProperty`, or the layer's `id` without one. Layers that share a class add up. A pass
+         * that sets it reads its rows whole, and needs a workspace in meters, as one with a `direction` does. A run refuses
+         * a row without a class, and more than 254 classes. With the autk-compute of Autark 5.0.0, which counts by type
+         * alone, it refuses `class`.
+         */
+        by?: 'type' | 'class',
+        /** Also count the pixels where no layer is drawn, such as the sky, as one more class. */
+        includeBackground?: boolean,
+        /** Name of that class. Defaults to `background`, and it must not be the type of a rendered layer, or a class. */
+        backgroundLayerType?: string,
+    }
+    | {
+        type: 'objects',
+        /** Not here: a pass counts each object by its id. */
+        by?: undefined,
+    }
+
+/**
+ * The lens of the frames each viewpoint renders. Unlike a map's `camera`, which sets where a map view looks from, it sets
+ * no position or direction: `viewpoints` does.
+ */
+export type RenderCameraSpec = {
+    /** Field of view of each square frame, in degrees. Defaults to 90. */
+    fov?: number,
+    /** How near and how far from the viewpoint the frames show the layers, in workspace units. */
+    clip?: {
+        /** Nearest distance drawn. Defaults to 1. */
+        near?: number,
+        /** Farthest distance drawn. Defaults to 5000. */
+        far?: number,
+    },
 }
 
 /**
@@ -2056,6 +2165,8 @@ export type RenderLayerSpec = {
  * and counts what each frame shows (a visibility or sky-view metric). The result, the viewpoints table's features
  * (one point per window with the `building-windows` strategy) with the metrics in `feature.properties.compute.render`,
  * is stored as the table `outputTableName`. Read by the Autark adapter only.
+ * @if { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }
+ * @then { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } }
  */
 export type RenderComputeSpec = {
     /** Selects a render pass. */
@@ -2082,63 +2193,11 @@ export type RenderComputeSpec = {
      */
     layers: RenderLayerSpec[],
     /** Where the frames are rendered from: the features of a table, and the directions each one looks in. */
-    viewpoints: {
-        /** Name of the table whose features are the viewpoints. */
-        dataRef: string,
-        /**
-         * Where the viewpoints are: each feature's centroid (the default), looking in the directions `sampling` sets,
-         * or `building-windows`: windows along each building's facades, each looking out from the facade and 30
-         * degrees to either side. The result then holds one point per window instead of the table's features.
-         */
-        strategy?: { type: 'centroid' } | {
-            type: 'building-windows',
-            /** Rows of windows on each facade, spread evenly up the building's height. */
-            floors: number,
-        },
-        /** The directions each viewpoint looks in, around the horizon. Read with the `centroid` strategy only. */
-        sampling?: {
-            /** Directions sampled around each viewpoint, evenly spaced. Defaults to 1. */
-            directions?: number,
-            /**
-             * Angle of the first direction, in degrees counterclockwise from east (0 looks east, 90 north); the others
-             * follow every 360 / `directions` degrees. Defaults to 0.
-             */
-            azimuthOffsetDeg?: number,
-            /**
-             * Angle of every direction above the horizontal, in degrees: up when positive, down when negative.
-             * Defaults to 0.
-             */
-            pitchDeg?: number,
-        },
-    },
-    /**
-     * What each feature of the result receives: `classes`, the share of its frames' pixels each layer type covers,
-     * from 0 to 1; `objects`, for each object seen, the share of its frames that show it.
-     */
-    aggregation:
-        | {
-            type: 'classes',
-            /** Also count the pixels where no layer is drawn, such as the sky, as one more class. */
-            includeBackground?: boolean,
-            /** Name of that class. Defaults to `background`, and it must not be the type of a rendered layer. */
-            backgroundLayerType?: string,
-        }
-        | { type: 'objects' },
-    /**
-     * The lens of the frames each viewpoint renders. Unlike a map's `camera`, which sets where a map view looks from,
-     * it sets no position or direction: `viewpoints` does.
-     */
-    camera?: {
-        /** Field of view of each square frame, in degrees. Defaults to 90. */
-        fov?: number,
-        /** How near and how far from the viewpoint the frames show the layers, in workspace units. */
-        clip?: {
-            /** Nearest distance drawn. Defaults to 1. */
-            near?: number,
-            /** Farthest distance drawn. Defaults to 5000. */
-            far?: number,
-        },
-    },
+    viewpoints: RenderViewpointsSpec,
+    /** What each feature of the result receives: the share of its frames each class covers, or the objects they show. */
+    aggregation: RenderAggregationSpec,
+    /** The lens of the frames each viewpoint renders. */
+    camera?: RenderCameraSpec,
     /**
      * Frame size in pixels.
      * @minimum 8
