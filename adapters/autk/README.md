@@ -347,8 +347,11 @@ A windows pass places the windows of a buildings table in a new table, one point
 |---|---|
 | `dataRef` | The buildings table, read as an earlier pass wrote it, else as autk-db keeps it. |
 | `floors` | The rows of windows on each facade, spread evenly up each building's height, as `viewpoints.strategy.floors` places them. autk-core rounds it down and places at least one row. |
+| `rowHeight` | In place of `floors`, the height of a row in meters, so that a tall building has more rows than a low one. Each facade is cut into equal rows, the whole number nearest to its height divided by `rowHeight`, at least one: with 3.5, a facade 10 m tall has 3 rows of 3.33 m. |
+| `indexColumnName` | A column to write that gives each window a number of its own, from 0 in the table's order. |
+| `columns` | Columns of the buildings that each window carries, by their dot paths, such as the column of their ids. A window of a building without a value there holds `null`. |
 | `outputTableName` | The new table. Required. |
-| `layerType` | How a map draws it. Defaults to `points`. |
+| `layerType` | How a map draws it. Defaults to `points`. A map layer can draw the table as [windows](#windows-as-a-layer) upright on their walls. |
 | `writeBack` | Also keep the windows in autk-db (see [`writeBack`](#writeback)). |
 
 The windows are about 6 workspace units apart along each facade, one row a floor, each at the middle of its window: a point `[x, y, z]`, `z` its height above the ground. A building without a height is taken as 20 units high. Each window is a feature whose id is the window's, `windowId`, with these properties:
@@ -361,7 +364,7 @@ The windows are about 6 workspace units apart along each facade, one row a floor
 | `center`, `normal` | Its middle and the direction its facade faces. |
 | `width`, `height`, `buildingHeight` | Its size, and its building's height. |
 
-A run refuses a `floors` that is not a number, and a table autk-core finds no facades in, such as a table of points, naming the pass.
+A run refuses a `floors` that is not a number, a `rowHeight` that is not above 0, both of them, and a table autk-core finds no facades in, such as a table of points, naming the pass. It also refuses a column that no building has, and a column or an `indexColumnName` that a window has of its own, such as `height`.
 
 ```ts
 compute: [{ type: 'windows', dataRef: 'fidi_buildings', floors: 6, outputTableName: 'fidi_windows' }],
@@ -867,7 +870,7 @@ A layer draws its table as the table's own type, which its source or compute pas
 |---|---|
 | Polygons, and the surface, parks, water and buildings tables | `polygons`, `surface`, `parks`, `water`, or `buildings`, each feature raised by its `height`, `building:height`, `levels` or `building:levels` |
 | Lines, and the roads tables | `polylines`, or `roads`, each line as wide as its kind of road |
-| Points | `points` |
+| Points | `points`, or `windows` for the points of a windows pass (see [Windows as a layer](#windows-as-a-layer)) |
 | A raster | `raster` |
 
 A run refuses a type of another kind of geometry, for which autk-map would draw nothing. A layer autk-map draws nothing of, such as `buildings` none of which has `height`, `building:height`, `levels` or `building:levels`, is left out of the map, with a warning that says why, and the map draws its other layers. So is a table with no feature to draw, without a warning. `mapLayer` and links do not find a layer left out, and a run refuses its `legend` and `pickedComps`. autk-map draws surface, parks, water and roads layers below every other layer, in that order, whatever the order of `layerRefs`.
@@ -879,6 +882,41 @@ map: {
     { dataRef: 'downtown_buildings', layerType: 'polygons' }, // the footprints, flat
   ],
 }
+```
+
+### Windows as a layer
+
+A layer with `layerType: 'windows'` draws the table of a [`windows` pass](#windows-passes) with each window upright on its wall, at its size, rather than as a point. It is colored as any layer is, by a column the pass or a later step gave the windows. A window without a value is drawn in the map's `invalidValueColor`, a `null` too.
+
+- **The roofs.** A roof covers the walls whose windows fill them from corner to corner. It has no value, so on a layer colored by value it takes the `invalidValueColor`. A table that holds only some of a building's windows draws no roof for it.
+- **`replaces`** names a column that the windows and the map's buildings layers share, such as `building_id`, which the pass carries with `columns`. Those layers hide each building the windows stand for, whatever else is hidden and shown beside them, and show it again while the layer of windows is hidden. The values are compared as text, and when no building has the value of a window, the console says so.
+- **A pick takes one window,** and a `map:picking` event gives its position in the table. A pick of a roof takes none, and clears the picks as one beside the building does.
+- **Every row is drawn.** The layer reads the rows a GeoJSON source gave, as a plot does, and not autk-db's copy, which autk-db cuts to the first table of the workspace: a point stays there only where it touches one of that table's polygons, and many windows lie a hair outside their own wall once autk-db has moved them. Load a table of windows after the other tables, since one that comes first cuts them to its own box.
+- **The size follows the map.** The points are put in the map's CRS with autk-db's transform, and each building's windows are turned and stretched as their points are, so they stand on the walls the map draws. Heights stay in meters.
+
+A run refuses a row that is no window, one without a point, `center`, `normal`, `width` or `height`, saying how many there are. It refuses `replaces` on another layer, when the windows have no such column, and when no buildings layer the map draws has it.
+
+```ts
+await grammar.run({
+  data: [{
+    type: 'geojson',
+    outputTableName: 'houses',
+    layerType: 'buildings',
+    geojsonObject: { type: 'FeatureCollection', features: [{
+      type: 'Feature',
+      properties: { building_id: 'h1', height: 10 },
+      geometry: { type: 'Polygon', coordinates: [[[-74.0110, 40.7069], [-74.0106, 40.7069], [-74.0106, 40.7071], [-74.0110, 40.7071], [-74.0110, 40.7069]]] },
+    }] },
+  }],
+  compute: [{ type: 'windows', dataRef: 'houses', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'facades' }],
+  map: {
+    camera: { zoom: 20, pitch: 60, bearing: 30 },
+    layerRefs: [
+      { dataRef: 'houses' }, // hidden under its windows
+      { dataRef: 'facades', layerType: 'windows', replaces: 'building_id', getFnv: 'window', isPick: true },
+    ],
+  },
+});
 ```
 
 ## Plots and links
@@ -1083,7 +1121,7 @@ An app sets selections with these calls, which take feature ids as the events gi
 
 | Call | Effect |
 |---|---|
-| `mapLayers(dataRef, mapId?)` | Every layer that draws the table, each as `{ map, layerId, collection }`: the maps in the spec's order, each map's layers bottom first. `collection` is what the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order, or a raster's one feature. |
+| `mapLayers(dataRef, mapId?)` | Every layer that draws the table, each as `{ map, layerId, collection }`: the maps in the spec's order, each map's layers bottom first. `collection` is what the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order, or a raster's one feature. A layer of windows gives the rows it was built from: a pass's, those a GeoJSON source gave, in the source's CRS, or autk-db's. |
 | `mapLayer(dataRef, mapId?)` | The last of those: the last map's layer when several maps draw the table. |
 | `plotCollection(plotId)` | The collection the run handed the plot (its `id`, else its `dataRef`): the table's rows, in the order it draws them, so the ids of its `plot:selection` events are positions in its features. |
 | `highlightOnMap(dataRef, featureIds, mapId?)` | Highlights the features on each of those layers, and selects the same rows in the plots linked to the layers. With a basemap's `title`, when no layer of any map draws a table of that name, selects the basemap's tiles of those numbers. |

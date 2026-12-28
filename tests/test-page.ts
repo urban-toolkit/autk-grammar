@@ -1,7 +1,8 @@
 import { expect, type Page, type Request, type Response } from '@playwright/test';
 import { PNG } from 'pngjs';
+import type { GeoJsonProperties, Geometry } from 'geojson';
 import type { GrammarPickingEvent } from '@urban-toolkit/autk-grammar';
-import type { UrbanSpec } from '@urban-toolkit/the-urban-grammar';
+import type { CustomDataSourceSpec, UrbanSpec } from '@urban-toolkit/the-urban-grammar';
 import type { LayerState, RunSummary } from './app/main';
 
 // What the browser tests of more than one file share. It registers no hook: Playwright loads a module once for all the
@@ -79,6 +80,37 @@ export function mapLayers(page: Page, canvasId = 'map0'): Promise<LayerState[]> 
 export async function layerById(page: Page, canvasId = 'map0'): Promise<Record<string, LayerState>> {
     return Object.fromEntries((await mapLayers(page, canvasId)).map((layer) => [layer.id, layer]));
 }
+
+/**
+ * A workspace in meters, WGS 84 / UTM zone 18N, for a scene worked out by hand: a meter on the ground is one unit there,
+ * as a meter of height is. World Mercator, autk-db's default, stretches the ground 1.32 times at the scene's place.
+ */
+export const inMeters = [{ coordinateFormat: 'EPSG:32618', precisionGrid: 0.01 }];
+
+/** The middle of a scene worked out by hand, in EPSG:32618: `[x, y]` meters east and north of it. */
+export const at = (x: number, y: number): [number, number] => [583330 + x, 4507340 + y];
+
+/** The outline of a rectangle of a hand-worked scene, from `west` to `east` and from `south` to `north` of its middle. */
+export const block = (west: number, east: number, south: number, north: number): Geometry => ({
+    type: 'Polygon', coordinates: [[at(west, south), at(east, south), at(east, north), at(west, north), at(west, south)]],
+});
+
+/** A row of a hand-worked scene: its geometry, in EPSG:32618, and its properties. */
+export type SceneRow = [Geometry, GeoJsonProperties?];
+
+/** A source of a hand-worked scene, drawn as `layerType` says. */
+export function scene(outputTableName: string, rows: SceneRow[], layerType?: CustomDataSourceSpec['layerType']): CustomDataSourceSpec {
+    return {
+        type: 'geojson', outputTableName, coordinateFormat: 'EPSG:32618', ...(layerType && { layerType }),
+        geojsonObject: { type: 'FeatureCollection', features: rows.map(([geometry, properties]) => ({ type: 'Feature', geometry, properties: properties ?? {} })) },
+    };
+}
+
+/** The ground of a hand-worked scene, 2 km across. Loaded first, it keeps autk-db from cutting the tables after it to a smaller one. */
+export const ground = scene('ground', [[block(-1000, 1000, -1000, 1000)]]);
+
+/** A point of a hand-worked scene, `z` meters above the ground. */
+export const eye = (x: number, y: number, z: number): Geometry => ({ type: 'Point', coordinates: [...at(x, y), z] });
 
 /** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
 export function tileOf([r, g, b]: readonly number[]): Buffer {

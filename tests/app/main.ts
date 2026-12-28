@@ -143,6 +143,8 @@ declare global {
         mapOrigin: (canvasId: string) => number[];
         terrain: (canvasId: string) => TerrainState | null;
         buildingTops: (canvasId: string, layerId: string) => Array<number | null>;
+        meshCorners: (canvasId: string, layerId: string) => number[][][];
+        onCanvas: (canvasId: string, points: number[][]) => number[][];
         mapUi: (canvasId: string) => { menu: boolean; legend: boolean; credit: boolean };
         legend: () => LegendState | null;
         plotMarks: (target?: string) => DrawnMark[];
@@ -715,6 +717,41 @@ window.buildingTops = (canvasId: string, layerId: string) => {
         for (let vertex = first; vertex < nPoints; vertex++) top = Math.max(top ?? -Infinity, position[vertex * 3 + 2]);
         first = nPoints;
         return top;
+    });
+};
+
+/**
+ * The corners of each part of a buildings layer, or of a layer of windows, of the map on #canvasId, at its positions: the
+ * vertices autk-map draws it with, `[x, y, z]` in the CRS of the map's workspace.
+ */
+window.meshCorners = (canvasId: string, layerId: string) => {
+    const { layerManager } = mapOn(canvasId);
+    const layer = layerManager.searchByLayerId(layerId) as unknown as { position?: Float32Array; components?: Array<{ nPoints: number }> } | null;
+    const position = layer?.position;
+    if (!position || !layer.components) throw new Error(`#${canvasId} draws no buildings layer ${layerId}`);
+    const [ox, oy] = layerManager.origin;
+    let first = 0;
+    return layer.components.map(({ nPoints }) => {
+        const corners = Array.from({ length: nPoints - first }, (_, i) => {
+            const at = (first + i) * 3;
+            return [position[at] + ox, position[at + 1] + oy, position[at + 2]];
+        });
+        first = nPoints;
+        return corners;
+    });
+};
+
+/** Where each of `points`, `[x, y, z]` in the CRS of the map's workspace, falls on #canvasId, in CSS pixels from its top left. */
+window.onCanvas = (canvasId: string, points: number[][]) => {
+    const { canvas, camera, layerManager } = mapOn(canvasId);
+    const [ox, oy] = layerManager.origin;
+    camera.update();
+    const m = camera.getViewProjectionMatrix();
+    return points.map(([east, north, z]) => {
+        const [x, y] = [east - ox, north - oy];
+        const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+        const [right, up] = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13]];
+        return [((right / w + 1) / 2) * canvas.clientWidth, ((1 - up / w) / 2) * canvas.clientHeight];
     });
 };
 

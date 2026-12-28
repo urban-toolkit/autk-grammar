@@ -50,6 +50,11 @@ export function noteSourceCrs(collection: FeatureCollection, crs: string): void 
     sourceCrs.set(collection, crs);
 }
 
+/** The CRS a GeoJSON source gave the coordinates of `collection` in, as {@link noteSourceCrs} noted it, or `undefined`. */
+export function notedSourceCrs(collection: FeatureCollection): string | undefined {
+    return sourceCrs.get(collection);
+}
+
 /**
  * `collection` when a GeoJSON source put it in a cache with its coordinates in `workspaceCrs`, the CRS autk-db keeps its
  * workspace in, else `undefined`: a compute pass compares a `fromFeature` table's coordinates with its own table's,

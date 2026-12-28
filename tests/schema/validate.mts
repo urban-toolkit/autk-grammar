@@ -186,6 +186,16 @@ expect('windows pass without outputTableName', { compute: [(({ outputTableName, 
 expect('windows pass without dataRef', { compute: [(({ dataRef, ...rest }) => rest)(windowsPass)] }, false);
 expect('windows pass with floors as a string', { compute: [{ ...windowsPass, floors: '3' }] }, false);
 expect('windows pass with an unknown layer type', { compute: [{ ...windowsPass, layerType: 'windows' }] }, false);
+const byRowHeight = (fields: Record<string, unknown> = {}) => ({ compute: [{ type: 'windows', dataRef: 'b', rowHeight: 3.5, outputTableName: 'w', ...fields }] });
+expect('windows pass by the height of a row', byRowHeight(), true);
+expect('windows pass with a number and columns of the buildings', byRowHeight({ indexColumnName: 'window', columns: ['building_id', 'tags.name'] }), true);
+expect('windows pass with floors and rowHeight', byRowHeight({ floors: 3 }), false);
+expect('windows pass with a rowHeight of 0', byRowHeight({ rowHeight: 0 }), false);
+expect('windows pass with rowHeight as a string', byRowHeight({ rowHeight: '3.5' }), false);
+expect('windows pass with an empty indexColumnName', byRowHeight({ indexColumnName: '' }), false);
+expect('windows pass with indexColumnName as true', byRowHeight({ indexColumnName: true }), false);
+expect('windows pass with columns as a string', byRowHeight({ columns: 'building_id' }), false);
+expect('windows pass with a number among columns', byRowHeight({ columns: ['building_id', 3] }), false);
 const clustersPass = { type: 'clusters', dataRef: 'b', outputColumnName: 'cluster' };
 expect('clusters pass in place', { compute: [clustersPass] }, true);
 expect('clusters pass into a new table, drawn as polygons, in a workspace', { compute: [{ ...clustersPass, outputTableName: 'blocks', layerType: 'polygons', workspace: 'west' }] }, true);
@@ -473,6 +483,13 @@ expect('layer widthBy empty', layer({ widthBy: '' }), false);
 expect('layer widthBy as a number', layer({ widthBy: 3 }), false);
 expect('layer drawn as another type', layer({ layerType: 'parks' }), true);
 expect('layer drawn as a type autk-map does not know', layer({ layerType: 'rivers' }), false);
+expect('layer drawn as windows', layer({ layerType: 'windows', getFnv: 'share' }), true);
+expect('layer of windows that replaces buildings', layer({ layerType: 'windows', replaces: 'building_id' }), true);
+expect('replaces on a layer of no type', layer({ replaces: 'building_id' }), false);
+expect('replaces on a layer of points', layer({ layerType: 'points', replaces: 'building_id' }), false);
+expect('replaces with an empty name', layer({ layerType: 'windows', replaces: '' }), false);
+expect('replaces as true', layer({ layerType: 'windows', replaces: true }), false);
+expect('a geojson source of windows, which only a layer draws', { data: [{ type: 'geojson', outputTableName: 'g', geojsonFileUrl: 'g.json', layerType: 'windows' }] }, false);
 expect('map without its controls', { map: { ...layers, showUi: false } }, true);
 expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
 expect('map without its legend, with its menu', { map: { ...layers, showUi: { legend: false } } }, true);
@@ -678,7 +695,8 @@ const newKeys: Array<[string, string[]]> = [
     ['UrbanSpec', ['map.camera.center']],
     ['UrbanSpec', ['map.camera.motion', 'map.camera.motion.type', 'map.camera.motion.amount', 'map.camera.motion.seconds', 'map.camera.motion.pan']],
     ['CameraMotionStep', ['']],
-    ['WindowsComputeSpec', ['', 'type', 'workspace', 'dataRef', 'floors', 'outputTableName', 'layerType']],
+    ['WindowsComputeSpec', ['', 'type', 'workspace', 'dataRef', 'floors', 'rowHeight', 'indexColumnName', 'columns', 'outputTableName', 'layerType']],
+    ['MapLayerSpec', ['replaces']],
     ['ClustersComputeSpec', ['', 'type', 'workspace', 'dataRef', 'outputColumnName', 'outputTableName', 'layerType']],
     ['GpgpuComputeSpec', ['writeBack']],
     ['RenderComputeSpec', ['writeBack']],

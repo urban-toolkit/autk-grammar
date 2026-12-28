@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import type { Feature, FeatureCollection, Point, Polygon } from 'geojson';
 import { TriangulatorBuildingWithWindows } from '@urban-toolkit/autk-core';
-import { clustersTable, windowsTable } from '../../adapters/autk/src/compute-tables.ts';
+import type { WindowsComputeSpec } from '@urban-toolkit/the-urban-grammar';
+import { clustersTable, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../../adapters/autk/src/compute-tables.ts';
 
 const rect = (x: number, y: number, width: number, height: number): Polygon => ({
     type: 'Polygon',
@@ -46,6 +47,77 @@ const rect = (x: number, y: number, width: number, height: number): Polygon => (
         features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [0, 0] } }],
     };
     assert.throws(() => windowsTable(points, 1), /unsupported part geometry Point/);
+}
+
+// rowHeight: each wall has the whole number of equal rows nearest to its height over the row's, at least one.
+{
+    const building = (properties: Record<string, unknown>, x = 0): Feature => ({ type: 'Feature', properties, geometry: rect(x, 0, 30, 12) });
+    const of = (...features: Feature[]): FeatureCollection => ({ type: 'FeatureCollection', features });
+    // A house 10 m high in rows of 3.5 m: 3 rows of 3.33 m, 14 windows each, the very windows 3 floors place.
+    const house = of(building({ height: 10 }));
+    const rows = windowsByRowHeight(house, 3.5);
+    assert.equal(rows.features.length, 42);
+    assert.deepEqual(rows, windowsTable(house, 3));
+    assert.equal(rows.features[0].properties?.height, 10 / 3);
+    // Each building has its own number of rows, where floors gives all of them one: 1, 2, 3 and 29.
+    const heights = [1, 8, 10, 100];
+    const street = of(...heights.map((height, i) => building({ height }, 100 * i)));
+    const perBuilding = (table: FeatureCollection) => heights.map((_, i) =>
+        new Set(table.features.filter((feature) => feature.properties?.sourceFeatureIndex === i).map((feature) => feature.properties?.floorIndex)).size);
+    assert.deepEqual(perBuilding(windowsByRowHeight(street, 3.5)), [1, 2, 3, 29]);
+    assert.deepEqual(perBuilding(windowsTable(street, 8)), [8, 8, 8, 8]);
+    // A block that stands on another is cut from its own base up, and the parts of one building each by their own height.
+    const blocks = of({
+        type: 'Feature', geometry: { type: 'GeometryCollection', geometries: [rect(0, 0, 30, 12), rect(6, 3, 12, 6)] },
+        properties: { parts: [{ geometryIndex: 0, height: 7 }, { geometryIndex: 1, min_height: 7, height: 21 }] },
+    });
+    const stacked = windowsByRowHeight(blocks, 3.5).features.map((feature) => ({ part: feature.properties?.geometryIndex, z: (feature.geometry as Point).coordinates[2] }));
+    const levels = (part: number) => [...new Set(stacked.filter((window) => window.part === part).map((window) => window.z))];
+    assert.deepEqual([levels(0), levels(1)], [[1.75, 5.25], [8.75, 12.25, 15.75, 19.25]]);
+    assert.deepEqual(windowsByRowHeight(of(...blocks.features, building({ height: 1 }, 100)), 1000), windowsTable(of(...blocks.features, building({ height: 1 }, 100)), 1));
+}
+
+// indexColumnName and columns: what each window carries beside its own columns, only when asked for.
+{
+    const buildings: FeatureCollection = {
+        type: 'FeatureCollection',
+        features: [
+            { type: 'Feature', properties: { building_id: 'way/7', height: 3, tags: { name: 'Mill' } }, geometry: rect(0, 0, 6, 6) },
+            { type: 'Feature', properties: { building_id: 8, height: 3 }, geometry: rect(50, 0, 6, 6) },
+        ],
+    };
+    const windows = windowsTable(buildings, 1);
+    assert.equal(withWindowColumns(windows, buildings, { dataRef: 'b' }), windows);
+    const before = JSON.stringify(windows);
+    const table = withWindowColumns(windows, buildings, { dataRef: 'b', indexColumnName: 'window', columns: ['building_id', 'tags.name'] });
+    assert.deepEqual(table.features.map((feature) => feature.properties?.window), [0, 1, 2, 3, 4, 5, 6, 7]);
+    // A value stays what it is on the building, at its own path, and is null for a building without one.
+    assert.deepEqual(table.features.map((feature) => feature.properties?.building_id), ['way/7', 'way/7', 'way/7', 'way/7', 8, 8, 8, 8]);
+    assert.deepEqual([table.features[0].properties?.tags, table.features[4].properties?.tags], [{ name: 'Mill' }, { name: null }]);
+    // The window keeps all of its own, its height among them, and the table handed in stays as it was.
+    assert.equal(table.features[0].properties?.height, 3);
+    assert.equal(table.features[0].properties?.windowId, windows.features[0].id);
+    assert.equal(JSON.stringify(windows), before);
+    assert.throws(() => withWindowColumns(windows, buildings, { dataRef: 'b', columns: ['building_id', 'osm_id'] }), { message: 'no building of "b" has the column "osm_id".' });
+}
+
+// What a windows pass refuses of its keys, before it reads a table.
+{
+    const refusal = (keys: Record<string, unknown>) => windowKeysRefusal({ type: 'windows', dataRef: 'b', outputTableName: 'w', ...keys } as WindowsComputeSpec);
+    for (const keys of [{ floors: 3 }, { floors: 2.7 }, { rowHeight: 3.5 }, { rowHeight: 0.1, indexColumnName: 'n', columns: ['building_id', 'tags.name'] }, { floors: 1, columns: [] }])
+        assert.equal(refusal(keys), undefined);
+    assert.equal(refusal({}), 'floors must be a number of rows of windows, not undefined.');
+    assert.equal(refusal({ floors: '3' }), 'floors must be a number of rows of windows, not "3".');
+    assert.equal(refusal({ floors: 3, rowHeight: 3.5 }), 'set floors or rowHeight, not both: rowHeight finds how many rows each facade has room for.');
+    for (const rowHeight of [0, -1, NaN, '3.5', null])
+        assert.equal(refusal({ rowHeight }), `rowHeight must be a number of meters above 0, not ${JSON.stringify(rowHeight)}.`);
+    assert.equal(refusal({ floors: 1, columns: 'building_id' }), 'columns must list columns of the buildings by their names, not "building_id".');
+    assert.equal(refusal({ floors: 1, columns: ['building_id', ''] }), 'columns must list columns of the buildings by their names, not ["building_id",""].');
+    assert.equal(refusal({ floors: 1, columns: ['building_id', 'height'] }), 'a window has a "height" of its own: take "height" out of columns.');
+    assert.equal(refusal({ floors: 1, columns: ['center.x'] }), 'a window has a "center" of its own: take "center.x" out of columns.');
+    assert.equal(refusal({ floors: 1, indexColumnName: '' }), "indexColumnName must name the column of the windows' numbers, not \"\".");
+    for (const [indexColumnName, columns] of [['windowIndex', []], ['building_id', ['building_id']], ['tags', ['tags.name']]] as const)
+        assert.equal(refusal({ floors: 1, indexColumnName, columns }), `indexColumnName "${indexColumnName}" is a column the windows have already: give their numbers another name.`);
 }
 
 // clusters: the cluster of touching geometries, through autk-core's computeIntersectingClusterIds.

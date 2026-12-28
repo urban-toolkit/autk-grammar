@@ -535,7 +535,7 @@ export type RasterTransferFunction = {
 /**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }, { "if": { "required": ["replaces"] }, "then": { "required": ["layerType"], "not": { "properties": { "layerType": { "not": { "const": "windows" } } } } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -679,11 +679,24 @@ export type MapLayerSpec = {
      * table of polygons as `polygons`, `surface`, `parks`, `water` or `buildings` (each feature raised by its `height`,
      * `building:height`, `levels` or `building:levels`; a buildings layer none of whose features has one is left out of
      * the map, with a warning, unless `buildingsZeroHeight` raises them), a table of lines as `polylines` or `roads`, a
-     * table of points as `points`, and a raster as `raster`. autk-map draws surface, parks, water and roads layers below
-     * the others, in that order, whatever the order of `layerRefs`. Read by the Autark adapter; the deck.gl adapter
-     * ignores it.
+     * table of points as `points`, or as `windows` when a windows pass placed them, and a raster as `raster`. autk-map
+     * draws surface, parks, water and roads layers below the others, in that order, whatever the order of `layerRefs`.
+     * Read by the Autark adapter; the deck.gl adapter ignores it.
+     *
+     * `windows` draws each window of a windows pass's table upright on its wall, at its size, with a roof over the walls
+     * its windows fill from corner to corner. Each row needs its point and the `center`, `normal`, `width` and `height` the
+     * pass gave it, and may have any other column to color it by. A window without a value, and every roof, is drawn in
+     * the map's `invalidValueColor`. A pick takes one window, and a pick of a roof takes none.
      */
-    layerType?: LayerType,
+    layerType?: LayerType | 'windows',
+    /**
+     * On a layer of `windows`, a column that its table and the map's buildings layers share, such as `building_id`, which
+     * a windows pass carries with `columns`: those layers hide every building with the value of one of the windows, which
+     * stand in its place. The values are compared as text. A run refuses it on any other layer, and when no buildings
+     * layer of the map has the column. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * @minLength 1
+     */
+    replaces?: string,
     /**
      * Draw the parts of a buildings layer that have no height, each with a random height of 3 to 7 floors of 3.4 m (10.2
      * to 23.8 m), rather than leave them out: autk-map's `buildingsZeroHeight`. A part has no height when it has none of
@@ -2058,7 +2071,11 @@ export type RenderComputeSpec = {
  * Buildings' windows as a table of their own: one point a window, placed along each building's facades as a render
  * pass's `building-windows` viewpoints are, at the middle of the window. Each point is a feature whose id is the
  * window's, with `properties` that name its building (`sourceFeatureIndex`, the building's row in `dataRef`), its
- * facade, its floor (`floorIndex`, from 0 at the bottom) and its size. Runs on the CPU. Read by the Autark adapter only.
+ * facade, its floor (`floorIndex`, from 0 at the bottom) and its size. It takes `floors` or `rowHeight`, one of the two.
+ * Runs on the CPU. Read by the Autark adapter only.
+ * @if { "required": ["floors"] }
+ * @then { "not": { "required": ["rowHeight"] } }
+ * @else { "required": ["rowHeight"] }
  */
 export type WindowsComputeSpec = {
     /** Selects a windows pass. */
@@ -2068,7 +2085,27 @@ export type WindowsComputeSpec = {
     /** Name of the buildings table whose windows the pass places. */
     dataRef: string,
     /** Rows of windows on each facade, spread evenly up the building's height. */
-    floors: number,
+    floors?: number,
+    /**
+     * Height of a row of windows, in meters, in place of `floors`, so a tall building has more rows than a low one. Each
+     * facade is cut into equal rows: the whole number nearest to its height divided by `rowHeight`, at least one. With
+     * 3.5, a facade 10 m tall has 3 rows of 3.33 m.
+     * @exclusiveMinimum 0
+     */
+    rowHeight?: number,
+    /**
+     * Column to write that gives each window a number of its own, from 0 in the table's order. Without it, the windows
+     * have no such column.
+     * @minLength 1
+     */
+    indexColumnName?: string,
+    /**
+     * Columns of the buildings that each window carries, such as the column of their ids, by which a map hides the
+     * buildings its windows stand for (a layer's `replaces`) and a plot adds the windows up by building. A name is a dot
+     * path, and a window of a building without a value there holds `null`. A run refuses a column that no building has,
+     * and one that a window has of its own, such as `height`.
+     */
+    columns?: string[],
     /** Name of the table that receives the windows. Later passes, maps and plots read it by this name. */
     outputTableName: string,
     /** How the map draws the new table. Defaults to `points`. */

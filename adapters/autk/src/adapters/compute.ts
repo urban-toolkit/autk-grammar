@@ -5,7 +5,7 @@ import { AutkComputeEngine } from '@urban-toolkit/autk-compute';
 import { FeatureCollection } from 'geojson';
 import { ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { computeLayerNames, runCompute } from '../compute-params';
-import { clustersTable, windowsTable } from '../compute-tables';
+import { clustersTable, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../compute-tables';
 import { enterWorkspace, inWorkspaceCrs, tableKey, layerOf } from '../workspace';
 import { writeBack } from '../write-back';
 import { rowKeys } from '../rows';
@@ -107,16 +107,21 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
 
     async function resolveWindows(db: AutkDb, spec: WindowsComputeSpec): Promise<void> {
         const refuse = (message: string) => new Error(`Windows pass "${spec.outputTableName}": ${message}`);
-        if (typeof spec.floors !== 'number' || !Number.isFinite(spec.floors))
-            throw refuse(`floors must be a number of rows of windows, not ${JSON.stringify(spec.floors)}.`);
+        const refused = windowKeysRefusal(spec);
+        if (refused) throw refuse(refused);
         // The buildings are read as a render pass reads its viewpoints, so the windows are those its building-windows
         // strategy renders from.
         const buildings = await read(db, spec.dataRef, spec.workspace);
         let windows: FeatureCollection;
         try {
-            windows = windowsTable(buildings, spec.floors);
+            windows = spec.rowHeight === undefined ? windowsTable(buildings, spec.floors!) : windowsByRowHeight(buildings, spec.rowHeight);
         } catch (error) {
             throw refuse(`autk-core places no windows on "${spec.dataRef}": ${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+            windows = withWindowColumns(windows, buildings, spec);
+        } catch (error) {
+            throw refuse(error instanceof Error ? error.message : String(error));
         }
         await store(db, windows, spec.dataRef, `Windows pass "${spec.outputTableName}"`, spec, 'points');
     }

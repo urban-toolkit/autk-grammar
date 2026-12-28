@@ -119,7 +119,7 @@ export function buildingAnalysis(map: AutkMap, layers: DrawnLayers, spec: Buildi
     const id = spec.buildings;
     function read(key: string, type: string) {
         const drawn = layers.find(l => l.map === map && l.layerId === key);
-        if (!drawn || map.layerManager.searchByLayerId(key)?.layerInfo.typeLayer !== type)
+        if (!drawn || drawn.ofWindows || map.layerManager.searchByLayerId(key)?.layerInfo.typeLayer !== type)
             throw new Error('buildingAnalysis needs a ' + type + ' layer named ' + key);
         return drawn.collection;
     }

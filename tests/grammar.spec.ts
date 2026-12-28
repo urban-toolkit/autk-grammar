@@ -6,7 +6,10 @@ import type {
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
-import { exampleTiles, layerById, mapLayers, openTestPage, pickMiddle, runListening, runSpec, serveTiles, tileAt, tileOf } from './test-page';
+import {
+    at, block, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, runListening, runSpec, scene, serveTiles, tileAt, tileOf,
+    type SceneRow,
+} from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
 
@@ -3397,6 +3400,180 @@ test("places buildings' windows in a table of their own, the points a building-w
         data: [area, spots],
         compute: [{ type: 'windows', dataRef: 'spots', floors: 1, outputTableName: 'w' }],
     })).rejects.toThrow('Windows pass "w": autk-core places no windows on "spots"');
+});
+
+// A house of 30 by 12 m, 10 m high, and its windows in rows of 3.5 m: 3 rows of 14, numbered from 0, each with the
+// house's id.
+const house = scene('house', [[block(0, 30, 0, 12), { height: 10, building_id: 'h1' }]], 'buildings');
+const facades: ComputeSpec = { type: 'windows', dataRef: 'house', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'facades' };
+
+/** The color of the map on #map0 at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
+async function colorsAt(page: Page, points: number[][], name: string): Promise<number[][]> {
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate(() => window.readMap('map0'));
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const { width } = (await page.locator('#map0').boundingBox())!;
+    return (await page.evaluate((places) => window.onCanvas('map0', places), points)).map(([x, y]) => {
+        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
+        return [...png.data.subarray(pixel, pixel + 3)];
+    });
+}
+
+test("draws each window of a windows pass upright on its wall, in the color of its value, in the place of its building, and picks it", async ({ page }) => {
+    // Each window is colored red, green or blue by its number, over the house, whose own walls and roof are gray.
+    await runListening(page, {
+        workspaces: inMeters,
+        data: [ground, house],
+        compute: [facades, { dataRef: 'facades', attributes: { n: 'window' }, outputColumnName: 'shade', wgslFunction: 'return n % 3.0;' }],
+        map: {
+            camera: { zoom: 20.5, pitch: 60, bearing: 20 },
+            layerRefs: [{ dataRef: 'house', title: 'House' }, {
+                dataRef: 'facades', title: 'Facades', layerType: 'windows', replaces: 'building_id', isPick: true,
+                getFnv: 'compute.shade', colorMapDomain: ['0', '1', '2'], colorMapCategoryColors: ['#ff0000', '#00ff00', '#0000ff'],
+            }],
+        },
+        plot: { id: 'list', dataRef: 'facades', mark: 'table', axis: ['windowId', 'window'], mapRef: 'facades', events: ['click'] },
+    });
+    const windows = await page.evaluate(async () => (await window.grammar.data.facades).features.map(({ properties }) => properties as {
+        window: number; windowId: string; building_id: string; floorIndex: number; center: number[]; normal: number[]; height: number;
+    }));
+    expect(windows.map((row) => row.window)).toEqual(Array.from({ length: 42 }, (_, i) => i));
+    expect(new Set(windows.map((row) => row.building_id))).toEqual(new Set(['h1']));
+    expect([...new Set(windows.map((row) => row.floorIndex))]).toEqual([0, 1, 2]);
+    expect(windows[0].height).toBeCloseTo(10 / 3, 9);
+
+    // The layer draws the 42 windows, then a roof, and the house under them is hidden.
+    const layers = await layerById(page);
+    expect(layers.Facades).toMatchObject({ type: 'buildings', isColorMap: true, isPick: true, skippedIds: [] });
+    expect(layers.House.skippedIds).toEqual([0]);
+    const corners = await page.evaluate(() => window.meshCorners('map0', 'Facades'));
+    expect(corners.map((part) => part.length)).toEqual([...Array(42).fill(4), 5]);
+    const extent = (axis: number) => [Math.min, Math.max].map((end) => end(...corners.flat().map((corner) => corner[axis])));
+    const expected = [[583330, 583360], [4507340, 4507352], [0, 10]];
+    expected.forEach((ends, axis) => ends.forEach((end, i) => expect(extent(axis)[i]).toBeCloseTo(end, 2)));
+
+    // From the south-southwest the south and the west walls show. Each of their windows is in its own color at its middle,
+    // and the roof has no value, so it is as light in each channel.
+    const seen = windows.filter(({ normal }) => normal[1] < -0.5 || normal[0] < -0.5);
+    expect(seen).toHaveLength(21);
+    const roof = [583345, 4507346, 10];
+    const colors = await colorsAt(page, [...seen.map((row) => row.center), roof], 'windows in place of the house');
+    seen.forEach((row, i) => {
+        const [first, second, third] = [0, 1, 2].map((channel) => colors[i][(row.window + channel) % 3]);
+        expect(first, `window ${row.window}: ${colors[i]}`).toBeGreaterThan(100);
+        expect(Math.max(second, third), `window ${row.window}: ${colors[i]}`).toBeLessThan(40);
+    });
+    const [r, g, b] = colors[21];
+    expect(Math.max(r, g, b) - Math.min(r, g, b), `the roof: ${colors[21]}`).toBeLessThan(12);
+    expect(r).toBeGreaterThan(100);
+
+    // A click takes the window there, and gives its row to map:picking and to the plot. A click on the roof takes none.
+    const clickAt = async (point: number[]) => {
+        const before = await page.evaluate(() => window.pickings.length);
+        const [[x, y]] = await page.evaluate((places) => window.onCanvas('map0', places), [point]);
+        await page.locator('#map0').dblclick({ position: { x, y } });
+        await expect.poll(() => page.evaluate(() => window.pickings.length), 'the double-click sends a map:picking event').toBeGreaterThan(before);
+        return page.evaluate(() => ({
+            ...window.pickings[window.pickings.length - 1],
+            plotted: [...(window.grammar as any)._plotRegistry.get('list').selection].sort((one, other) => one - other),
+        }));
+    };
+    // autk-db can start the house's outline at any corner, so a wall is known by the way it faces.
+    const [south, west] = [1, 0].map((axis) => seen.find(({ normal, floorIndex }) => normal[axis] < -0.5 && floorIndex === 1)!.window);
+    expect(await clickAt(windows[south].center)).toEqual({ mapId: 0, layerId: 'Facades', selection: [south], plotted: [south] });
+    const both = [south, west].sort((one, other) => one - other);
+    const second = await clickAt(windows[west].center);
+    expect({ ...second, selection: [...second.selection].sort((one, other) => one - other) }).toEqual({ mapId: 0, layerId: 'Facades', selection: both, plotted: both });
+    expect(await clickAt(roof)).toEqual({ mapId: 0, layerId: 'Facades', selection: [], plotted: [] });
+    expect((await layerById(page)).Facades.highlightedIds).toEqual([]);
+
+    // The house comes back while the map's menu hides its windows, and stays hidden under them whatever a host hides.
+    const menu = (isSkip: boolean) => page.evaluate((skip) => window.grammar.maps[0].updateRenderInfo('Facades', { isSkip: skip }), isSkip);
+    await menu(true);
+    expect((await layerById(page)).House.skippedIds).toEqual([]);
+    await menu(false);
+    await page.evaluate(() => window.grammar.setHidden('house', []));
+    expect((await layerById(page)).House.skippedIds).toEqual([0]);
+});
+
+test('draws every window its source gave, on the walls of a map in another CRS, where autk-db keeps only some of them', async ({ page }) => {
+    await runSpec(page, { workspaces: inMeters, data: [ground, house], compute: [facades] });
+    const collection = await page.evaluate(async () => (await window.grammar.data.facades) as unknown as CustomDataSourceSpec['geojsonObject']);
+    const source: CustomDataSourceSpec = { type: 'geojson', outputTableName: 'facades', coordinateFormat: 'EPSG:32618', geojsonObject: collection };
+
+    // The house's own table comes first, in World Mercator, so autk-db cuts the windows to it: a window's point lies on
+    // its wall, and once moved and put on the grid many lie a hair outside. The layer and the plot have all 42.
+    await runSpec(page, {
+        data: [house, source],
+        map: { camera: { zoom: 20.5, pitch: 60, bearing: 20 }, layerRefs: [{ dataRef: 'house' }, { dataRef: 'facades', title: 'Facades', layerType: 'windows', replaces: 'building_id', getFnv: 'window' }] },
+        plot: { id: 'list', dataRef: 'facades', mark: 'table', axis: ['windowId'], mapRef: 'facades', events: ['click'] },
+    });
+    const corners = await page.evaluate(() => window.meshCorners('map0', 'Facades'));
+    expect(corners).toHaveLength(43);
+    expect(await plotMarks(page)).toHaveLength(42);
+    expect((await layerById(page)).house.skippedIds).toEqual([0]);
+
+    // They stand on the walls the map draws: from corner to corner of the house, 1.32 times as wide as in meters, and no
+    // taller.
+    const [[west, south, east, north]] = await page.evaluate(() => window.featureExtents('house'));
+    const ends = [[west, east], [south, north], [0, 10]];
+    ends.forEach(([low, high], axis) => {
+        const values = corners.flat().map((corner) => corner[axis]);
+        expect(Math.min(...values)).toBeCloseTo(low, 1);
+        expect(Math.max(...values)).toBeCloseTo(high, 1);
+    });
+    // Around the house, three rows of windows side by side: 84 m each, as the walls are long.
+    const widths = corners.slice(0, 42).map(([left, right]) => Math.hypot(right[0] - left[0], right[1] - left[1]));
+    expect(widths.reduce((sum, width) => sum + width, 0) / (3 * 84)).toBeCloseTo(worldMercatorScale(40.7128), 2);
+    await expectDrawn(page, 'map0');
+
+    // The first layer of its map, or the only one, gives the map its origin.
+    await runSpec(page, { data: [house, source], map: { layerRefs: [{ dataRef: 'facades', layerType: 'windows' }] } });
+    expect(await page.evaluate(() => window.meshCorners('map0', 'facades').length)).toBe(43);
+    const [x, y] = await page.evaluate(() => window.mapOrigin('map0'));
+    expect([x, y].map((value, axis) => Math.abs(value - [(west + east) / 2, (south + north) / 2][axis]) < 0.5)).toEqual([true, true]);
+});
+
+test('refuses rows that are no windows, and a replaces that finds no building to hide', async ({ page }) => {
+    // Beside the house and its windows: two eyes, a window with a row that lost its point, a building without a height, which
+    // autk-map does not draw, and a shop, which has no windows.
+    const size = { center: [...at(15, 0), 5], normal: [0, -1, 0], width: 6, height: 3 };
+    const data = [
+        ground, house, scene('eyes', [[eye(0, -9, 2)], [eye(9, -9, 2)]]), scene('lost', [[eye(15, 0, 5), size], [null, size] as unknown as SceneRow]),
+        scene('flat', [[block(40, 50, 0, 12), { building_id: 'h1' }]], 'buildings'), scene('shop', [[block(60, 70, 0, 12), { building_id: 's1', height: 4 }]], 'buildings'),
+    ];
+    const run = (layerRefs: MapLayerSpec[], more: Partial<MapSpec> = {}) => runSpec(page, { workspaces: inMeters, data, compute: [facades], map: { layerRefs, ...more } });
+    const refused = (layerRefs: MapLayerSpec[], message: string, more?: Partial<MapSpec>) => expect(run(layerRefs, more)).rejects.toThrow(message);
+    const windows = (fields: Partial<MapLayerSpec> = {}): MapLayerSpec => ({ dataRef: 'facades', title: 'Facades', layerType: 'windows', ...fields });
+    await refused([{ dataRef: 'eyes', layerType: 'windows' }],
+        'Layer "eyes": 2 of the 2 rows of "eyes" are no windows: each needs a point, and the center, normal, width and height a windows pass gives it.');
+    await refused([{ dataRef: 'lost', layerType: 'windows' }], 'Layer "lost": 1 of the 2 rows of "lost" are no windows: each needs a point');
+    await refused([{ dataRef: 'house', layerType: 'windows' }],
+        'Layer "house": layerType "windows" cannot draw the table "house", a buildings table: a table of polygons is drawn as polygons, surface, parks, water or buildings.');
+    await refused([{ dataRef: 'house' }, windows({ replaces: 'osm_id' })],
+        'Layer "Facades": replaces names "osm_id", which no row of "facades" has: a windows pass carries a column of the buildings with columns.');
+    await refused([{ dataRef: 'ground' }, windows({ replaces: 'building_id' })], 'Layer "Facades": replaces names "building_id", which no buildings layer of the map holds.');
+    await refused([{ dataRef: 'flat' }, windows({ replaces: 'building_id' })],
+        'Layer "Facades": replaces names "building_id", which only a layer that is left out holds: autk-map drew no building of the 1 feature of the table "flat", so the map has no layer of them');
+    await refused([{ dataRef: 'house', replaces: 'building_id' }],
+        "Layer \"house\": replaces hides the buildings that windows stand for, and the layer does not draw windows: set layerType: 'windows'.");
+    // Nor is a layer of windows one of buildings to measure, though autk-map holds it as one.
+    await refused([windows({ isPick: true })], 'buildingAnalysis needs a buildings layer named Facades', { buildingAnalysis: { type: 'summary', buildings: 'Facades' } });
+    // Windows that stand for no building the map draws are drawn, and the console says that they hide none.
+    const warnings: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'warning') warnings.push(message.text());
+    });
+    await run([{ dataRef: 'shop' }, windows({ replaces: 'building_id' })]);
+    expect(warnings.filter((text) => text.includes('replaces'))).toEqual(['Layer "Facades": replaces hides no building, since no window has the "building_id" of a building the map draws.']);
+    expect((await layerById(page)).shop.skippedIds).toEqual([]);
+    // A windows pass finds its rows by floors or by rowHeight, and carries only a column the buildings have.
+    const pass = (fields: Record<string, unknown>, message: string) =>
+        expect(runSpec(page, { workspaces: inMeters, data: [ground, house], compute: [{ ...facades, ...fields } as ComputeSpec] })).rejects.toThrow(message);
+    await pass({ floors: 3 }, 'Windows pass "facades": set floors or rowHeight, not both');
+    await pass({ columns: ['osm_id'] }, 'Windows pass "facades": no building of "house" has the column "osm_id".');
 });
 
 test('writes the cluster of touching geometries to a column, in place or into a new table', async ({ page }) => {

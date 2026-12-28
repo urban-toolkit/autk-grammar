@@ -181,7 +181,7 @@ export class AutkGrammar {
         // So does each map and each plot: its adapter is made on the caches as its call starts.
         this.mapAdapter = {
             resolveMap: (context, spec, index, live) =>
-                createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports)
+                createMapAdapter(targets, this._layers, this._computeCache, this._maps, this._computeTypes, this._exports, this._geojsonCache)
                     .resolveMap(context, spec, index, live),
         };
         this.plotAdapter = {

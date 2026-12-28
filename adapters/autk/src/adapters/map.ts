@@ -1,8 +1,11 @@
 import type { Feature, FeatureCollection, Geometry } from 'geojson';
 import { MapAdapter, MapLayerSpec, MapSpec, CameraSpec, TerrainSpec } from '@urban-toolkit/the-urban-grammar';
 import { enterWorkspace, tableKey, layerOf } from '../workspace';
-import { Targets, ComputeCache, ComputeLayerTypes } from '../types';
+import { Targets, ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { DrawnLayers, LayerExports, exportKey, exportOf, exportOptions, mapIdOf, osmElementsOf } from '../drawn';
+import { givenRows } from '../given-rows';
+import { propertyPath, setValueAtPath } from '../property-path';
+import { loadWindows, replaceBuildings, valuesHeld, windowValues } from '../windows-layer';
 import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
 import { TILE_SOURCES, TERRAIN_TILE_SOURCES } from '@urban-toolkit/autk-map';
@@ -20,6 +23,9 @@ import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal
 import { applyParam, checkParams } from '../params';
 import { prepareRoute, routeRefusal } from '../route';
 import { playRoute, centerOnMap, centerRefusal, followTileGround, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, transformPoint } from '../camera';
+
+/** How a map draws a layer: as one of autk-map's types, or as windows, which autk-map draws as a mesh of buildings. */
+type DrawnType = LayerType | 'windows';
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
 export function layerIdOf(layerRef: MapLayerSpec): string {
@@ -152,7 +158,7 @@ function styleRenderInfo(layerRef: MapLayerSpec, layerId: string): Partial<Layer
  * or `legend` shows. Otherwise a layer with a `color` is drawn in it, and a layer with a scheme or a `getFnv` value is
  * colored by value.
  */
-function colorsByValue(layerRef: MapLayerSpec, type: LayerType): boolean {
+function colorsByValue(layerRef: MapLayerSpec, type: DrawnType): boolean {
     if (layerRef.isColorMap != null) return layerRef.isColorMap;
     if (type === 'raster')
         return layerRef.colorMapInterpolator != null || layerRef.colorMapRange != null || layerRef.colorMapCenter != null
@@ -330,12 +336,14 @@ function checkWidthBy(layerRef: MapLayerSpec, layerId: string): void {
         throw new Error(`Layer "${layerId}": set width or widthBy, not both: width gives every line one width.`);
 }
 
-/**
- * A layer's path to a feature property, as `getFnv` and `widthBy` give it, relative to the feature's `properties`: a
- * path that starts with `properties.` names the property the rest of it names, as autk-map reads `getFnv`.
- */
-function propertyPath(path: string): string {
-    return path.startsWith('properties.') ? path.slice('properties.'.length) : path;
+/** Refuses a `replaces` that is not a path, and one on a layer that is not drawn as windows, which replaces no building. */
+function checkReplaces(layerRef: MapLayerSpec, layerId: string): void {
+    const column: unknown = layerRef.replaces;
+    if (column === undefined) return;
+    if (typeof column !== 'string' || column === '')
+        throw new Error(`Layer "${layerId}": replaces must name the column its windows and the buildings share, not ${JSON.stringify(column)}.`);
+    if (layerRef.layerType !== 'windows')
+        throw new Error(`Layer "${layerId}": replaces hides the buildings that windows stand for, and the layer does not draw windows: set layerType: 'windows'.`);
 }
 
 /**
@@ -344,7 +352,7 @@ function propertyPath(path: string): string {
  * autk-map gives every polylines layer one width, which wins over widths by feature and which a layer cannot clear, so
  * only a roads layer takes it.
  */
-function applyWidthBy(map: AutkMap, layerId: string, path: string, type: LayerType, data: FeatureCollection): void {
+function applyWidthBy(map: AutkMap, layerId: string, path: string, type: DrawnType, data: FeatureCollection): void {
     if (type !== 'roads')
         throw new Error(`Layer "${layerId}": widthBy sets the width of each line of a roads layer, and the layer is drawn as ${type}: draw a table of lines as roads with layerType: 'roads'.`);
     const layer = map.layerManager.searchByLayerId(layerId) as unknown as
@@ -394,8 +402,8 @@ function showLegendOf(map: AutkMap, spec: MapSpec): void {
 }
 
 /** The layer types that draw each kind of geometry, and how a refusal says so. */
-const LAYER_KINDS: ReadonlyArray<{ types: readonly LayerType[]; drawn: string }> = [
-    { types: ['points'], drawn: 'a table of points is drawn as points' },
+const LAYER_KINDS: ReadonlyArray<{ types: readonly DrawnType[]; drawn: string }> = [
+    { types: ['points', 'windows'], drawn: 'a table of points is drawn as points' },
     { types: ['polylines', 'roads'], drawn: 'a table of lines is drawn as polylines or roads' },
     { types: ['polygons', 'surface', 'parks', 'water', 'buildings'], drawn: 'a table of polygons is drawn as polygons, surface, parks, water or buildings' },
     { types: ['raster'], drawn: 'a raster table is drawn as raster' },
@@ -405,9 +413,9 @@ const LAYER_KINDS: ReadonlyArray<{ types: readonly LayerType[]; drawn: string }>
  * The type the map draws a layer's table as: its `layerType`, which is refused when it is not of the table's kind of
  * geometry, else the table's own type.
  */
-function drawnType(layerRef: MapLayerSpec, tableType: LayerType | undefined, layerId: string): LayerType {
+function drawnType(layerRef: MapLayerSpec, tableType: LayerType | undefined, layerId: string): DrawnType {
     const wanted = layerRef.layerType;
-    if (wanted === undefined || tableType === undefined) return (wanted ?? tableType) as LayerType;
+    if (wanted === undefined || tableType === undefined) return (wanted ?? tableType) as DrawnType;
     const kind = LAYER_KINDS.find((candidate) => candidate.types.includes(tableType));
     if (!kind || kind.types.includes(wanted)) return wanted;
     throw new Error(`Layer "${layerId}": layerType "${wanted}" cannot draw the table "${layerRef.dataRef}", a ${tableType} table: ${kind.drawn}.`);
@@ -419,7 +427,7 @@ function drawnType(layerRef: MapLayerSpec, tableType: LayerType | undefined, lay
  * `levels` or `building:levels`, to a height above the part's minimum (`TriangulatorBuildings.computeBuildingHeights`),
  * and autk-map makes no buildings layer of features it raises no part of.
  */
-function layerNotMade(layerRef: MapLayerSpec, type: LayerType | undefined, count: number): string {
+function layerNotMade(layerRef: MapLayerSpec, type: DrawnType | undefined, count: number): string {
     if (count === 0) return `the table "${layerRef.dataRef}" has no feature to draw, so the map has no layer of it.`;
     const features = `${count} feature${count === 1 ? '' : 's'}`;
     if (type === 'buildings') {
@@ -437,15 +445,16 @@ function layerNotMade(layerRef: MapLayerSpec, type: LayerType | undefined, count
 /**
  * Leaves out a layer the map has no layer of, as autk-map leaves it out, so the run goes on with the others, as 5.6.0
  * did: it warns why when autk-map was handed features for the layer, and refuses the keys that need the layer, `legend`
- * and `pickedComps`. The run's lookup and its links do not name the layer.
+ * and `pickedComps`. The run's lookup and its links do not name the layer. It gives why the map has no layer of it.
  */
-function leaveOut(layerRef: MapLayerSpec, layerId: string, type: LayerType | undefined, count: number): void {
+function leaveOut(layerRef: MapLayerSpec, layerId: string, type: DrawnType | undefined, count: number): string {
     const cause = layerNotMade(layerRef, type, count);
     const needs = layerRef.legend === true ? 'legend' : layerRef.pickedComps !== undefined ? 'pickedComps' : undefined;
     if (needs)
         throw new Error(`Layer "${layerId}": ${needs} needs the layer, and ${cause}`);
     if (count > 0)
         console.warn(`Layer "${layerId}": ${cause}`);
+    return cause;
 }
 
 /** Refuses a list of feature positions that is not whole numbers from 0, as `key` of a layer. */
@@ -487,7 +496,7 @@ export function shownPicks(map: AutkMap, layerId: string, selection: number[]): 
 }
 
 /** Refuses positions on a raster layer, which draws no features, and positions past the last feature a layer draws. */
-function checkDrawnPositions(positions: readonly number[], key: string, layerId: string, type: LayerType, count: number): void {
+function checkDrawnPositions(positions: readonly number[], key: string, layerId: string, type: DrawnType, count: number): void {
     if (type === 'raster')
         throw new Error(`Layer "${layerId}": ${key} names features, and a raster layer has none.`);
     const past = positions.find((position) => position >= count);
@@ -511,18 +520,6 @@ function checkPickedComps(spec: MapSpec): void {
         if (later)
             throw new Error(`Layer "${layerId}": pickedComps draws features as picked on the layer that picks, but layer "${layerIdOf(later)}", after it, picks too: autk-map lets one layer of a map pick, the last.`);
     });
-}
-
-function setValueAtPath(obj: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
-    const keys = path.split('.');
-    const result = { ...obj };
-    let current = result as Record<string, unknown>;
-    for (let i = 0; i < keys.length - 1; i++) {
-        current[keys[i]] = { ...(current[keys[i]] as Record<string, unknown> ?? {}) };
-        current = current[keys[i]] as Record<string, unknown>;
-    }
-    current[keys[keys.length - 1]] = value;
-    return result;
 }
 
 /**
@@ -848,21 +845,55 @@ export interface AutkMapAdapter extends MapAdapter {
  * with the rows it draws, so every map stays known, though several draw one table. A table's export is taken once a
  * run, in `exports`, which the plot adapter reads too. `resolveMap` makes no map once the `live` its run passes says
  * `AutkGrammar` let the run go, and destroys a map it was loading then, so the run leaves nothing on the page and in the
- * grammar.
+ * grammar. `sources` is the cache of the data adapter, in which a layer of windows reads its rows as a plot does, each one
+ * a GeoJSON source gave (see `givenRows`), where autk-db's table can lack some.
  */
-export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports): AutkMapAdapter {
+export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, computeCache?: ComputeCache, maps?: AutkMap[], computeTypes?: ComputeLayerTypes, exports?: LayerExports, sources?: GeoJsonCache): AutkMapAdapter {
+
+    /** What a layer of a map draws: the key of the row at each of its positions, and the collection they are rows of. */
+    type LoadedLayer = { rows: string[]; collection: FeatureCollection };
+
+    /**
+     * Hides, on the buildings layers of `spec` that `map` drew, the buildings each layer of windows with `replaces`
+     * stands for, once every layer is loaded: a layer of windows can come before the buildings or after them. `drawn` is
+     * what `loadLayers` gives, and `leftOut` each buildings layer the map has no layer of, with why. It refuses a column the
+     * windows do not have, and one no buildings layer has, and says so in the console when it hides no building.
+     */
+    function hideReplaced(map: AutkMap, spec: MapSpec, drawn: ReadonlyArray<LoadedLayer | undefined>, leftOut: ReadonlyArray<{ collection: FeatureCollection; cause: string }>): void {
+        spec.layerRefs.forEach((layerRef, at) => {
+            const [column, windows] = [layerRef.replaces, drawn[at]];
+            if (column === undefined || !windows) return;
+            const refuse = (message: string) => new Error(`Layer "${layerIdOf(layerRef)}": replaces names "${column}", ${message}`);
+            const values = valuesHeld(windows.collection, propertyPath(column));
+            if (values.size === 0) throw refuse(`which no row of "${layerRef.dataRef}" has: a windows pass carries a column of the buildings with columns.`);
+            const buildings = spec.layerRefs.flatMap((other, index) => {
+                const layerId = layerIdOf(other);
+                const collection = drawn[index]?.collection;
+                const typed = map.layerManager.searchByLayerId(layerId)?.layerInfo.typeLayer === 'buildings';
+                return collection && typed && other.layerType !== 'windows' && valuesHeld(collection, propertyPath(column)).size > 0 ? [{ layerId, collection }] : [];
+            });
+            if (buildings.length === 0) {
+                const unseen = leftOut.find(({ collection }) => valuesHeld(collection, propertyPath(column)).size > 0);
+                throw refuse(unseen ? `which only a layer that is left out holds: ${unseen.cause}` : 'which no buildings layer of the map holds.');
+            }
+            const hidden = buildings.map(({ layerId, collection }) => replaceBuildings(map, layerId, collection, layerIdOf(layerRef), propertyPath(column), values));
+            if (hidden.every((count) => count === 0))
+                console.warn(`Layer "${layerIdOf(layerRef)}": replaces hides no building, since no window has the "${column}" of a building the map draws.`);
+        });
+    }
 
     /**
      * Loads each layer of `spec` on `map`, and gives, in the order of the layers, the keys of the rows each draws and the
      * collection it handed autk-map for it, or `undefined` for a layer the map has no layer of (see `leaveOut`).
      */
-    async function loadLayers(map: AutkMap, context: AutkDb, spec: MapSpec): Promise<Array<{ rows: string[]; collection: FeatureCollection } | undefined>> {
+    async function loadLayers(map: AutkMap, context: AutkDb, spec: MapSpec): Promise<Array<LoadedLayer | undefined>> {
         let tableToTypeMap: {[tableName: string]: string} = {};
         for(const table of context.getTablesMetadata()) {
             if(table.type !== undefined) tableToTypeMap[table.name] = table.type;
         }
 
-        const drawn: Array<{ rows: string[]; collection: FeatureCollection } | undefined> = [];
+        const drawn: Array<LoadedLayer | undefined> = [];
+        const leftOut: Array<{ collection: FeatureCollection; cause: string }> = [];
         for(const layerRef of spec.layerRefs){
             const name     = layerRef.dataRef;
             const layerId  = layerIdOf(layerRef);
@@ -891,7 +922,9 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             if(type === 'raster')
                 checkRasterDomain(layerRef, layerId);
 
-            const rawData = elements ?? computeCache?.get(key) ?? (type === 'raster'
+            // A layer of windows draws every row its source gave, where autk-db's table can lack those of a wall.
+            const given = type === 'windows' ? await givenRows(context, name, spec.workspace, { computed: computeCache, sources, exports }) : undefined;
+            const rawData = given?.collection ?? elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection
                 : await exportOf(exports, exportKey(key, layerRef.osmElements), () => layerOf(context, name, exportOptions(layerRef.osmElements))));
             // Raster tables (e.g. heatmaps) are a single feature with no geometry, so keep them as-is. A vector layer
@@ -913,20 +946,25 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             // autk-map 5 throws for a layer whose features give it nothing to draw, as for buildings without a height, and
             // makes no layer of them: the run leaves the layer out, as it did when 4.1.1 logged it and went on.
+            let roofs = 0;
             try {
-                if(type === 'raster') {
+                if(given) {
+                    // Every row as it came: one without a geometry is no window, and is counted among those refused.
+                    roofs = await loadWindows(map, context, layerId, name, given) ?? 0;
+                } else if(type === 'raster') {
                     setRasterOrigin(map, data);
                     map.loadCollection(layerId, { collection: data, type: 'raster', property: rgbIds ?? band });
                 } else {
                     // autk-map leaves out a building part without a height, unless it is told to give each a random one.
                     const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
-                    map.loadCollection(layerId, { collection: data, type, ...(zeroHeight ? { loadConfig: { buildingsZeroHeight: true } } : {}) });
+                    map.loadCollection(layerId, { collection: data, type: type as LayerType, ...(zeroHeight ? { loadConfig: { buildingsZeroHeight: true } } : {}) });
                 }
             } catch (error) {
                 if (!(error instanceof Error && error.message.startsWith(`Layer "${layerId}" was not created:`))) throw error;
             }
             if(!map.layerManager.searchByLayerId(layerId)) {
-                leaveOut(layerRef, layerId, type, data.features?.length ?? 0);
+                const cause = leaveOut(layerRef, layerId, type, data.features?.length ?? 0);
+                if(type === 'buildings') leftOut.push({ collection: data, cause });
                 drawn.push(undefined);
                 continue;
             }
@@ -1062,10 +1100,12 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(getFnv && type !== 'raster') {
                 const property = getFnv.startsWith('properties.') ? getFnv : `properties.${getFnv}`;
-                map.updateThematic(layerId, { collection: thematicData, property });
+                // The roofs of a layer of windows are parts of it too, with no value.
+                map.updateThematic(layerId, { collection: given ? windowValues(thematicData, propertyPath(getFnv), roofs) : thematicData, property });
             }
 
-            const drawnRows = type === 'raster' ? [] : drawnRowKeys(map, layerId, rowKeys(rows), kept);
+            // A layer of windows draws a roof at each position past its last row's, which is no row's.
+            const drawnRows = type === 'raster' ? [] : drawnRowKeys(map, layerId, rowKeys(rows), kept).slice(0, given ? kept.length : undefined);
             // The run highlights pickedComps once the plots and links exist (see AutkGrammar).
             if(layerRef.pickedComps)
                 checkDrawnPositions(layerRef.pickedComps, 'pickedComps', layerId, type, drawnRows.length);
@@ -1077,6 +1117,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             }
             drawn.push({ rows: drawnRows, collection: data });
         }
+        hideReplaced(map, spec, drawn, leftOut);
         return drawn;
     }
 
@@ -1103,6 +1144,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     if(layerRef.skippedComps !== undefined)
                         checkPositions(layerRef.skippedComps, 'skippedComps', layerIdOf(layerRef));
                     checkWidthBy(layerRef, layerIdOf(layerRef));
+                    checkReplaces(layerRef, layerIdOf(layerRef));
                 }
                 checkPickedComps(spec);
                 checkBasemapPicks(spec, index);
@@ -1169,7 +1211,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // A map is known to the grammar, which destroys it, once its layers are loaded. One that fails before
                 // is destroyed here, so its controls, event handlers and GPU buffers do not outlive the failed run.
                 let route: ReturnType<typeof prepareRoute> | undefined;
-                let drawn: Array<{ rows: string[]; collection: FeatureCollection } | undefined>;
+                let drawn: Array<LoadedLayer | undefined>;
                 try {
                     applyMapColors(map, spec);
                     for (const p of spec.params ?? []) if (p.target === 'style') applyParam(map, p);
@@ -1213,7 +1255,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     const loaded = drawn[at];
                     if(loaded) layers?.push({
                         map, mapIndex: index, mapId, layerId: layerIdOf(layerRef), dataRef: layerRef.dataRef,
-                        rows: loaded.rows, collection: loaded.collection,
+                        rows: loaded.rows, collection: loaded.collection, ofWindows: layerRef.layerType === 'windows',
                     });
                 });
 
