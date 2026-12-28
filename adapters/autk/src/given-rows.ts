@@ -1,3 +1,4 @@
+import { createCoordinateTransform, isSupportedCrs } from '@urban-toolkit/autk-core';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
 import { exportKey, exportOf } from './drawn';
@@ -124,4 +125,30 @@ export async function movePoints(db: AutkDb, points: readonly PlanPoint[], from:
         }
     }
     return points.map((point) => moved.get(point.join()));
+}
+
+/** What puts points of the CRS `from` in the CRS `to`, each in the place of its own. It throws for one with no place there. */
+export type PointMover = (points: readonly PlanPoint[], from: string, to: string) => Promise<PlanPoint[]>;
+
+/**
+ * What moves points as autk-core does, which needs no database, and as {@link movePoints} does, in `db`, only where
+ * autk-core does not know one of the two CRS (`isSupportedCrs`), such as EPSG:2263, in feet.
+ */
+export const pointMover = (db: AutkDb): PointMover => async (points, from, to) => {
+    if (isSupportedCrs(from) && isSupportedCrs(to)) {
+        const transform = createCoordinateTransform(from, to);
+        return points.map((point) => transform(point) as PlanPoint);
+    }
+    const moved = await movePoints(db, points, from, to);
+    if (moved.includes(undefined)) throw new Error(`a point in ${from} has no place in ${to}.`);
+    return moved as PlanPoint[];
+};
+
+/** `rows` of the CRS `from` with their shapes in the CRS `to`, where `move` puts them. Heights stay as they are. */
+export async function movedRows(rows: readonly Feature[], from: string, to: string, move: PointMover): Promise<Feature[]> {
+    const places: PlanPoint[] = [];
+    for (const { geometry } of rows) movedShape(geometry, (position) => { places.push([position[0], position[1]]); return position; });
+    const points = await move(places, from, to);
+    let next = 0;
+    return rows.map((row) => ({ ...row, geometry: movedShape(row.geometry, ([, , ...heights]) => [...points[next++], ...heights]) })) as Feature[];
 }

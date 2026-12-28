@@ -286,7 +286,7 @@ plot: { dataRef: 'downtown_roads', mark: 'table', axis: ['osm_id', 'highway', 'n
 
 ## Compute
 
-Each entry of `compute` runs in order, once the sources without [`after`](#after) are loaded. Its `type` is `gpgpu`, the default, `render` or `impact`, which run on the GPU with autk-compute, or `windows` or `clusters`, which run on the CPU through autk-core. A run refuses a pass of any other `type`.
+Each entry of `compute` runs in order, once the sources without [`after`](#after) are loaded. Its `type` is `gpgpu`, the default, `render`, `impact` or `shade`, which run on the GPU with autk-compute, or `windows` or `clusters`, which run on the CPU through autk-core. A run refuses a pass of any other `type`.
 
 A GPGPU pass runs a WGSL function once per feature of a table:
 
@@ -357,7 +357,7 @@ The result has a row for each viewpoint, in the same order, with the mean of its
 
 `aggregation.by: 'class'` counts pixels by the class of the row they show, in place of the type of its layer. A layer's `classProperty` names the column of its classes, by its dot path, and a layer without one is a class by itself, its `id`. `compute.render.classes` then holds each class's share, in the order the classes first appear, the background last. Classes that are whole numbers, such as land use codes, come before the others, in the order of the numbers. Layers that share a class add up. A run refuses rows without a class, a class with the background's name, and more than 254 classes.
 
-**Which rows are read.** A pass with either key, and an [`impact` pass](#impact-passes), reads every row of a GeoJSON source, whole, for its layers and its viewpoints. Of any other source, and of a table that a join or an update changed, it reads only the rows autk-db kept. autk-db cuts most tables to the workspace's first one (see [Extent and crop layer](#extent-and-crop-layer)): with a city loaded first, it drops a tower on an empty lot and the eyes in the street, and keeps of the ground only what the buildings stand on. So load a table that covers the others first. A run refuses viewpoints without a place, such as an empty point, saying how many. A pass with neither key reads what autk-db kept of every table, as a map draws it.
+**Which rows are read.** A pass with either key, an [`impact` pass](#impact-passes) and a [`shade` pass](#shade-passes) read every row of a GeoJSON source, whole, for their layers and for what they look from or measure. Of any other source, and of a table that a join or an update changed, they read only the rows autk-db kept. autk-db cuts most tables to the workspace's first one (see [Extent and crop layer](#extent-and-crop-layer)): with a city loaded first, it drops a tower on an empty lot and the eyes in the street, and keeps of the ground only what the buildings stand on. So load a table that covers the others first. A run refuses viewpoints without a place, such as an empty point, saying how many. A pass with neither key reads what autk-db kept of every table, as a map draws it.
 
 **The workspace has to be in meters,** as heights are. A run refuses a pass with either key, and an `impact` pass, in a workspace in degrees or in feet, such as `EPSG:2263`, where the ground would be 3.28 times too wide beside the heights. World Mercator, autk-db's default, is in meters, but it widens the ground away from the equator, 1.32 times at New York, so a pass finds buildings that much farther away there, and more sky. Set the place's UTM zone in `workspaces`, as below.
 
@@ -452,6 +452,109 @@ await grammar.run({
 });
 ```
 
+### `shade` passes
+
+A shade pass measures where buildings cast shade and for how long, or names the buildings that cast it. A table says where the sun stands, step by step. The pass takes a picture of the city from the sun for each step, and looks up which points something hides.
+
+**It waits for an Autark release.** The autk-compute of Autark 5.0.0 takes no such pictures, so with it a run refuses the pass.
+
+| Field | Effect |
+|---|---|
+| `outputTableName` | The new table. Required. |
+| `layers` | The buildings that cast shade: `{ id, dataRef, type: 'buildings', objectIdProperty, heightScale }`. `objectIdProperty` names the column of a building's id, which the rows of its pieces share. Without it, each row is a building. `heightScale` multiplies the heights and leaves the bases, so a taller city never gives a street more sun. |
+| `sun` | The table of the sun's steps, `{ dataRef }`, and how it is read (see below). |
+| `receivers` | The rows to measure and where on them: `{ dataRef, strategy }` (see below). |
+| `by` | A column of the sun's table whose values are measured apart, such as a month, a day or an hour. Without it, all steps are measured together. |
+| `measures` | Which of the four measures to give. All four by default, and for a raster `shade_minutes` and `longest_shade_minutes`. |
+| `aggregation` | `{ type: 'casters' }` names the buildings that cast the shade, in place of minutes (see below). |
+| `resolution` | The pixels a side of each picture, from 8 to 8192. By default 4096, or 2048, 1024 or 512 where a pixel is then still 25 cm or less. |
+| `layerType` | How a map draws the new table. Defaults to `raster` for `cells`, to `buildings` for `surfaces` and casters, and else to the type of the receivers' table. |
+| `writeBack` | Also keep the result in autk-db (see [`writeBack`](#writeback)). A run refuses it for a raster, and for the rows of several values of `by`, which have no shape. |
+
+**The sun's table** has a row for each step, in the order of time, with these columns:
+
+| Column | Value |
+|---|---|
+| `azimuth` | The compass bearing of the sun at the middle of the step, in degrees clockwise from true north. The pass turns it to its grid's north itself. |
+| `elevation` | The sun's angle above the horizon there, in degrees. At 0 or below the sun is down, and the step is neither shade nor sun. |
+| `minutes` | How long the step is. |
+| `day` | The day it is on, a text or a number. Minutes are averaged over the days, and an unbroken shade ends with its day. |
+
+A library of solar positions, such as `suncalc`, gives the first two for a place and a time. A key of `sun` with one of these names reads another column, by its dot path, as in `sun: { dataRef: 'sun', day: 'date' }`. `sun.workspace` names the table's workspace where it is not the pass's, `autk` for the default one. The table needs no shapes. autk-db turns the dates of a CSV or JSON table into numbers, in milliseconds.
+
+`sun.tolerance` is the angle, in degrees, within which the sun's directions count as one, 0 by default. A year in steps of 15 minutes has some ten thousand directions, and within 2 degrees fewer than a thousand. Each point is then about 2 minutes a day off, and within 5 degrees about 8.
+
+**Where it measures** is `receivers.strategy`:
+
+| `strategy` | On | At | The result |
+|---|---|---|---|
+| `{ type: 'cells', spacing }` | Areas | The middle of each square cell of `spacing` meters | One raster over the areas' box, with a band for each measure, by its name. A cell outside the areas or under a building has no value. |
+| `{ type: 'inside', spacing }` | Areas | The same cells, area by area | The areas, each with the mean of its open ground |
+| `{ type: 'along', spacing }` | Lines | The middles of equal pieces, none longer than `spacing` | The lines |
+| `{ type: 'points', normal }` | Points | Each row's own point, at its own height | The points. `normal` names the column of the way each one faces, such as the `normal` of a [windows pass](#windows-passes). Without it, they face up. |
+| `{ type: 'surfaces', spacing }` | Buildings, whose ids `receivers.objectIdProperty` names | The middle of each triangle of a wall or a roof. With a `spacing`, each is halved until no side is longer than twice that | A row for each building, its pieces joined as in an [`impact` pass](#impact-passes) |
+
+Each row of the result keeps its columns and holds these under `compute`:
+
+| Column | Value |
+|---|---|
+| `shade_minutes` | The minutes in shade a day, on average over the days |
+| `longest_shade_minutes` | The longest unbroken shade on any one day, on average over the row's points |
+| `sun_minutes` | The other minutes with the sun up |
+| `shade_share` | The part in shade of the minutes with the sun up, from 0 to 1 |
+| `open_ground`, `faces` | The square meters measured of an area, and of a building's walls and roofs |
+| `sun_tolerance` | The tolerance it was measured with, since two results of different ones do not compare |
+
+- **Who casts the shade.** With `aggregation: { type: 'casters' }`, on `inside` alone, the result has a row for each building that shades the areas' open ground, the most first. `shade_area` is the square meters it shades, on average over the time the sun is up, `shade_minutes` the minutes a day, `share` its part of all the shade there, and `rank` 1 for the most. `rule: 'overlap'`, the default, credits every building between a point and the sun, so the shares can add up to more than 1, and `rule: 'nearest'` the first one alone. It asks every k-th open cell, so that there are no more than `points`, 2,000 by default.
+- **By a column,** the result has a row for each receiver and value of `by`, with that value and each column of the sun's table that has one value there, such as the clock time of a step. Rows of several values have no shape, since they would lie over one another on a map. A raster has a band for each measure and value, such as `shade_minutes_7`, for 31 values at most.
+- **Any workspace will do.** Tables in degrees, in feet or in a Mercator are moved to the UTM zone of the receivers' middle to be measured, and the rows go out with the shapes they came with. A raster's cells are square in that zone, so a map draws them only in a workspace of that system, which `workspaces` sets, as below.
+- **Every row a GeoJSON source gave is read whole,** as [a pass by class reads its own](#looks-of-each-rows-own-and-counts-by-class).
+- **Buildings** have the heights and the bases a map draws them with, and one without a height casts no shade. The ground under a piece that is held up is open ground. A line or a point under a roof is in shade, unless the wall or the roof between it and the sun is less than a meter away. Of a building's own faces, those it covers itself are left out: its undersides, the walls between its pieces, and a roof under its own tower. A wall that stands against another building's is in, and in shade.
+- **How close it is.** What hides a point lies at least a meter from it along the way to the sun, so that no wall shades itself. The graphics card decides the pixels at an edge, so two cards can differ in a few points of a million. A picture covers all points of a pass, so over an area wider than a kilometer its pixels are wider than 25 cm. Measure places that lie far apart in passes of their own.
+- **How much it takes.** At most 4,194,240 points a pass, and as many directions as the graphics card has room for.
+
+A run refuses, before it draws anything, a layer that is not of buildings, steps without a number or a day, steps out of the order of time, a sun that is never up, areas or points without a place, buildings without an id where one is named, a column `by` that the sun's table does not have, more to measure than a pass takes, and any key it would not read.
+
+```ts
+const box = (x, y, width, depth) => [[[x, y], [x + width, y], [x + width, y + depth], [x, y + depth], [x, y]]];
+const row = (type, coordinates, properties) => ({ type: 'Feature', properties, geometry: { type, coordinates } });
+const table = (outputTableName, layerType, features) =>
+  ({ type: 'geojson', outputTableName, layerType, coordinateFormat: 'EPSG:32618', geojsonObject: { type: 'FeatureCollection', features } });
+// The sun over New York on December 21, at the middle of each hour from 9 AM to 3 PM.
+const december = [[9.5, 145.5, 17.7], [10.5, 159, 23], [11.5, 173.8, 25.6], [12.5, 189.1, 25.3], [13.5, 203.7, 22.1], [14.5, 216.9, 16.4]];
+const pass = {
+  type: 'shade',
+  layers: [{ id: 'city', dataRef: 'city', type: 'buildings', objectIdProperty: 'building_id' }],
+  sun: { dataRef: 'sun' },
+};
+
+await grammar.run({
+  workspaces: [{ coordinateFormat: 'EPSG:32618', precisionGrid: 0.01 }],
+  data: [
+    table('ground', 'polygons', [row('Polygon', box(583200, 4507200, 300, 300), {})]),
+    table('city', 'buildings', [
+      row('Polygon', box(583300, 4507300, 40, 20), { building_id: 'house', height: 25 }),
+      row('Polygon', box(583350, 4507305, 15, 15), { building_id: 'tower', height: 90 }),
+    ]),
+    table('yards', 'polygons', [
+      row('Polygon', box(583300, 4507330, 40, 40), { name: 'north yard' }),
+      row('Polygon', box(583300, 4507250, 40, 40), { name: 'south yard' }),
+    ]),
+    { type: 'json', outputTableName: 'sun', jsonObject: december.map(([hour, azimuth, elevation]) => ({ hour, azimuth, elevation, minutes: 60, day: 'December 21' })) },
+  ],
+  compute: [
+    { ...pass, outputTableName: 'shade', receivers: { dataRef: 'ground', strategy: { type: 'cells', spacing: 2 } } },
+    { ...pass, outputTableName: 'by_hour', receivers: { dataRef: 'yards', strategy: { type: 'inside', spacing: 2 } }, by: 'hour' },
+    { ...pass, outputTableName: 'casters', receivers: { dataRef: 'yards', strategy: { type: 'inside', spacing: 2 } }, aggregation: { type: 'casters' } },
+  ],
+  map: { camera: { zoom: 17, pitch: 45, bearing: 20 }, layerRefs: [{ dataRef: 'shade', getFnv: 'shade_minutes' }, { dataRef: 'city' }] },
+  plot: [
+    { dataRef: 'by_hour', mark: 'table', axis: ['name', 'hour', 'compute.shade_share'] }, // two yards by six hours
+    { dataRef: 'casters', mark: 'table', axis: ['building_id', 'compute.shade_minutes', 'compute.share'] }, // the house, then the tower
+  ],
+});
+```
+
 ### `windows` passes
 
 A windows pass places the windows of a buildings table in a new table, one point a window, as a render pass's `building-windows` strategy places the viewpoints it renders from: the same autk-core code (`TriangulatorBuildingWithWindows.buildWindowLayout`) on the table read the same way, so the two hold the same points in the same order. It runs on the CPU, with no GPU.
@@ -507,7 +610,7 @@ map: { layerRefs: [{ dataRef: 'fidi_blocks', getFnv: 'compute.block', colorMapIn
 
 A pass of any type with `writeBack: true` also keeps its result in autk-db, in the pass's workspace, so that autk-db's own operations read it: a source that runs after compute, such as a join, a heatmap, a `sql` source or an update, and a host that reads autk-db after the run, or runs the passes on a database of its own (see [Compute steps on a host's database](#compute-steps-on-a-hosts-database)). Later passes, maps and plots read the result as they do without it.
 
-- **A new table**, a pass's `outputTableName` (a render, impact or windows pass always has one): autk-db holds every row of the result, with its feature id and its properties, as a layer of the type a map draws it as. The rows take the place of a table of that name only once autk-db holds them all. autk-db cuts a source it loads to the workspace's extent and crop layer, but not a result written back, so the windows of a building that reaches past the crop layer stay.
+- **A new table**, a pass's `outputTableName` (a render, impact, shade or windows pass always has one): autk-db holds every row of the result, with its feature id and its properties, as a layer of the type a map draws it as. The rows take the place of a table of that name only once autk-db holds them all. autk-db cuts a source it loads to the workspace's extent and crop layer, but not a result written back, so the windows of a building that reaches past the crop layer stay.
 - **In place**, a GPGPU or clusters pass without `outputTableName`: each row of autk-db's table takes the result's properties, matched by its feature id. The table keeps its other columns, and each building its parts. autk-db clears its records of an OSM table's elements, as it does on any update, so `osmElements` on that table then gives its rows.
 - **In place into a table of plain columns,** such as a CSV or JSON layer, or a `sql` source's table that selects plain columns: the table is written whole, as a new one is. Its rows are the result's, each row's values in its `properties`, as a GeoJSON layer keeps them, so a `sql` source after compute reads a column as `properties->>'<column>'`. So is a table whose rows have no feature id.
 - autk-db puts each coordinate on the workspace's precision grid, as it does for every table, and keeps a point's height. A polygon's ring may then start at another of its vertices.
@@ -1384,7 +1487,7 @@ A host that runs part of a spec itself, a server that loads its tables for examp
 | Export | Effect |
 |---|---|
 | `createDataAdapter(targets?, cache?, computeCache?, computeTypes?)` | The data adapter. Its `resolveWorkspaces(db, workspaces)` sets up a spec's `workspaces` before the first source loads, and its `resolveSource(db, source)` loads one `data` entry. Each takes an autk-db database, a new one when `db` is undefined, and returns it. `cache` receives each GeoJSON table and each table a join or an update wrote. `computeCache` and `computeTypes` are the compute adapter's `cache` and `types`: each table a source writes leaves them, so the maps and plots read what a source after compute wrote. |
-| `createComputeAdapter(cache?, types?, sources?)` | The compute adapter. Its `resolveCompute(db, pass)` runs one `compute` entry, on the GPU or, for a windows or clusters pass, on the CPU. The results are kept in `cache`, and in autk-db too for a pass with `writeBack`; `types` receives the layer type of each table a pass wrote under its own `outputTableName`. `sources` is the cache `createDataAdapter` fills, from which a pass reads a `fromFeature` table a GeoJSON source loaded in its workspace's CRS, and an impact pass, or a render pass with `viewpoints.direction` or `aggregation.by`, every row of its layers and its viewpoints. |
+| `createComputeAdapter(cache?, types?, sources?)` | The compute adapter. Its `resolveCompute(db, pass)` runs one `compute` entry, on the GPU or, for a windows or clusters pass, on the CPU. The results are kept in `cache`, and in autk-db too for a pass with `writeBack`; `types` receives the layer type of each table a pass wrote under its own `outputTableName`. `sources` is the cache `createDataAdapter` fills, from which a pass reads a `fromFeature` table a GeoJSON source loaded in its workspace's CRS, and an impact or shade pass, or a render pass with `viewpoints.direction` or `aggregation.by`, every row of its layers and of what it looks from or measures. |
 | `createComputeSteps()` | A run's workspaces, sources and compute passes, one call at a time, on an autk-db database the host owns: a data adapter and a compute adapter wired to one another as `AutkGrammar` wires its own, and each pass's result as the grammar holds it (see [Compute steps on a host's database](#compute-steps-on-a-hosts-database)). |
 | `AutkGrammar`'s options `wrapComputeAdapter` and `wrapDataAdapter` (`AutkGrammarOptions`) | A host's own adapters around the grammar's, which every run of the grammar calls instead: a check around each pass, a kind of source of its own, or a database of its own for the run (see [A host's own adapters around a run's](#a-hosts-own-adapters-around-a-runs)). |
 | `AutkGrammar`'s `mapLayers(dataRef, mapId?)` and `plotCollection(plotId)` | What the last run handed each view: each layer's `collection`, the one autk-map was handed for it (the features of its table that have a geometry, or a raster's one), and each plot's collection, its rows (see [Interactions](#interactions)). Each is the collection itself, not a copy, to read and leave as it is; `destroy()` and the next run let them go. |

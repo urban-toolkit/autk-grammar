@@ -48,7 +48,8 @@ export interface ComputedTable {
     /**
      * How a map draws the table, for a table a pass wrote under its own `outputTableName`: the pass's `layerType`, else
      * `points` for a windows pass or a render pass with `building-windows`, else the type of the buildings an impact pass
-     * counts, else the type of the table it computed over.
+     * counts, else `raster` for a shade pass over cells and `buildings` for one that gives buildings, else the type of the
+     * table it computed over.
      * Undefined for a table a pass changed in place, which a map draws as the type of autk-db's table of that name.
      */
     layerType?: LayerType;

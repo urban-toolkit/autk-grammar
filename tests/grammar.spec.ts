@@ -2,13 +2,13 @@ import { test, expect, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
     BasemapSpec, CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec,
-    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, ShadeComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import {
-    at, block, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec, scene,
-    serveTiles, tileAt, tileOf, type SceneRow,
+    at, block, colorsAt, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec,
+    scene, serveTiles, tileAt, tileOf, type SceneRow,
 } from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
@@ -3508,6 +3508,24 @@ test("refuses an impact pass that compares nothing or looks from nowhere, and on
     else expect(refused).toContain("Impact pass \"x\": the installed autk-compute cannot count each building's pixels over all looks. Count classes, or install an Autark release that can.");
 });
 
+test('measures shade, or refuses the pass when the installed autk-compute takes no pictures from the sun', async ({ page }) => {
+    // An eye on the ground 30 m behind a tower 60 m tall, and the sun 45 degrees up on the other side.
+    const attempt = (fields: Partial<ShadeComputeSpec> = {}) => runSpec(page, {
+        workspaces: inMeters,
+        data: [
+            ground, scene('city', [[block(-20, 20, -10, 10), { height: 60 }]], 'buildings'), scene('eyes', [[eye(0, 40, 0)]]),
+            { type: 'json', outputTableName: 'sun', jsonObject: [{ azimuth: 180, elevation: 45, minutes: 60, day: 1 }] },
+        ],
+        compute: [{ type: 'shade', outputTableName: 'x', layers: [{ id: 'city', dataRef: 'city', type: 'buildings' }], sun: { dataRef: 'sun' }, receivers: { dataRef: 'eyes', strategy: { type: 'points' } }, ...fields }],
+    });
+    // Refused by every autk-compute, before it is asked.
+    await expect(attempt({ resolution: 3 })).rejects.toThrow('Shade pass "x": resolution must be a whole number of pixels from 8 to 8192, not 3.');
+    // Autark 5.0.0's autk-compute takes none. One that does, as that of tests/vendor (see shade.spec.ts), finds the eye in shade.
+    const refused = await attempt().then(() => undefined, (error: Error) => error.message);
+    if (refused === undefined) expect(await computedOf(page, 'x')).toMatchObject([{ shade_minutes: 60, sun_minutes: 0 }]);
+    else expect(refused).toContain('Shade pass "x": the installed autk-compute cannot take pictures from the sun. Install an Autark release that can.');
+});
+
 test('draws the windows of a building-windows render pass as points', async ({ page }) => {
     const { tables } = await runSpec(page, {
         ...boxSpec({ bbox: BOX }),
@@ -3592,20 +3610,6 @@ test("places buildings' windows in a table of their own, the points a building-w
 // house's id.
 const house = scene('house', [[block(0, 30, 0, 12), { height: 10, building_id: 'h1' }]], 'buildings');
 const facades: ComputeSpec = { type: 'windows', dataRef: 'house', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'facades' };
-
-/** The color of the map on #map0 at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
-async function colorsAt(page: Page, points: number[][], name: string): Promise<number[][]> {
-    await page.waitForTimeout(1500);
-    const dataUrl = await page.evaluate(() => window.readMap('map0'));
-    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
-    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
-    const png = PNG.sync.read(image);
-    const { width } = (await page.locator('#map0').boundingBox())!;
-    return (await page.evaluate((places) => window.onCanvas('map0', places), points)).map(([x, y]) => {
-        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
-        return [...png.data.subarray(pixel, pixel + 3)];
-    });
-}
 
 test("draws each window of a windows pass upright on its wall, in the color of its value, in the place of its building, and picks it", async ({ page }) => {
     // Each window is colored red, green or blue by its number, over the house, whose own walls and roof are gray.

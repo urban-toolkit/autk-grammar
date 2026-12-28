@@ -1,10 +1,10 @@
-import { expect, type Page, type Request, type Response } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { PNG } from 'pngjs';
 import type { GeoJsonProperties, Geometry } from 'geojson';
 import type { GrammarPickingEvent } from '@urban-toolkit/autk-grammar';
-import type { CustomDataSourceSpec, UrbanSpec } from '@urban-toolkit/the-urban-grammar';
+import type { CustomDataSourceSpec, DataSourceSpec, UrbanSpec } from '@urban-toolkit/the-urban-grammar';
 import type { LayerState, RunSummary } from './app/main';
 
 // What the browser tests of more than one file share. It registers no hook: Playwright loads a module once for all the
@@ -83,6 +83,20 @@ export async function layerById(page: Page, canvasId = 'map0'): Promise<Record<s
     return Object.fromEntries((await mapLayers(page, canvasId)).map((layer) => [layer.id, layer]));
 }
 
+/** The color of the map on #map0 at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
+export async function colorsAt(page: Page, points: number[][], name: string): Promise<number[][]> {
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate(() => window.readMap('map0'));
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const { width } = (await page.locator('#map0').boundingBox())!;
+    return (await page.evaluate((places) => window.onCanvas('map0', places), points)).map(([x, y]) => {
+        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
+        return [...png.data.subarray(pixel, pixel + 3)];
+    });
+}
+
 /**
  * A workspace in meters, WGS 84 / UTM zone 18N, for a scene worked out by hand: a meter on the ground is one unit there,
  * as a meter of height is. World Mercator, autk-db's default, stretches the ground 1.32 times at the scene's place.
@@ -146,6 +160,58 @@ export function recordedImpact() {
         ],
         objects: recorded.objects as Record<string, Record<string, { looks: Recorded; pixels: Recorded }>>,
         sky: recorded.sky as Record<string, Recorded[]>,
+    };
+}
+
+/** A building in `data/recorded-shade.json`: its id and its pieces, each its base, its height and its rings, a list of meters from the city's southwest corner. */
+type RecordedBuilding = [id: string, pieces: Array<[base: number, height: number, ...rings: number[][]]>];
+/** The directions of a recorded sun, each a bearing from true north and an angle above the horizon, and each day's steps as runs of their places in it. */
+type RecordedSun = { sun: Array<[azimuth: number, elevation: number]>; days: string[] };
+/** What was recorded over a sun: the minutes of a step, the steps each cell is in shade in all and at a stretch, and the minutes a day of each building. */
+type RecordedMinutes = { step: number; shade: string; longest: string; buildings: Record<string, [shade: number, longest: number]> };
+
+/** A list written as runs, `0*12 3 5*2`: each value, and how many times it comes. */
+const spread = (runs: string): number[] => runs.split(' ').flatMap((run) => { const [value, times = 1] = run.split('*').map(Number); return Array.from({ length: times }, () => value); });
+
+/**
+ * The shade that Autark's own page of shadows measured in a made-up city of six buildings, on 14,400 cells of 2 m and on the
+ * middles of its walls and roofs (see README.md). `periods` has the sources and the minutes a day of four runs: June, the 90
+ * days of a winter, June with one building in the place of another, and June in the same city south of the equator. `casters`
+ * has who shades an area, by each rule, and `months` the shade of twelve days on cells of 4 m.
+ */
+export function recordedShade() {
+    const recorded = JSON.parse(readFileSync(path.join(__dirname, 'data/recorded-shade.json'), 'utf8'));
+    const { side, cells, city, proposal, points, proposalPoints, june, winter, south, withProposal, area, casters, casterSun, months } = recorded;
+    const steps = ({ sun, days }: RecordedSun, minutes: number, more: Record<string, unknown> = {}) => days.flatMap((runs, day) => spread(runs).map((at) => ({ azimuth: sun[at][0], elevation: sun[at][1], minutes, day, ...more })));
+    const sunTable = (outputTableName: string, jsonObject: unknown[]): DataSourceSpec => ({ type: 'json', outputTableName, jsonObject });
+    const middles = Array.from({ length: cells * cells }, (_, cell) => [cell % cells, Math.floor(cell / cells)].map((at) => ((at + 0.5) * side) / cells));
+
+    /** The sources of a city at a place: its buildings, a row for each piece, the ground, and each point that is measured, the cells' before the walls'. */
+    const placed = (crs: string, [x0, y0]: number[], buildings: RecordedBuilding[], faces: number[][] = []): CustomDataSourceSpec[] => {
+        const ring = (flat: number[]) => Array.from({ length: flat.length / 2 + 1 }, (_, i) => [x0 + flat[(2 * i) % flat.length], y0 + flat[((2 * i) % flat.length) + 1]]);
+        const shape = (...rings: number[][]): Geometry => ({ type: 'Polygon', coordinates: rings.map(ring) });
+        const point = ([x, y, z = 0]: number[], normal: number[], building?: string): SceneRow => [{ type: 'Point', coordinates: [x0 + x, y0 + y, z] }, { normal, building }];
+        const tables = [
+            scene('ground', [[shape([0, 0, side, 0, side, side, 0, side])]]), scene('area', [[shape(area.flat())]]),
+            scene('city', buildings.flatMap(([building_id, pieces]) => pieces.map(([min_height, height, ...rings]): SceneRow => [shape(...rings), { building_id, min_height, height }])), 'buildings'),
+            scene('points', [...middles.map((middle) => point(middle, [0, 0, 1])), ...faces.map(([building, , x, y, z, ...normal]) => point([x, y, z], normal, buildings[building][0]))]),
+        ];
+        return tables.map((table) => ({ ...table, coordinateFormat: crs }));
+    };
+    const period = (name: string, sun: RecordedSun, { step, shade, longest, buildings }: RecordedMinutes, { crs, corner } = recorded, standing: RecordedBuilding[] = city, faces: number[][] = points) => ({
+        name, step, crs: crs as string, data: [...placed(crs, corner, standing, faces), sunTable('sun', steps(sun, step))],
+        shade: spread(shade).map((count) => (count * step) / sun.days.length), longest: spread(longest).map((count) => count * step), buildings,
+        /** The square meters each point of a wall or a roof stands for, after the cells. */
+        faces: faces.map(([building, size]) => ({ building: standing[building][0], size })),
+    });
+    return {
+        cells: cells * cells,
+        periods: [
+            period('June', june, june), period('winter', winter, winter), period('June with the proposal', june, withProposal, recorded, [...proposal, ...city.slice(1)], proposalPoints),
+            period('June in the south', south, south, south),
+        ],
+        casters: { data: [...placed(recorded.crs, recorded.corner, city), ...['june', 'winter'].map((name) => sunTable(name, steps(casterSun[name], 30)))], square: casters as Record<string, { all: number; by: Record<string, number> }> },
+        months: { data: [...placed(recorded.crs, recorded.corner, city), sunTable('sun', months.flatMap((sun: RecordedSun, at: number) => steps(sun, 30, { day: `month ${at + 1}`, month: at + 1 })))], shade: months.map(({ shade }: { shade: string }) => spread(shade).map((count) => count * 30)) as number[][] },
     };
 }
 

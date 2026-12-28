@@ -34,8 +34,9 @@ jobs:
         # locked: the versions in package-lock.json
         # latest: the newest Autark releases on npm, to catch releases that break the grammar
         # vendored: the locked versions with the autk-map and the autk-compute of tests/vendor, which can do what none on
-        #           npm can yet: select a basemap's tiles and ask for them by their edges, and render each row's own looks,
-        #           count by class and count an object's pixels. It goes, with that folder, once Autark releases the changes.
+        #           npm can yet: select a basemap's tiles and ask for them by their edges, render each row's own looks,
+        #           count by class and count an object's pixels, and take pictures from the sun. It goes, with that folder,
+        #           once Autark releases the changes.
         autark: [locked, latest, vendored]
 
     steps:
@@ -78,7 +79,7 @@ jobs:
             test "$found" = "$2"
           }
           use autk-map 5.0.0-curio.2
-          use autk-compute 5.0.0-curio.1
+          use autk-compute 5.0.0-curio.2
 
       - name: Show Autark versions
         run: npm ls @urban-toolkit/autk-core @urban-toolkit/autk-db @urban-toolkit/autk-map @urban-toolkit/autk-plot @urban-toolkit/autk-compute || true

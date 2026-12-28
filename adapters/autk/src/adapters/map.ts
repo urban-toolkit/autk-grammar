@@ -524,6 +524,17 @@ function checkPickedComps(spec: MapSpec): void {
 }
 
 /**
+ * Why a map in a workspace of the CRS `own` does not draw `raster`, or `undefined` when it does. A shade pass measures in
+ * meters, and its raster names the CRS its cells are square in (`crs`), which is not the workspace's when that is in degrees
+ * or a Mercator. autk-map draws a raster by its box, so it would lie far off, without a word.
+ */
+function rasterElsewhere(raster: FeatureCollection, own: string): string | undefined {
+    const crs = (raster as { crs?: { properties?: { name?: unknown } } }).crs?.properties?.name;
+    if (typeof crs !== 'string' || crs.toUpperCase() === own.toUpperCase()) return undefined;
+    return `its raster was measured in ${crs}, and the map's workspace is in ${own}, where its cells have no place. Set that workspace's coordinateFormat to "${crs}" in workspaces.`;
+}
+
+/**
  * Resolves a grammar value path such as `count.noise` to the raster band that holds it, by the band's id (`band_1`, ...)
  * or its label: autk-db labels a heatmap's bands `<aggregateFn>_<table>`. Without a path, the first band. A raster of
  * one band is read whatever the path names; on a raster of several, a path that names none of them is refused, since
@@ -921,6 +932,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const rawData = given?.collection ?? elements ?? computeCache?.get(key) ?? (type === 'raster'
                 ? await context.getRaster(name) as unknown as FeatureCollection
                 : await exportOf(exports, exportKey(key, layerRef.osmElements), () => layerOf(context, name, exportOptions(layerRef.osmElements))));
+            const elsewhere = type === 'raster' ? rasterElsewhere(rawData, context.getWorkspaceConfiguration().crs) : undefined;
+            if (elsewhere) throw new Error(`Layer "${layerId}": ${elsewhere}`);
             // Raster tables (e.g. heatmaps) are a single feature with no geometry, so keep them as-is. A vector layer
             // is handed the rows with a geometry: `kept` holds the table row of each.
             const rows = rawData.features ?? [];
