@@ -1987,7 +1987,7 @@ type GpgpuComputeBase = {
 }
 
 /**
- * Where a GPGPU or clusters pass writes its result. A render or windows pass declares its own `outputTableName`,
+ * Where a GPGPU or clusters pass writes its result. A render, impact or windows pass declares its own `outputTableName`,
  * `layerType` and `writeBack`.
  */
 type ComputeOutput = {
@@ -2047,7 +2047,10 @@ export type RenderLayerSpec = {
     dataRef: string,
     /** How the layer is drawn into the frames. A render pass draws no points. */
     type: 'surface' | 'parks' | 'water' | 'roads' | 'buildings' | 'polygons' | 'polylines',
-    /** Property that holds the object's id, for `aggregation.type` `objects`. */
+    /**
+     * Property that holds the object's id, for `aggregation.type` `objects`. Rows that share an id, such as the pieces of
+     * a building, count as one object. Ids are compared as text.
+     */
     objectIdProperty?: string,
     /**
      * Column that holds the class each row counts under, such as the use of a building, when `aggregation.by` is `class`.
@@ -2165,8 +2168,8 @@ export type RenderCameraSpec = {
  * and counts what each frame shows (a visibility or sky-view metric). The result, the viewpoints table's features
  * (one point per window with the `building-windows` strategy) with the metrics in `feature.properties.compute.render`,
  * is stored as the table `outputTableName`. Read by the Autark adapter only.
- * @if { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }
- * @then { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } }
+ * @if { "type": "object" }
+ * @then { "allOf": [{ "if": { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }, "then": { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } } }, { "not": { "anyOf": [{ "required": ["limit"] }, { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["afterRef"] } } } }] } }] }
  */
 export type RenderComputeSpec = {
     /** Selects a render pass. */
@@ -2200,6 +2203,136 @@ export type RenderComputeSpec = {
     camera?: RenderCameraSpec,
     /**
      * Frame size in pixels.
+     * @minimum 8
+     * @multipleOf 8
+     */
+    tileSize?: number,
+}
+
+/**
+ * A layer of the two cities an impact pass compares. Without `afterRef` it stands in both, as a hill does.
+ * @if { "properties": { "dataRef": { "type": "null" } } }
+ * @then { "required": ["afterRef"], "not": { "properties": { "afterRef": { "type": "null" } } } }
+ * @propertyNames {"enum": ["id", "dataRef", "afterRef", "type", "objectIdProperty", "classProperty"]}
+ */
+export type ImpactLayerSpec = {
+    /**
+     * Name given to the layer in the pass. Letters, digits and underscores, not starting with a digit.
+     * @pattern ^[A-Za-z_][A-Za-z0-9_]*$
+     */
+    id: string,
+    /**
+     * Name of the layer's table in the first city, or `null` when the layer stands in the second alone.
+     * @minLength 1
+     */
+    dataRef: string | null,
+    /**
+     * Name of the table that takes its place in the second city, or `null` when nothing does. Without it, the layer is the
+     * same in both.
+     * @minLength 1
+     */
+    afterRef?: string | null,
+    /** How the layer is drawn into the frames. An impact pass draws no points. */
+    type: RenderLayerSpec['type'],
+    /**
+     * Property that holds the id of each row's building, by which it is found in the other city, whatever the order of
+     * their tables. Rows that share an id are the pieces of one building. Ids are compared as text. A count of `objects`
+     * gives a row for each building of the layers that have it, and needs one. A run refuses a row without an id.
+     * @minLength 1
+     */
+    objectIdProperty?: string,
+    /**
+     * Column that holds the class each row counts under, when `aggregation.by` is `class`, as in a render pass.
+     * @minLength 1
+     */
+    classProperty?: string,
+}
+
+/**
+ * How far a measure of an impact pass has to change to be a `loss` or a `gain`, in percentage points; a change no larger
+ * is `same`. A count of classes takes `classes`, and one of objects `looks` and `pixels`.
+ * @propertyNames {"enum": ["classes", "looks", "pixels"]}
+ */
+export type ImpactLimitSpec = {
+    /**
+     * For the share of a viewpoint's pixels each class covers. Defaults to 1.
+     * @minimum 0
+     */
+    classes?: number,
+    /**
+     * For the share of all looks that show a building. Defaults to 1.
+     * @minimum 0
+     */
+    looks?: number,
+    /**
+     * For a building's share of the pixels of all looks. Defaults to 0.001, so that the few pixels at an edge, which the
+     * graphics card decides, change nothing.
+     * @minimum 0
+     */
+    pixels?: number,
+}
+
+/**
+ * What changes in view from one city to another, such as when a tower is built: the pass renders both from the same
+ * looks, as a render pass does, and compares what they show. Its result is stored as the table `outputTableName`, whose
+ * rows hold four columns for each measure under `compute`: `before_<measure>` and `after_<measure>`, from 0 to 1,
+ * `change_<measure>`, in percentage points, and `result_<measure>`, which is `loss`, `gain` or `same`.
+ *
+ * Counting `classes`, the result has the viewpoints' rows, and a measure for each class of either city. Counting
+ * `objects`, it has a row for each building, those of the first city and then those of the second alone, and two
+ * measures: `looks`, the share of all looks that show it, and `pixels`, its share of all their pixels. `stands` then says
+ * whether it stands in `both`, `before` or `after`, and `layer` names its layer. A row has the shape and the columns of the
+ * second city, or of the first for a building that is gone, with each piece's own height in `parts`.
+ *
+ * Its tables are read whole: of a GeoJSON source every row, and of any other source the rows autk-db kept. Its workspace is in
+ * meters, as heights are: a run refuses one in degrees or in feet. Read by the Autark adapter only.
+ * @if { "type": "object" }
+ * @then { "allOf": [{ "if": { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }, "then": { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } } }, { "if": { "properties": { "aggregation": { "type": "object", "properties": { "type": { "const": "objects" } } } } }, "then": { "not": { "anyOf": [{ "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["objectIdProperty"] } } } } }, { "required": ["limit"], "properties": { "limit": { "type": "object", "required": ["classes"] } } }] } }, "else": { "not": { "required": ["limit"], "properties": { "limit": { "type": "object", "anyOf": [{ "required": ["looks"] }, { "required": ["pixels"] }] } } } } }, { "not": { "properties": { "viewpoints": { "type": "object", "required": ["sampling", "strategy"], "properties": { "strategy": { "type": "object", "properties": { "type": { "const": "building-windows" } } } } } } } }, { "not": { "properties": { "aggregation": { "type": "object", "required": ["backgroundLayerType"], "not": { "required": ["includeBackground"], "properties": { "includeBackground": { "const": true } } } } } } }, { "not": { "anyOf": [{ "properties": { "viewpoints": { "type": "object", "not": { "propertyNames": { "enum": ["dataRef", "strategy", "sampling", "direction"] } } } } }, { "properties": { "aggregation": { "type": "object", "not": { "propertyNames": { "enum": ["type", "by", "includeBackground", "backgroundLayerType"] } } } } }, { "required": ["camera"], "properties": { "camera": { "type": "object", "not": { "propertyNames": { "enum": ["fov", "clip"] } } } } }] } }] }
+ * @propertyNames {"enum": ["type", "workspace", "outputTableName", "layerType", "writeBack", "layers", "viewpoints", "aggregation", "limit", "camera", "tileSize"]}
+ */
+export type ImpactComputeSpec = {
+    /** Selects an impact pass. */
+    type: 'impact',
+    /** Workspace of the tables the pass reads and writes. */
+    workspace?: WorkspaceName,
+    /**
+     * Name of the table that receives the result. Later passes, maps and plots read it by this name.
+     * @minLength 1
+     */
+    outputTableName: string,
+    /**
+     * How the map draws the new table. Defaults, for `classes`, to the type of the viewpoints table, or to `points` with the
+     * `building-windows` strategy; for `objects`, to the type of the first layer with an `objectIdProperty`.
+     */
+    layerType?: LayerType,
+    /**
+     * Also keep the result in autk-db as the table `outputTableName`, in the pass's workspace, so the sources that run
+     * after compute (`after: 'compute'`) read it there, as a render pass's.
+     */
+    writeBack?: boolean,
+    /**
+     * The layers of the two cities. One at least has an `afterRef`, or the cities are the same.
+     * @minItems 1
+     * @contains { "type": "object", "required": ["afterRef"] }
+     */
+    layers: ImpactLayerSpec[],
+    /**
+     * Where both cities are seen from. A building that changes is best left out of a table of windows that look out. A run
+     * refuses a row without a place, such as an empty point.
+     */
+    viewpoints: RenderViewpointsSpec,
+    /**
+     * What is measured: `classes`, the share of each viewpoint's pixels each class covers, or `objects`, each building over
+     * the looks of all viewpoints, which count alike. With the autk-compute of Autark 5.0.0, which counts no building's
+     * pixels, a run refuses `objects`.
+     */
+    aggregation: RenderAggregationSpec,
+    /** How far a measure has to change to be a loss or a gain. */
+    limit?: ImpactLimitSpec,
+    /** The lens of the frames. */
+    camera?: RenderCameraSpec,
+    /**
+     * Frame size in pixels. Defaults to 64.
      * @minimum 8
      * @multipleOf 8
      */
@@ -2277,10 +2410,10 @@ export type ClustersComputeSpec = ComputeOutput & {
 
 /**
  * One entry of `compute`: a {@link GpgpuComputeSpec} without a `type` or with `type: 'gpgpu'`, a {@link RenderComputeSpec}
- * with `type: 'render'`, a {@link WindowsComputeSpec} with `type: 'windows'`, or a {@link ClustersComputeSpec} with
- * `type: 'clusters'`.
+ * with `type: 'render'`, an {@link ImpactComputeSpec} with `type: 'impact'`, a {@link WindowsComputeSpec} with
+ * `type: 'windows'`, or a {@link ClustersComputeSpec} with `type: 'clusters'`.
  */
-export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | WindowsComputeSpec | ClustersComputeSpec
+export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | ImpactComputeSpec | WindowsComputeSpec | ClustersComputeSpec
 
 /**
  * How the maps and plots of a specification are arranged on the page.

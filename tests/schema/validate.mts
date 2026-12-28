@@ -214,6 +214,47 @@ expect('render pass by class, its column a number', byClass({ classProperty: 3 }
 expect('render pass by layer', byClass({ classProperty: undefined }, { by: 'layer' }), false);
 expect('render pass of objects by class', byClass({ classProperty: undefined }, { type: 'objects' }), false);
 expect('render pass of objects with a class column', byClass({}, { type: 'objects', by: undefined }), false);
+expect('render pass with an afterRef, which only an impact pass compares', byClass({ classProperty: undefined, afterRef: 'later' }), false);
+expect('render pass with a limit, which only an impact pass reads', { compute: [{ ...render, limit: { classes: 1 } }] }, false);
+const city = { id: 'city', dataRef: 'city', afterRef: 'city_with_tower', type: 'buildings', objectIdProperty: 'building_id' };
+const impactPass = (fields: Record<string, unknown> = {}) => ({ compute: [{ type: 'impact', outputTableName: 'change', layers: [city], viewpoints: { dataRef: 'eyes', sampling: { directions: 36 } }, aggregation: { type: 'classes', includeBackground: true }, ...fields }] });
+const impactLayer = (fields: Record<string, unknown>, more: Record<string, unknown> = {}) => impactPass({ layers: [{ ...city, ...fields }], ...more });
+const counting = { type: 'objects' };
+expect('impact pass', impactPass(), true);
+expect('impact pass with all a render pass takes', impactPass({ workspace: 'west', layerType: 'points', writeBack: true, camera: { fov: 45, clip: { near: 1, far: 1500 } }, tileSize: 96 }), true);
+expect('impact pass of objects', impactPass({ aggregation: counting, limit: { looks: 1, pixels: 0 } }), true);
+expect('impact pass by class, each row its own way', impactLayer({ classProperty: 'use' }, { aggregation: { type: 'classes', by: 'class' }, viewpoints: { dataRef: 'windows', direction: { vector: 'normal', turns: [-30, 0, 30] } }, limit: { classes: 2 } }), true);
+expect('impact pass with a layer of the second city alone', impactLayer({ dataRef: null }), true);
+expect('impact pass with a layer of the first city alone', impactLayer({ afterRef: null }), true);
+expect('impact pass with a layer that stays', impactPass({ layers: [city, { id: 'ground', dataRef: 'ground', type: 'polygons' }] }), true);
+expect('impact pass without a layer that changes', impactLayer({ afterRef: undefined }), false);
+expect('impact pass with a layer in neither city', impactLayer({ dataRef: null, afterRef: null }), false);
+expect('impact pass with a layer of no table that stays', impactPass({ layers: [city, { id: 'tower', dataRef: null, type: 'buildings' }] }), false);
+expect('impact pass with a layer without a table', impactLayer({ dataRef: undefined }), false);
+expect('impact pass with an afterRef without a name', impactLayer({ afterRef: '' }), false);
+expect('impact pass with an afterRef as false', impactLayer({ afterRef: false }), false);
+expect('impact pass with a misspelled key of a layer', impactLayer({ after: 'city_with_tower' }), false);
+expect('impact pass with a layer of points', impactLayer({ type: 'points' }), false);
+expect('impact pass without layers', impactPass({ layers: [] }), false);
+expect('impact pass without a table to write', impactPass({ outputTableName: undefined }), false);
+expect('impact pass without an aggregation', impactPass({ aggregation: undefined }), false);
+expect('impact pass with a misspelled key', impactPass({ limits: { classes: 1 } }), false);
+expect('impact pass with a misspelled key of its viewpoints', impactPass({ viewpoints: { dataRef: 'eyes', directions: 36 } }), false);
+expect('impact pass with a misspelled key of its aggregation', impactPass({ aggregation: { type: 'classes', background: 'sky' } }), false);
+expect('impact pass with a misspelled key of its camera', impactPass({ camera: { fovy: 45 } }), false);
+expect('impact pass by type with a class column', impactLayer({ classProperty: 'use' }), false);
+expect('impact pass of objects without the column of their ids', impactLayer({ objectIdProperty: undefined }, { aggregation: counting }), false);
+expect('impact pass of classes with the limit of objects', impactPass({ limit: { looks: 1 } }), false);
+expect('impact pass of objects with the limit of classes', impactPass({ aggregation: counting, limit: { classes: 1 } }), false);
+expect('impact pass with a limit below 0', impactPass({ limit: { classes: -1 } }), false);
+expect('impact pass with a limit as text', impactPass({ limit: { classes: '1' } }), false);
+expect('impact pass with a limit as a number', impactPass({ limit: 1 }), false);
+expect('impact pass with a limit of a misspelled measure', impactPass({ aggregation: counting, limit: { pixel: 1 } }), false);
+expect('impact pass from the windows of buildings', impactPass({ viewpoints: { dataRef: 'homes', strategy: { type: 'building-windows', floors: 3 } } }), true);
+expect('impact pass from the windows of buildings, by sampling', impactPass({ viewpoints: { dataRef: 'homes', strategy: { type: 'building-windows', floors: 3 }, sampling: { directions: 4 } } }), false);
+expect('impact pass with a name for the background it counts', impactPass({ aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' } }), true);
+expect('impact pass with a name for a background it does not count', impactPass({ aggregation: { type: 'classes', backgroundLayerType: 'sky' } }), false);
+expect('impact pass, each row its own way and by sampling', impactPass({ viewpoints: { dataRef: 'eyes', direction: { bearing: 'bearing' }, sampling: { directions: 4 } } }), false);
 const windowsPass = { type: 'windows', dataRef: 'b', floors: 3, outputTableName: 'w' };
 expect('windows pass', { compute: [windowsPass] }, true);
 expect('windows pass drawn as polygons, in a workspace', { compute: [{ ...windowsPass, layerType: 'polygons', workspace: 'west' }] }, true);
@@ -241,7 +282,7 @@ expect('clusters pass with outputColumnName as a number', { compute: [{ ...clust
 expect('clusters pass with an unknown layer type', { compute: [{ ...clustersPass, outputTableName: 'blocks', layerType: 'blocks' }] }, false);
 // writeBack keeps a pass's result in autk-db. Keys the schema does not name are allowed, so each refused form is valid
 // until the key is typed.
-for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
+for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['impact', impactPass().compute[0]], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
     expect(`${kind} pass with writeBack`, { compute: [{ ...pass, writeBack: true }] }, true);
     expect(`${kind} pass with writeBack false`, { compute: [{ ...pass, writeBack: false }] }, true);
     expect(`${kind} pass with writeBack as a string`, { compute: [{ ...pass, writeBack: 'yes' }] }, false);
@@ -775,6 +816,12 @@ const newKeys: Array<[string, string[]]> = [
     ['ViewDirection', ['']],
     ['RenderAggregationSpec', ['', 'by']],
     ['RenderCameraSpec', ['']],
+    ['ImpactComputeSpec', [
+        '', 'type', 'workspace', 'outputTableName', 'layerType', 'writeBack', 'layers', 'layers.id', 'layers.dataRef', 'layers.afterRef', 'layers.type',
+        'layers.objectIdProperty', 'layers.classProperty', 'viewpoints', 'aggregation', 'limit', 'limit.classes', 'limit.looks', 'limit.pixels', 'camera', 'tileSize',
+    ]],
+    ['ImpactLayerSpec', ['']],
+    ['ImpactLimitSpec', ['']],
     ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
     ['TerrainTileSpec', ['', 'tileSource']],
     ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],

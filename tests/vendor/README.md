@@ -18,7 +18,7 @@ SHA-256: `7096765c8f95dea64d677bfc2368cbc46a4773785ca6b7eb3277ed018723f87c`
 
 ## An autk-compute that takes the looks themselves, and counts classes and pixels
 
-`urban-toolkit-autk-compute-5.0.0-curio.1.tgz` is autk-compute 5.0.0 with changes that no autk-compute on npm has yet. `tests/impact.spec.ts` needs it, whose render passes look each row's own way and count by class. With npm's, a run refuses them, which `tests/grammar.spec.ts` shows.
+`urban-toolkit-autk-compute-5.0.0-curio.1.tgz` is autk-compute 5.0.0 with changes that no autk-compute on npm has yet. `tests/impact.spec.ts` needs it, whose render passes look each row's own way and count by class, and whose impact passes count each building's pixels. With npm's, a run refuses them, which `tests/grammar.spec.ts` shows.
 
 - A pass can take its looks one by one, `viewpoints.samples`, in place of a strategy and a sampling.
 - A layer can count under a name of its own, `countAs`, in place of its type.

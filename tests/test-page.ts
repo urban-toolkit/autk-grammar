@@ -1,4 +1,6 @@
 import { expect, type Page, type Request, type Response } from '@playwright/test';
+import { readFileSync } from 'fs';
+import path from 'path';
 import { PNG } from 'pngjs';
 import type { GeoJsonProperties, Geometry } from 'geojson';
 import type { GrammarPickingEvent } from '@urban-toolkit/autk-grammar';
@@ -111,6 +113,41 @@ export const ground = scene('ground', [[block(-1000, 1000, -1000, 1000)]]);
 
 /** A point of a hand-worked scene, `z` meters above the ground. */
 export const eye = (x: number, y: number, z: number): Geometry => ({ type: 'Point', coordinates: [...at(x, y), z] });
+
+/** The designs for the one lot of the recorded scene: a wide tower, a slender one, and the lot cleared. */
+export const DESIGNS = ['wide', 'slender', 'cleared'] as const;
+
+/** A building's piece in `data/recorded-impact.json`: its tags and its polygons, each ring a list of centimeters from the scene's `base`. */
+type RecordedPiece = [tags: Record<string, unknown>, polygons: number[][][]];
+/** What was recorded of a row, before and with a design, in percent. */
+type Recorded = [before: number, after: number];
+
+/**
+ * A piece of a city whose views and sky another program recorded, before and with each of {@link DESIGNS} (see README.md),
+ * with a row for each piece of a building. `data` is the sources: the ground, `city`, a table of the city with each design,
+ * `landmark`, which stands in every one of them, the `eyes` in it, one above the other, and points in the `street`.
+ * `objects` holds what was recorded of each building the designs change, and `sky` of each point in the street.
+ */
+export function recordedImpact() {
+    const recorded = JSON.parse(readFileSync(path.join(__dirname, 'data/recorded-impact.json'), 'utf8'));
+    const { base, eyes, street, site, landmark, buildings, designs } = recorded as {
+        base: number[]; eyes: number[][]; street: number[][]; site: number; landmark: RecordedPiece[]; buildings: Array<[number, ...RecordedPiece[]]>; designs: Record<string, RecordedPiece[] | null>;
+    };
+    const ring = (flat: number[]) => Array.from({ length: flat.length / 2 + 1 }, (_, i) => [0, 1].map((axis) => (base[axis] * 100 + flat[(i * 2) % flat.length + axis]) / 100));
+    const rows = (id: number | string, pieces: RecordedPiece[], kind: string) => pieces.map(([tags, polygons]): [Geometry, GeoJsonProperties] =>
+        [{ type: 'MultiPolygon', coordinates: polygons.map((rings) => rings.map(ring)) }, { building_id: id, kind, ...tags }]);
+    const city = (design?: string) => buildings.flatMap(([id, ...pieces]) => (id === site && design ? rows(String(id), designs[design] ?? [], 'building') : rows(id, pieces, 'building')));
+    const points = (places: number[][]) => places.map((coordinates): [Geometry] => [{ type: 'Point', coordinates }]);
+    return {
+        site: String(site),
+        data: [
+            scene('ground', [[block(-5000, 5000, -5000, 5000), { kind: 'ground' }]]), scene('city', city(), 'buildings'), ...DESIGNS.map((design) => scene(design, city(design), 'buildings')),
+            scene('landmark', rows('landmark', landmark, 'landmark'), 'buildings'), scene('eyes', points(eyes)), scene('street', points(street)),
+        ],
+        objects: recorded.objects as Record<string, Record<string, { looks: Recorded; pixels: Recorded }>>,
+        sky: recorded.sky as Record<string, Recorded[]>,
+    };
+}
 
 /** An opaque 256-pixel PNG of one color, `[r, g, b]`, for a route to answer each tile a basemap asks for with. */
 export function tileOf([r, g, b]: readonly number[]): Buffer {

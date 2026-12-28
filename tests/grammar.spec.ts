@@ -2,13 +2,13 @@ import { test, expect, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
     BasemapSpec, CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec,
-    HeatmapSourceSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import {
-    at, block, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, runListening, runSpec, scene, serveTiles, tileAt, tileOf,
-    type SceneRow,
+    at, block, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec, scene,
+    serveTiles, tileAt, tileOf, type SceneRow,
 } from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
@@ -3373,6 +3373,139 @@ test('looks the way of each row and counts by class, or refuses both when the in
         .toContain('Render pass "seen": viewpoints.direction gives each row its own looks: take out viewpoints.sampling.');
     // So is a pass that a host hands over without its viewpoints.
     expect(await attempt({ viewpoints: undefined } as unknown as Partial<ComputeSpec>)).toContain('Render pass "seen": viewpoints must be an object that names the table to look from, { dataRef }, not undefined.');
+});
+
+/** What the pass that wrote `table` says of each of its rows under `compute`, in the rows' order. */
+function computedOf(page: Page, table: string): Promise<Array<Record<string, any>>> {
+    return page.evaluate(async (name) => (await window.grammar.data[name]).features.map((row) => row.properties!.compute), table);
+}
+
+const skyLoss = { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' } as const;
+
+test('compares two cities by the types of their layers, each before and after, and draws and plots the change', async ({ page }) => {
+    // An eye 500 m up looks north, at a wall 1,000 m tall over the right half of its view. A second eye looks past its side.
+    const wall = scene('wall', [[block(0, 100, 50, 60), { height: 1000 }]], 'buildings');
+    const hut = scene('hut', [[block(-5, 5, -60, -50), { height: 3 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 500), { view: 'under the wall' }], [eye(-400, 0, 500), { view: 'beside it' }]]);
+    const north = { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } };
+    const change = (outputTableName: string, layers: ImpactComputeSpec['layers'], more: Partial<ImpactComputeSpec> = {}): ComputeSpec =>
+        ({ type: 'impact', outputTableName, layers, viewpoints: north, aggregation: skyLoss, ...more });
+    const tower = { id: 'tower', dataRef: null, afterRef: 'wall', type: 'buildings' } as const;
+    await runSpec(page, {
+        workspaces: inMeters, data: [ground, wall, hut, eyes],
+        compute: [
+            // Nothing stands in the first city, which is all sky. Then a hut behind the eyes stands in both.
+            change('alone', [tower]), change('with_hut', [tower, { id: 'hut', dataRef: 'hut', type: 'buildings' }]),
+            change('razed', [{ ...tower, dataRef: 'wall', afterRef: null }]), change('equal', [{ ...tower, dataRef: 'wall' }], { limit: { classes: 0 } }),
+            change('unmoved', [tower], { limit: { classes: 50 } }),
+        ],
+        map: { layerRefs: [{ dataRef: 'ground' }, { dataRef: 'alone', getFnv: 'compute.change_sky' }] },
+        plot: { dataRef: 'alone', mark: 'table', axis: ['view', { startsWith: 'compute.', except: ['before_buildings', 'after_buildings', 'change_buildings', 'result_buildings'] }] },
+    });
+    const lost = {
+        before_buildings: 0, after_buildings: 0.5, change_buildings: 50, result_buildings: 'gain', before_sky: 1, after_sky: 0.5, change_sky: -50, result_sky: 'loss',
+    };
+    const same = { before_buildings: 0, after_buildings: 0, change_buildings: 0, result_buildings: 'same', before_sky: 1, after_sky: 1, change_sky: 0, result_sky: 'same' };
+    expect(await computedOf(page, 'alone')).toEqual([lost, same]);
+    expect(await computedOf(page, 'with_hut')).toEqual([lost, same]);
+    const [razed] = await computedOf(page, 'razed');
+    expect(razed).toMatchObject({ before_sky: 0.5, after_sky: 1, change_sky: 50, result_sky: 'gain', before_buildings: 0.5, after_buildings: 0 });
+    expect((await computedOf(page, 'equal')).map((row) => [row.change_sky, row.result_sky, row.change_buildings])).toEqual([[0, 'same', 0], [0, 'same', 0]]);
+    expect((await computedOf(page, 'unmoved'))[0]).toMatchObject({ change_sky: -50, result_sky: 'same' });
+    // The result is the table of the viewpoints: points on a map, and in a plot their columns and those of the pass. A table
+    // writes a minus sign, and sorts by its first column.
+    expect((await layerById(page)).alone).toMatchObject({ type: 'points', isColorMap: true });
+    const cells = await page.evaluate(() => Array.from(document.querySelectorAll('#plot tr'), (row) => Array.from(row.children, (cell) => cell.textContent)));
+    expect(cells).toEqual([['view', 'before_sky', 'after_sky', 'change_sky', 'result_sky'], ['beside it', '1', '1', '0', 'same'], ['under the wall', '1', '0.5', '\u221250', 'loss']]);
+});
+
+test('compares two cities whole, though autk-db cuts every later table to the one loaded first', async ({ page }) => {
+    // An eye 500 m up looks north, at a wall 1,000 m tall over the right half of its view, which only the second city has.
+    // Below the horizon it sees the ground from 500 m to 1,000 m away, 16 of the 64 rows of its frame. The first city, a hut
+    // behind the eye, is the workspace's first table: autk-db keeps no wall and no eye, and of the ground what the hut stands on.
+    // A row whose shape is empty draws nothing, as on a map.
+    const hut: SceneRow = [block(-5, 5, -60, -50), { height: 3 }];
+    const wall: SceneRow = [block(0, 100, 50, 60), { height: 1000 }];
+    const empty: SceneRow = [{ type: 'Polygon', coordinates: [] }, { height: 9 }];
+    await runSpec(page, {
+        workspaces: inMeters, data: [scene('city', [hut], 'buildings'), scene('city_with_wall', [hut, empty, wall], 'buildings'), ground, scene('eyes', [[eye(0, 0, 500)]])],
+        compute: [{
+            type: 'impact', outputTableName: 'change', layers: [{ id: 'city', dataRef: 'city', afterRef: 'city_with_wall', type: 'buildings' }, { id: 'ground', dataRef: 'ground', type: 'polygons' }],
+            viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss,
+        }],
+    });
+    const kept = await page.evaluate(async () => Promise.all(['city_with_wall', 'eyes'].map(async (table) => (await window.dbLayer(table)).features.length)));
+    expect(kept, "the rows of the second city and of the eyes in autk-db's own copies").toEqual([1, 0]);
+    expect(await computedOf(page, 'change')).toEqual([{
+        before_buildings: 0, after_buildings: 0.5, change_buildings: 50, result_buildings: 'gain', before_polygons: 0.25, after_polygons: 0.125, change_polygons: -12.5, result_polygons: 'loss',
+        before_sky: 0.75, after_sky: 0.375, change_sky: -37.5, result_sky: 'loss',
+    }]);
+});
+
+test('finds the sky each design takes from the street as another program recorded it, and as two render passes have it', async ({ page }) => {
+    const { data, sky } = recordedImpact();
+    const up = { dataRef: 'street', sampling: { pitchDeg: 90 } };
+    const landmark = { id: 'landmark', dataRef: 'landmark', type: 'buildings' } as const;
+    const skyOf = (dataRef: string): ComputeSpec => ({ type: 'render', outputTableName: `sky_${dataRef}`, layers: [{ id: 'city', dataRef, type: 'buildings' }, landmark], viewpoints: up, aggregation: skyLoss });
+    await runSpec(page, {
+        workspaces: inMeters, data,
+        compute: [skyOf('city'), ...DESIGNS.flatMap((design): ComputeSpec[] => [skyOf(design), {
+            type: 'impact', outputTableName: `lost_${design}`, layers: [{ id: 'city', dataRef: 'city', afterRef: design, type: 'buildings' }, landmark], viewpoints: up, aggregation: skyLoss,
+        }])],
+    });
+    const before = (await computedOf(page, 'sky_city')).map((row) => row.render.classes.sky);
+    for (const design of DESIGNS) {
+        const [rows, after] = [await computedOf(page, `lost_${design}`), await computedOf(page, `sky_${design}`)];
+        expect(rows.map((row) => [row.before_sky, row.after_sky])).toEqual(before.map((share, at) => [share, after[at].render.classes.sky]));
+        // Two pixels of 4,096 are 0.049 points.
+        rows.forEach((row, at) => {
+            const [was, is] = sky[design][at];
+            expect(Math.abs(row.before_sky * 100 - was), `point ${at}, before`).toBeLessThan(0.05);
+            expect(Math.abs(row.after_sky * 100 - is), `point ${at}, with ${design}`).toBeLessThan(0.05);
+            expect(row.result_sky, `point ${at}, with ${design}`).toBe(is - was < -1 ? 'loss' : 'same');
+        });
+    }
+});
+
+test('refuses an impact pass in a workspace in degrees or in feet, and runs it in any that is in meters', async ({ page }) => {
+    // A wall 60 m high, 40 m to the north of an eye 2 m up, fills the view from two rows under the horizon to its top, 34 of
+    // the 64. In feet the ground would be 3.28 times too wide beside the wall's height, and in degrees the wall would stand
+    // nearer than a frame shows. World Mercator, autk-db's default, is in meters by name, and puts the wall 53 m away.
+    const wall = scene('wall', [[block(-60, 60, 40, 52), { height: 60 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 2)]]);
+    const skyIn = async (coordinateFormat?: string, precisionGrid = 0.01): Promise<number> => {
+        await runSpec(page, {
+            ...(coordinateFormat && { workspaces: [{ coordinateFormat, precisionGrid }] }), data: [ground, wall, eyes],
+            compute: [{ type: 'impact', outputTableName: 'x', layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings' }], viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss }],
+        });
+        return (await computedOf(page, 'x'))[0].after_sky;
+    };
+    // New York's State Plane in meters is a CRS autk-core does not know, and its own unit is found on the ground.
+    expect([await skyIn('EPSG:32618'), await skyIn('EPSG:32118'), await skyIn()]).toEqual([30 / 64, 30 / 64, 31 / 64]);
+    const refusal = (its: string) => `Impact pass "x": heights are in meters, and the workspace is in ${its}: set its coordinateFormat in workspaces to a CRS in meters, such as EPSG:32618, the UTM zone of the place.`;
+    await expect(skyIn('EPSG:4326', 1e-7)).rejects.toThrow(refusal('EPSG:4326, whose unit is a degree'));
+    await expect(skyIn('EPSG:2263')).rejects.toThrow(refusal('EPSG:2263, whose unit is a foot, 0.304 m on the ground'));
+});
+
+test("refuses an impact pass that compares nothing or looks from nowhere, and one by building where the installed autk-compute counts no building's pixels", async ({ page }) => {
+    const wall = scene('wall', [[block(0, 100, 50, 60), { height: 1000, building_id: 'w' }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 500)]]);
+    // A row with an empty point, as a table of places in another program holds a place it did not find.
+    const lost = scene('lost', [[eye(0, 0, 500)], [{ type: 'Point', coordinates: [] }]]);
+    const attempt = (fields: Partial<ImpactComputeSpec>) => runSpec(page, {
+        workspaces: inMeters, data: [ground, wall, eyes, lost],
+        compute: [{ type: 'impact', outputTableName: 'x', layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings', objectIdProperty: 'building_id' }], viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss, ...fields }],
+    });
+    await expect(attempt({ layers: [{ id: 'wall', dataRef: 'wall', type: 'buildings' }] })).rejects.toThrow('Impact pass "x": no layer has an afterRef, so both cities are the same.');
+    await expect(attempt({ limit: { looks: 2 } })).rejects.toThrow('Impact pass "x": limit of a pass that counts classes has no key "looks": it takes classes.');
+    await expect(attempt({ layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings', objectIdProperty: 'id' }] })).rejects.toThrow('Impact pass "x": 1 of the 1 rows of "wall" has no "id", so it cannot be found in the other city.');
+    await expect(attempt({ layers: [{ id: 'spots', dataRef: null, afterRef: 'eyes', type: 'points' as 'buildings' }] })).rejects.toThrow('Impact pass "x": layer "spots" has the type "points", which an impact pass cannot draw.');
+    await expect(attempt({ viewpoints: { dataRef: 'lost' } })).rejects.toThrow('Impact pass "x": 1 of the 2 rows of "lost" has no place to look from.');
+    await expect(attempt({ viewpoints: undefined })).rejects.toThrow('Impact pass "x": viewpoints must be an object that names the table to look from, { dataRef }, not undefined.');
+    // Autark 5.0.0's autk-compute has no count of pixels. One that has, as that of tests/vendor (see impact.spec.ts), sees the wall.
+    const refused = await attempt({ aggregation: { type: 'objects' } }).then(() => undefined, (error: Error) => error.message);
+    if (refused === undefined) expect(await computedOf(page, 'x')).toMatchObject([{ after_looks: 1, after_pixels: 0.5, stands: 'after' }]);
+    else expect(refused).toContain("Impact pass \"x\": the installed autk-compute cannot count each building's pixels over all looks. Count classes, or install an Autark release that can.");
 });
 
 test('draws the windows of a building-windows render pass as points', async ({ page }) => {

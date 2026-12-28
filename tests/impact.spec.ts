@@ -1,11 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
-import type { ComputeSpec, DataSourceSpec, RenderComputeSpec, ViewDirection } from '@urban-toolkit/the-urban-grammar';
+import type { Geometry, MultiPolygon } from 'geojson';
+import type { ComputeSpec, CustomDataSourceSpec, DataSourceSpec, ImpactComputeSpec, RenderComputeSpec, ViewDirection } from '@urban-toolkit/the-urban-grammar';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
-import { block, eye, ground, inMeters, openTestPage, runSpec, scene, type SceneRow } from './test-page';
+import { block, DESIGNS, eye, ground, inMeters, layerById, openTestPage, recordedImpact, runSpec, scene, type SceneRow } from './test-page';
 
-// What render passes count when each row looks its own way, and by class, which needs an autk-compute that can do both. npm
-// has none yet, so only the `vendored` leg of the E2E workflow collects this file, which runs it with the autk-compute of
-// tests/vendor (see tests/playwright.config.ts). With npm's, a run refuses them, which grammar.spec.ts shows.
+// What render passes count when each row looks its own way, and by class, and what impact passes count of buildings, which
+// needs an autk-compute that can do all three. npm has none yet, so only the `vendored` leg of the E2E workflow collects
+// this file, which runs it with the autk-compute of tests/vendor (see tests/playwright.config.ts). With npm's, a run
+// refuses them, which grammar.spec.ts shows. An impact pass by the types of its layers runs with both, so it is there.
 //
 // The scenes are worked out by hand, pixel by pixel, at frames of 64 pixels and a lens of 90 degrees: a column of the frame
 // is 1/32 of the way from its middle to its side, where a look 45 degrees aside falls.
@@ -114,26 +116,28 @@ test('looks from every row its source gave, though autk-db cut them all from its
     [583330, 4507340, 500].forEach((value, axis) => expect(seen[0].point[axis]).toBeCloseTo(value, 1));
 });
 
-test('draws every row its source gave of a layer, whole, in a pass by class or each row its own way', async ({ page }) => {
-    // An eye 500 m up looks north, at a wall 1,000 m tall over the right half of its view. Below the horizon it sees the
-    // ground from 500 m to 1,000 m away, 16 of the 64 rows of its frame, half of them behind the wall. The workspace's first
-    // table is a hut behind the eye, so autk-db drops the wall and cuts the ground to what the hut stands on.
-    const hut: SceneRow = [block(-5, 5, -60, -50), { height: 3, kind: 'hut' }];
-    const wall: SceneRow = [block(0, 100, 50, 60), { height: 1000, kind: 'wall' }];
-    const layers = [{ id: 'city', dataRef: 'city', type: 'buildings' as const }, { id: 'land', dataRef: 'land', type: 'polygons' as const }];
+test('draws every row its source gave of a layer, whole, in a pass by class, each row its own way or by building', async ({ page }) => {
+    // The scene of grammar.spec.ts whose first table is a hut behind the eye, so autk-db drops the wall ahead of it and cuts
+    // the ground to what the hut stands on. The wall hides the right half of the view, and of the 16 rows of ground half.
+    const hut: SceneRow = [block(-5, 5, -60, -50), { height: 3, building_id: 'hut', kind: 'hut' }];
+    const wall: SceneRow = [block(0, 100, 50, 60), { height: 1000, building_id: 'wall', kind: 'wall' }];
+    const data = [
+        scene('city', [hut], 'buildings'), scene('city_with_wall', [hut, wall], 'buildings'),
+        scene('land', [[block(-1000, 1000, -1000, 1000), { kind: 'grass' }]]), scene('eyes', [[eye(0, 0, 500), { bearing: 0 }]]),
+    ];
+    const north = { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } };
+    const [city, land] = [{ id: 'city', dataRef: 'city_with_wall', type: 'buildings' as const }, { id: 'land', dataRef: 'land', type: 'polygons' as const }];
     await runSpec(page, {
-        workspaces: inMeters,
-        data: [
-            scene('hut', [hut], 'buildings'), scene('city', [hut, wall], 'buildings'),
-            scene('land', [[block(-1000, 1000, -1000, 1000), { kind: 'grass' }]]), scene('views', [[eye(0, 0, 500), { bearing: 0 }]]),
-        ],
+        workspaces: inMeters, data,
         compute: [
-            pass('by_class', { sampling: { azimuthOffsetDeg: 90 } }, { layers: layers.map((layer) => ({ ...layer, classProperty: 'kind' })), aggregation: { type: 'classes', by: 'class', ...sky } }),
-            pass('own_way', { direction: { bearing: 'bearing' } }, { layers }),
+            pass('by_class', north, { layers: [{ ...city, classProperty: 'kind' }, { ...land, classProperty: 'kind' }], aggregation: { type: 'classes', by: 'class', ...sky } }),
+            pass('own_way', { dataRef: 'eyes', direction: { bearing: 'bearing' } }, { layers: [city, land] }),
+            { type: 'impact', outputTableName: 'counted', layers: [{ ...city, dataRef: 'city', afterRef: 'city_with_wall', objectIdProperty: 'building_id' }, land], viewpoints: north, aggregation: { type: 'objects' } },
         ],
     });
-    const seen = await page.evaluate(async () => Promise.all(['by_class', 'own_way'].map(async (table) => (await window.grammar.data[table]).features.map((row) => row.properties!.compute.render.classes))));
-    expect(seen).toEqual([[{ hut: 0, wall: 0.5, grass: 0.125, sky: 0.375 }], [{ buildings: 0.5, polygons: 0.125, sky: 0.375 }]]);
+    expect((await computedOf(page, 'by_class')).map((row) => row.render.classes)).toEqual([{ hut: 0, wall: 0.5, grass: 0.125, sky: 0.375 }]);
+    expect((await computedOf(page, 'own_way')).map((row) => row.render.classes)).toEqual([{ buildings: 0.5, polygons: 0.125, sky: 0.375 }]);
+    expect((await computedOf(page, 'counted')).map((row) => [row.building_id, row.stands, row.after_looks, row.after_pixels])).toEqual([['hut', 'both', 0, 0], ['wall', 'after', 1, 0.5]]);
 });
 
 test("counts by the class of each row, by a layer's id without a class column, and by type as before", async ({ page }) => {
@@ -164,6 +168,158 @@ test("counts by the class of each row, by a layer's id without a class column, a
     expect(shares.by_type_said).toEqual(shares.by_type);
 });
 
+/** What the pass that wrote `table` says of each of its rows under `compute`, with the row's own building, in the rows' order. */
+const computedOf = (page: Page, table: string): Promise<Array<Record<string, any>>> => page.evaluate(async (name) =>
+    (await window.grammar.data[name]).features.map((row) => ({ building_id: row.properties!.building_id, ...row.properties!.compute })), table);
+
+/** An impact pass over the buildings of `before` and `after`, by the column `building_id`, that counts them. */
+const comparing = (outputTableName: string, before: string | null, after: string | null, more: Partial<ImpactComputeSpec> = {}): ImpactComputeSpec => ({
+    type: 'impact', outputTableName, layers: [{ id: 'city', dataRef: before, afterRef: after, type: 'buildings', objectIdProperty: 'building_id' }],
+    viewpoints: { dataRef: 'eyes', sampling: { directions: 4 } }, aggregation: { type: 'objects' }, ...more,
+});
+
+test('counts the pieces of a building as one, and a map raises each to its own height', async ({ page }) => {
+    // An eye 30 m up, and a tower 20 m wide 40 m to its north, whose lower half is one row and whose upper half another. A
+    // look at it shows 16 columns by 48 rows of 64, half of them in each piece. A shop stands right under the eye, below
+    // every look.
+    const lower = [block(-10, 10, 40, 60), { height: 30, building_id: 'tower', floors: 9 }] as const;
+    const upper = [block(-10, 10, 40, 60), { height: 60, min_height: 30, building_id: 'tower' }] as const;
+    const shop = [block(-5, 5, -5, 5), { height: 4, building_id: 7, name: 'shop' }] as const;
+    const buildings = (name: string, ...rows: Array<readonly [Geometry, Record<string, unknown>]>) => scene(name, rows.map(([geometry, properties]) => [geometry, { ...properties }]), 'buildings');
+    const apart = [[lower[0], { ...lower[1], building_id: 'lower' }], [upper[0], { ...upper[1], building_id: 'upper' }]] as const;
+    await runSpec(page, {
+        workspaces: inMeters, data: [ground, buildings('lot', shop), buildings('tower', lower, upper), buildings('pieces', ...apart), scene('eyes', [[eye(0, 0, 30)]])],
+        compute: [
+            comparing('built', 'lot', 'tower', { writeBack: true }), comparing('halves', null, 'pieces'),
+            // A render pass that counts objects joins them too, where it stopped at the second row of an id.
+            { type: 'render', outputTableName: 'looked', layers: [{ id: 'city', dataRef: 'tower', type: 'buildings', objectIdProperty: 'building_id' }], viewpoints: { dataRef: 'eyes', sampling: { directions: 4 } }, aggregation: { type: 'objects' } },
+        ],
+        map: { layerRefs: [{ dataRef: 'ground' }, { dataRef: 'built', getFnv: 'compute.change_pixels' }] },
+    });
+    const pixels = 16 * 48 / (4 * 64 * 64);
+    expect(await computedOf(page, 'built')).toEqual([
+        { building_id: 7, before_looks: 0, after_looks: 0, change_looks: 0, result_looks: 'same', before_pixels: 0, after_pixels: 0, change_pixels: 0, result_pixels: 'same', stands: 'before', layer: 'city' },
+        { building_id: 'tower', before_looks: 0, after_looks: 0.25, change_looks: 25, result_looks: 'gain', before_pixels: 0, after_pixels: pixels, change_pixels: pixels * 100, result_pixels: 'gain', stands: 'after', layer: 'city' },
+    ]);
+    expect((await computedOf(page, 'halves')).map((row) => [row.building_id, row.after_looks, row.after_pixels])).toEqual([['lower', 0.25, pixels / 2], ['upper', 0.25, pixels / 2]]);
+    expect(await page.evaluate(async () => (await window.grammar.data.looked).features[0].properties!.compute.render.objects)).toEqual({ 'city:tower': { visible: true, sampleRatio: 0.25 } });
+
+    // The result is buildings, one row each, with the columns of the first piece and each piece's own height.
+    const [, tower] = await page.evaluate(async () => (await window.grammar.data.built).features.map(({ id, geometry, properties }) => ({ id, type: geometry.type, floors: properties!.floors, parts: properties!.parts })));
+    expect(tower).toEqual({ id: 'tower', type: 'GeometryCollection', floors: 9, parts: [{ geometryIndex: 0, height: 30 }, { geometryIndex: 1, height: 60, min_height: 30 }] });
+    expect((await layerById(page)).built).toMatchObject({ type: 'buildings', isColorMap: true });
+    const levels = await page.evaluate(() => window.meshCorners('map0', 'built').map((corners) => [...new Set(corners.map(([, , z]) => z))].sort((a, b) => a - b)));
+    expect(levels).toEqual([[0, 4], [0, 30, 60]]);
+    // autk-db holds both rows too, for the sources after compute.
+    expect(await page.evaluate(() => window.dbRows("SELECT properties->>'building_id' AS id, properties->'compute'->>'stands' AS stands FROM built ORDER BY stands"))).toEqual([{ id: 'tower', stands: 'after' }, { id: '7', stands: 'before' }]);
+});
+
+test('finds the buildings a tower hides, and those a cleared lot shows, as another program recorded them', async ({ page }) => {
+    const { data, objects, site } = recordedImpact();
+    const recorded = { viewpoints: { dataRef: 'eyes', sampling: { directions: 36 } }, camera: { fov: 45, clip: { near: 1, far: 1500 } }, tileSize: 96 };
+    await runSpec(page, {
+        workspaces: inMeters, data, compute: DESIGNS.map((design) => comparing(`with_${design}`, 'city', design, recorded)),
+        map: { camera: { center: [-74.0125, 40.7085], zoom: 16.2, pitch: 45, bearing: 135 }, layerRefs: [{ dataRef: 'with_slender', getFnv: 'compute.result_pixels', colorMapDomain: ['loss', 'same', 'gain'], colorMapCategoryColors: ['#d7301f', '#c9c9c9', '#2b8cbe'] }] },
+    });
+    // By the default limits, a point of all looks and a thousandth of one of all pixels, which are 27 of them.
+    const marks: Record<string, Record<string, string[]>> = {
+        wide: { result_looks: [`gain ${site}`], result_pixels: ['loss 278033628', `gain ${site}`] },
+        slender: { result_looks: ['loss 278053473', `gain ${site}`], result_pixels: ['loss 278033628', 'loss 278053471', 'loss 213924948', `gain ${site}`] },
+        cleared: { result_looks: [`loss ${site}`], result_pixels: ['gain 278033628', `loss ${site}`] },
+    };
+    for (const design of DESIGNS) {
+        const rows = await computedOf(page, `with_${design}`);
+        expect(rows).toHaveLength(120);
+        for (const [measure, marked] of Object.entries(marks[design]))
+            expect(rows.filter((row) => row[measure] !== 'same').map((row) => `${row[measure]} ${row.building_id}`).sort(), `${measure} with ${design}`).toEqual([...marked].sort());
+        expect(rows.filter((row) => row.stands !== 'both').map((row) => [String(row.building_id), row.stands])).toEqual(design === 'cleared' ? [[site, 'before']] : []);
+        // One look of 288 is 0.35 points, and five pixels are 0.0002. What the recording does not name did not change.
+        for (const row of rows) {
+            const { looks = [0, 0], pixels = [0, 0] } = objects[design][String(row.building_id)] ?? {};
+            const label = `${row.building_id} with ${design}`;
+            expect(Math.abs(row.change_looks - (looks[1] - looks[0])), `the looks of ${label}`).toBeLessThan(0.35);
+            expect(Math.abs(row.change_pixels - (pixels[1] - pixels[0])), `the pixels of ${label}`).toBeLessThan(0.0002);
+        }
+        for (const [id, { looks }] of Object.entries(objects[design])) expect(Math.abs(rows.find((row) => String(row.building_id) === id)!.before_looks * 100 - looks[0]), `the looks of ${id} before`).toBeLessThan(0.35);
+    }
+    // A map of the result shows the city with the design: the tower is there, 168 m tall, on the lot of a house of 13 m.
+    const lot = (await computedOf(page, 'with_slender')).findIndex((row) => String(row.building_id) === site);
+    expect((await page.evaluate(() => window.buildingTops('map0', 'with_slender')))[lot]).toBe(168);
+    await page.waitForTimeout(1500);
+    const picture = await page.evaluate(() => window.readMap('map0'));
+    await test.info().attach('the city with the slender tower.png', { body: Buffer.from(picture.slice(picture.indexOf(',') + 1), 'base64'), contentType: 'image/png' });
+});
+
+test('finds no change between two equal cities, in any row, whatever the order of their tables and however many the looks', async ({ page }) => {
+    // At frames of 96 pixels a GPU renders 7,225 looks at a time, so 8,000 take two turns. The second city's table is the
+    // first one's, back to front: of two buildings that share a wall, the one drawn first shows there. Counted by class,
+    // each building is a class of its own.
+    const { data } = recordedImpact();
+    const city = data.find((source) => source.outputTableName === 'city')!;
+    const turned: CustomDataSourceSpec = { ...city, outputTableName: 'turned', geojsonObject: { ...city.geojsonObject!, features: [...city.geojsonObject!.features].reverse() } };
+    const lens = { camera: { fov: 45, clip: { near: 1, far: 1500 } }, tileSize: 96 };
+    const byClass = {
+        layers: [{ ...comparing('', 'city', 'turned').layers[0], classProperty: 'building_id' }, { id: 'ground', dataRef: 'ground', type: 'polygons' as const, classProperty: 'kind' }],
+        aggregation: { type: 'classes', by: 'class', ...sky } as const,
+    };
+    await runSpec(page, {
+        workspaces: inMeters, data: [...data, turned],
+        compute: [
+            comparing('by_building', 'city', 'turned', { ...lens, viewpoints: { dataRef: 'eyes', sampling: { directions: 1000 } }, limit: { looks: 0, pixels: 0 } }),
+            comparing('by_class', 'city', 'turned', { ...lens, viewpoints: { dataRef: 'eyes', sampling: { directions: 1000, pitchDeg: -10 } }, ...byClass, limit: { classes: 0 } }),
+        ],
+    });
+    const buildings = await computedOf(page, 'by_building');
+    expect(buildings).toHaveLength(120);
+    expect(buildings.filter((row) => row.before_pixels > 0).length, 'the eyes see many of them').toBeGreaterThan(60);
+    expect(buildings.filter((row) => row.change_looks !== 0 || row.change_pixels !== 0 || row.result_looks !== 'same' || row.result_pixels !== 'same')).toEqual([]);
+    const eyes = await computedOf(page, 'by_class');
+    expect(eyes).toHaveLength(8);
+    for (const row of eyes) {
+        const columns = (name: string) => Object.entries(row).filter(([column]) => column.startsWith(name));
+        expect(columns('change_'), 'the buildings, the ground and the sky').toHaveLength(122);
+        expect(columns('before_').reduce((sum, [, share]) => sum + share, 0)).toBeCloseTo(1, 9);
+        expect([...columns('change_').filter(([, change]) => change !== 0), ...columns('result_').filter(([, result]) => result !== 'same')]).toEqual([]);
+    }
+});
+
+test('finds what each window loses by class, as two render passes from the same windows have it', async ({ page }) => {
+    // The windows of the buildings around the lot, in rows of 3.5 m, each looking out along its normal and to both sides.
+    const { data, site } = recordedImpact();
+    const city = data.find((source) => source.outputTableName === 'city')!;
+    const rows = city.geojsonObject!.features;
+    const corner = (row: (typeof rows)[number]) => (row.geometry as MultiPolygon).coordinates[0][0][0];
+    const [x, y] = corner(rows.find((row) => String(row.properties!.building_id) === site)!);
+    const homes: CustomDataSourceSpec = {
+        ...city, outputTableName: 'homes',
+        geojsonObject: { type: 'FeatureCollection', features: rows.filter((row) => String(row.properties!.building_id) !== site && Math.hypot(corner(row)[0] - x, corner(row)[1] - y) < 60) },
+    };
+    const viewpoints = { dataRef: 'windows', direction: { vector: 'normal', turns: [-30, 0, 30] } };
+    const layers = (dataRef: string) => [
+        { id: 'city', dataRef, type: 'buildings' as const, classProperty: 'kind' }, { id: 'landmark', dataRef: 'landmark', type: 'buildings' as const, classProperty: 'kind' },
+        { id: 'ground', dataRef: 'ground', type: 'polygons' as const, classProperty: 'kind' },
+    ];
+    const aggregation = { type: 'classes', by: 'class', ...sky } as const;
+    const seen = (outputTableName: string, dataRef: string): ComputeSpec => ({ type: 'render', outputTableName, layers: layers(dataRef), viewpoints, aggregation });
+    const [first, ...others] = layers('city');
+    await runSpec(page, {
+        workspaces: inMeters, data: [...data, homes],
+        compute: [
+            { type: 'windows', dataRef: 'homes', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'windows' },
+            seen('before', 'city'), seen('after', 'slender'),
+            { type: 'impact', outputTableName: 'lost', layers: [{ ...first, afterRef: 'slender' }, ...others], viewpoints, aggregation },
+        ],
+    });
+    const [lost, before, after] = [await computedOf(page, 'lost'), await computedOf(page, 'before'), await computedOf(page, 'after')];
+    expect(lost.length).toBeGreaterThan(1000);
+    const classes = ['building', 'landmark', 'ground', 'sky'];
+    const column = (name: string) => lost.map((row) => classes.map((kind) => row[`${name}_${kind}`]));
+    expect(column('before')).toEqual(before.map((row) => classes.map((kind) => row.render.classes[kind])));
+    expect(column('after')).toEqual(after.map((row) => classes.map((kind) => row.render.classes[kind])));
+    lost.forEach((row) => expect(row.result_sky).toBe(row.change_sky < -1 ? 'loss' : row.change_sky > 1 ? 'gain' : 'same'));
+    expect(lost.filter((row) => row.result_sky === 'loss').length, 'the tower takes sky from some windows').toBeGreaterThan(10);
+});
+
 test('refuses rows without a direction, a place or a class, saying how many and in which pass', async ({ page }) => {
     const wall = scene('wall', [[block(0, 9, 50, 60), { height: 9, kind: 'sky' }], [block(20, 29, 50, 60), { height: 9 }]], 'buildings');
     const views = scene('views', [[eye(0, 0, 5), { bearing: 0 }], [eye(1, 0, 5), { bearing: null }], [eye(2, 0, 5), { bearing: 'north' }]]);
@@ -188,5 +344,5 @@ test("refuses a workspace that is not in meters for looks of each row's own and 
     for (const asking of [pass('seen', { direction: { bearing: 'bearing' } }), byClass])
         await expect(inFeet(asking)).rejects.toThrow('Render pass "seen": heights are in meters, and the workspace is in EPSG:2263, whose unit is a foot, 0.304 m on the ground: set its coordinateFormat in workspaces to a CRS in meters, such as EPSG:32618, the UTM zone of the place.');
     await inFeet(pass('seen', {}));
-    expect(await page.evaluate(async () => (await window.grammar.data.seen).features.length)).toBe(1);
+    expect(await computedOf(page, 'seen')).toHaveLength(1);
 });

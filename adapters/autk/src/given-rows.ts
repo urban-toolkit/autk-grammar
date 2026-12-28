@@ -7,11 +7,12 @@ import { layerOf, notedSourceCrs, tableKey } from './workspace';
 
 /**
  * A table's rows as its source gave them, where every row is needed, whole and at its own place: for a layer of windows, a
- * camera that stands at a row, and the layers and viewpoints of a pass that looks each row's own way or counts by class.
- * autk-db cuts each table it loads to the first one: a building or a point stays only where it touches one of the first
- * table's polygons, and any other shape keeps what lies in them. With a city loaded first, an eye in the street is gone, and
- * all that is left of the ground is what the buildings stand on. A window's point lies on its wall, so once it is moved to
- * the workspace's CRS and put on its grid, it can lie a hair outside its own building, and autk-db drops the row.
+ * camera that stands at a row, and the layers and viewpoints of a pass that looks each row's own way, counts by class or
+ * compares two cities. autk-db cuts each table it loads to the first one: a building or a point stays only where it
+ * touches one of the first table's polygons, and any other shape keeps what lies in them. With a city loaded first, a tower
+ * on an empty lot of the second city is gone, and so is an eye in the street, and all that is left of the ground is what
+ * the buildings stand on. A window's point lies on its wall, so once it is moved to the workspace's CRS and put on its
+ * grid, it can lie a hair outside its own building, and autk-db drops the row.
  */
 
 /** A table's rows, and the CRS of their coordinates. */

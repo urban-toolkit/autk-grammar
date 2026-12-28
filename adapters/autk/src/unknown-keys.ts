@@ -6,5 +6,6 @@
 export function unknownKeyRefusal(where: string, given: object, known: readonly string[]): string | undefined {
     const unknown = Object.keys(given).find((key) => !known.includes(key));
     if (unknown === undefined) return undefined;
-    return `${where} has no key ${JSON.stringify(unknown)}: it takes ${known.slice(0, -1).join(', ')} and ${known[known.length - 1]}.`;
+    const [last, ...others] = [...known].reverse();
+    return `${where} has no key ${JSON.stringify(unknown)}: it takes ${others.length > 0 ? `${others.reverse().join(', ')} and ` : ''}${last}.`;
 }

@@ -1,6 +1,6 @@
 import { generateViewOrigins } from '@urban-toolkit/autk-compute';
 import type { CameraSample, RenderPipelineParams } from '@urban-toolkit/autk-compute';
-import type { RenderComputeSpec, RenderViewpointsSpec, ViewDirection } from '@urban-toolkit/the-urban-grammar';
+import type { RenderAggregationSpec, RenderLayerSpec, RenderViewpointsSpec, ViewDirection } from '@urban-toolkit/the-urban-grammar';
 import type { Feature, FeatureCollection, Geometry } from 'geojson';
 import { someRows } from './render-layers';
 import type { CountedLayer } from './render-layers';
@@ -37,6 +37,9 @@ export function metricsOf(feature: Feature): RenderMetrics {
     return (feature.properties as { compute: { render: RenderMetrics } }).compute.render;
 }
 
+/** Where a pass is seen from and what it counts, which a render pass and an impact pass say alike. */
+type CountingPass = { viewpoints: RenderViewpointsSpec; aggregation: RenderAggregationSpec };
+
 /**
  * Why a pass is refused for a part it lacks, or gives in another shape, or `undefined` when it lists its layers and says where
  * it looks from and what it counts. The schema refuses it too, but a spec that was not checked against it reaches a run.
@@ -51,7 +54,7 @@ export function partsRefusal({ layers, viewpoints, aggregation }: { layers?: unk
 }
 
 /** Why a pass is refused for the way its viewpoints look and what it counts by, before a table is read, or `undefined` when it takes them. */
-export function passKeysRefusal({ layers, viewpoints, aggregation }: Pick<RenderComputeSpec, 'layers' | 'viewpoints' | 'aggregation'>): string | undefined {
+export function passKeysRefusal({ layers, viewpoints, aggregation }: CountingPass & { layers: ReadonlyArray<Pick<RenderLayerSpec, 'id' | 'classProperty'>> }): string | undefined {
     const { direction, sampling, strategy } = viewpoints;
     if (direction !== undefined) {
         const refused = directionRefusal('viewpoints.direction', direction, ['turns']);
@@ -126,7 +129,7 @@ const ABILITIES = {
 export type Ability = keyof typeof ABILITIES;
 
 /** What the way a pass's viewpoints look and what it counts by ask of autk-compute beyond npm's 5.0.0. */
-export function abilitiesNeeded({ viewpoints, aggregation }: Pick<RenderComputeSpec, 'viewpoints' | 'aggregation'>): Ability[] {
+export function abilitiesNeeded({ viewpoints, aggregation }: CountingPass): Ability[] {
     return [...(viewpoints.direction ? ['looks' as const] : []), ...(aggregation.type === 'classes' && aggregation.by === 'class' ? ['classes' as const] : [])];
 }
 
