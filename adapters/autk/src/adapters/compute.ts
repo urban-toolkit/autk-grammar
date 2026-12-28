@@ -1,4 +1,4 @@
-import { ClustersComputeSpec, ComputeAdapter, ComputeSpec, GpgpuComputeSpec, ImpactComputeSpec, RenderComputeSpec, WindowsComputeSpec } from '@urban-toolkit/the-urban-grammar';
+import { ClustersComputeSpec, ComputeAdapter, ComputeSpec, GpgpuComputeSpec, ImpactComputeSpec, RenderComputeSpec, ShadeComputeSpec, WindowsComputeSpec } from '@urban-toolkit/the-urban-grammar';
 import type { LayerType, RenderLayerSpec, WorkspaceName } from '@urban-toolkit/the-urban-grammar';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { AutkComputeEngine } from '@urban-toolkit/autk-compute';
@@ -6,14 +6,16 @@ import { FeatureCollection } from 'geojson';
 import { ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { computeLayerNames, runCompute } from '../compute-params';
 import { clustersTable, hasShape, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../compute-tables';
-import { givenShapes } from '../given-rows';
+import { givenShapes, pointMover } from '../given-rows';
 import { comparingKeyRefusal, impactNeeds, impactOf, impactRefusal, impactType } from '../impact';
 import { withObjectsJoined } from '../joined-objects';
 import { backgroundOf, classesOf, cutByClass } from '../render-layers';
 import type { PassLayer } from '../render-layers';
 import { abilitiesNeeded, abilityRefusal, eyesOf, partsRefusal, passKeysRefusal, placesIn, viewpointsOf } from '../render-looks';
 import type { PassParams, RenderRunner } from '../render-looks';
-import { enterWorkspace, inWorkspaceCrs, tableKey, layerOf } from '../workspace';
+import { shadeOf, shadeRefusal, shadeType } from '../shade';
+import { minutesCast, minutesInShade, shadeAbilityRefusal } from '../shade-gpu';
+import { enterWorkspace, inWorkspaceCrs, plainRowsOf, tableKey, layerOf } from '../workspace';
 import { unitRefusal } from '../workspace-unit';
 import { writeBack } from '../write-back';
 import { rowKeys } from '../rows';
@@ -31,7 +33,7 @@ function typeRefusal(layers: ReadonlyArray<{ id: string; type: string }>, pass: 
 }
 
 /** The `type` of each kind of compute pass; a pass without one is a GPGPU pass. */
-const COMPUTE_TYPES: ReadonlyArray<NonNullable<ComputeSpec['type']>> = ['gpgpu', 'render', 'impact', 'windows', 'clusters'];
+const COMPUTE_TYPES: ReadonlyArray<NonNullable<ComputeSpec['type']>> = ['gpgpu', 'render', 'impact', 'shade', 'windows', 'clusters'];
 
 /** Runs a render pass on the installed autk-compute, one function for all of them, so what it can do is asked once a page. */
 const renderPass: RenderRunner = (params) => new AutkComputeEngine().renderPipeline(params);
@@ -57,17 +59,17 @@ function sourceRowsKept(kept: FeatureCollection, source: FeatureCollection | und
 
 /**
  * The compute adapter `AutkGrammar` runs. Its `resolveCompute(db, pass)` runs one entry of a spec's `compute`, in the
- * pass's workspace, which it leaves current: a GPGPU, render or impact pass on autk-compute, or a windows or clusters
+ * pass's workspace, which it leaves current: a GPGPU, render, impact or shade pass on autk-compute, or a windows or clusters
  * pass on the CPU through autk-core. It does nothing without a database.
  *
- * A host calls it to run compute passes exactly as the grammar does. GPGPU, render and impact passes need WebGPU. Results are
+ * A host calls it to run compute passes exactly as the grammar does. Those on autk-compute need WebGPU. Results are
  * kept in the caches, and in autk-db too for a pass with `writeBack`: `cache` receives each pass's result under
  * {@link tableKey} of its `outputTableName`, or of the table it computed over, and a later pass reads a table from it
  * first. `types` receives the layer type of each
  * table a pass wrote under its own `outputTableName`, which a map needs to draw it. `sources` is the cache the data
  * adapter fills: a pass reads a `fromFeature` table from it next, the features autk-db kept of it, when a GeoJSON source
- * put the table there with its coordinates in the workspace's CRS, and an impact pass, or a render pass with a `direction`
- * or a count `by`, reads its layers and its viewpoints from it, every row the source gave.
+ * put the table there with its coordinates in the workspace's CRS, and an impact or shade pass, or a render pass with a
+ * `direction` or a count `by`, reads its layers and what it looks from or measures from it, every row the source gave.
  */
 export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerTypes, sources?: GeoJsonCache): ComputeAdapter {
 
@@ -93,7 +95,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
         if (spec.outputTableName && type) types?.set(tableKey(spec.workspace, name), type);
     }
 
-    /** Every row the source of a table gave, whole, for a pass that looks each row's own way, counts by class or compares two cities. */
+    /** Every row the source of a table gave, whole, for a pass that looks each row's own way, counts by class, compares two cities or measures shade. */
     const readWhole = (db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> => givenShapes(db, name, workspace, { computed: cache, sources });
 
     /** The rows of such a pass's layer: those of {@link readWhole} that have a shape, since autk-core stops at one without, or at an empty polygon. */
@@ -160,6 +162,39 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
             throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
         }
         await store(db, result, spec.viewpoints.dataRef, label, spec, impactType(spec));
+    }
+
+    /**
+     * The rows of the table `name` of `workspace`, in the order its source gave them, which autk-db's export need not keep,
+     * and with no need for a geometry. The database works in the pass's own workspace again after it.
+     */
+    async function readInOrder(db: AutkDb, name: string, workspace: string | undefined, own: string | undefined): Promise<FeatureCollection> {
+        const key = tableKey(workspace, name);
+        const given = cache?.get(key) ?? sources?.get(key);
+        if (given) return given;
+        await enterWorkspace(db, workspace);
+        try {
+            return await plainRowsOf(db, name) ?? await layerOf(db, name);
+        } finally {
+            await enterWorkspace(db, own);
+        }
+    }
+
+    async function resolveShade(db: AutkDb, spec: ShadeComputeSpec): Promise<void> {
+        const label = `Shade pass "${spec.outputTableName}"`;
+        const refused = shadeRefusal(spec) ?? shadeAbilityRefusal();
+        if (refused) throw new Error(`${label}: ${refused}`);
+        let result: FeatureCollection;
+        try {
+            result = await shadeOf(spec, {
+                crs: db.getWorkspaceConfiguration().crs, move: pointMover(db), minutes: minutesInShade, casters: minutesCast,
+                layer: (dataRef) => readLayer(db, dataRef, spec.workspace), receivers: (dataRef) => readWhole(db, dataRef, spec.workspace),
+                sun: ({ dataRef, workspace }) => readInOrder(db, dataRef, workspace ?? spec.workspace, spec.workspace),
+            });
+        } catch (error) {
+            throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        await store(db, result, spec.receivers.dataRef, label, spec, shadeType(spec));
     }
 
     async function resolveWindows(db: AutkDb, spec: WindowsComputeSpec): Promise<void> {
@@ -230,6 +265,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
             await enterWorkspace(context, spec.workspace);
             if (spec.type === 'render') await resolveRender(context, spec);
             else if (spec.type === 'impact') await resolveImpact(context, spec);
+            else if (spec.type === 'shade') await resolveShade(context, spec);
             else if (spec.type === 'windows') await resolveWindows(context, spec);
             else if (spec.type === 'clusters') await resolveClusters(context, spec);
             else await resolveGpgpu(context, spec);
