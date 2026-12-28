@@ -452,6 +452,7 @@ A map's `camera` moves its view from the one that fits its layers:
 | `bearing` | The compass heading the view faces, clockwise from north, from 0 to 360 degrees. |
 | `center` | The point the view looks at, `[longitude, latitude]` in degrees (see [`camera.center`](#cameracenter)). |
 | `route` | A drive, turn and rise to a fitted overview (see [camera.route](#cameraroute)). |
+| `standAt` | A row of a table to stand at, looking its way (see [`camera.standAt`](#camerastandat)). |
 | `motion` | A camera tour the map plays once it is drawn (see [`camera.motion`](#cameramotion)). |
 
 Earlier releases used a fixed distance for each zoom. To preserve the framing of a Mercator map in a 600 CSS pixel high canvas with the default 45° field of view, add about 3.5 to the old zoom. Relative zoom steps in a tour stay the same.
@@ -484,6 +485,47 @@ The defaults are `driveSeconds: 42`, `turnSeconds: 8`, `riseSeconds: 20`, `eyeHe
 the zero plane and looks three units higher, then turns toward the overview center and rises.
 User input stops playback. Call `grammar.tours[0]?.replay?.()` to restart the first map's route.
 The returned tour has its own `done` promise and `stop()`. Destroying the grammar invalidates replay.
+
+### `camera.standAt`
+
+`standAt` opens the map at a row of a table, as a person there would see it: the row's point is the eye, at its own height, and its columns give the way it looks. The mouse moves on from there. It is the whole camera, so a run refuses another camera field beside it, and a map with a `terrain`.
+
+| Field | Effect |
+|---|---|
+| `dataRef` | The table of places: points whose third coordinate is the height of the eye above z = 0. |
+| `picked` | The row to stand at, by its value in the column `key`: one value, or a list, as a selection gives one, whose first value counts. Without it, or with an empty list, the table's first row. |
+| `key` | The column that names the rows. `picked` needs it. |
+| `direction` | The way the row looks, by its columns: `{ bearing, pitch }`, where `bearing` is in degrees clockwise from north and `pitch` in degrees above the horizon, level without it, or `{ vector }`, a list `[x, y, z]` along east, north and up, such as a window's `normal`. North is the y axis of the map's workspace. A map camera's own `pitch` is measured from straight down instead. |
+| `fov` | The angle the map's height spans, in degrees, 45 by default. With the `fov` of a render pass's `camera`, the square in the middle of the map is the frame the pass renders from the same place. |
+
+A run refuses a value of `picked` no row has, a row without a point or without a height, and one whose columns hold no direction.
+
+**Which rows it finds.** In a table of a GeoJSON source, every row, wherever it lies. In a table of any other source, only the rows autk-db kept, since autk-db cuts most tables to the workspace's first one (see [Extent and crop layer](#extent-and-crop-layer)). The row's point goes to the map's CRS with autk-db's transform.
+
+**Proportions.** Heights are in meters in every workspace, so the ground has to be in meters too, and a run refuses a workspace in degrees or in feet, such as `EPSG:2263`. World Mercator, autk-db's default, is in meters, but it widens the ground away from the equator, 1.32 times at New York, so a street seen from its middle looks that much too wide. Set the place's UTM zone in `workspaces`, as below.
+
+```ts
+const west = [[583240, 4507090], [583280, 4507090], [583280, 4507590], [583240, 4507590], [583240, 4507090]];
+const east = west.map(([x, y]) => [x + 140, y]);
+const row = (type, coordinates, properties) => ({ type: 'Feature', properties, geometry: { type, coordinates } });
+const table = (outputTableName, layerType, features) =>
+  ({ type: 'geojson', outputTableName, layerType, coordinateFormat: 'EPSG:32618', geojsonObject: { type: 'FeatureCollection', features } });
+
+await grammar.run({
+  workspaces: [{ coordinateFormat: 'EPSG:32618', precisionGrid: 0.01 }],
+  data: [
+    table('street', 'buildings', [row('Polygon', [west], { height: 60 }), row('Polygon', [east], { height: 25 })]),
+    table('views', 'points', [
+      row('Point', [583330, 4507200, 1.6], { view: 'up the street', bearing: 0, pitch: 10 }),
+      row('Point', [583330, 4506960, 110], { view: 'from above', bearing: 5, pitch: -20 }),
+    ]),
+  ],
+  map: {
+    camera: { standAt: { dataRef: 'views', key: 'view', picked: ['from above'], direction: { bearing: 'bearing', pitch: 'pitch' }, fov: 60 } },
+    layerRefs: [{ dataRef: 'street' }],
+  },
+});
+```
 
 ### `camera.motion`
 
@@ -1238,6 +1280,7 @@ A host that runs part of a spec itself, a server that loads its tables for examp
 | `tableKey(workspace, name)` | The key of a table in those caches: its name in the default workspace, `<workspace>/<name>` in another. |
 | `applyCamera(map, camera)` | Moves an `AutkMap`'s camera as a map's `camera` says, from the view that fits its layers, and refuses a `pitch` that is not at least 0 and less than 90. The map adapter calls it once the layers are loaded, before the map's first `draw()`. It looks at a `center` that `resolveCameraCenter` put on the map, and refuses any other, so a host's later turns of a map the grammar drew keep its center. |
 | `resolveCameraCenter(db, map, center)` | Puts `center`, `[longitude, latitude]` in degrees, in the CRS of the workspace `db` works in, and keeps it with `map` for `applyCamera`. The map adapter calls it once the layers are loaded, with the map's workspace current; a host that builds its own map calls it after `enterWorkspace(db, workspace)`. |
+| `resolveCameraStand(db, map, standAt, rows, crs?)` | Finds the place `standAt` names among `rows`, the FeatureCollection of its table, whose coordinates are in `crs`, by default the CRS of the workspace `db` works in, and keeps it with `map` for `applyCamera`, which refuses a `standAt` no call kept. The map adapter finds the place before it makes the map; a host that builds its own map calls it once the layers are loaded, after `enterWorkspace(db, workspace)`, with the rows as the table's source gave them. |
 | `playCameraMotion(map, motion)` | Plays a camera tour on an `AutkMap` from the view its camera has now, and returns it as `{ done, stop() }` without waiting for it. A tour played on a map stops the one it was playing, and a drag, a scroll or a key on the map stops it. It refuses a tour as a run does, from the map's own tilt and bank. The map adapter calls it once a map is drawn; a host that frames a map itself and turns it with `applyCamera` calls it after that turn, so the tour starts from the host's view. |
 | `arrangeViews(spec)` | Where each view of a spec goes on the page, as its `layout` says: a grid of panes, one per view (see [Arranging the views](#arranging-the-views)). It refuses a `layout` it cannot arrange, with a sentence that names the value. |
 

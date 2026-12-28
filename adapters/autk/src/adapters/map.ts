@@ -22,7 +22,8 @@ import { handedShowUi, hiddenLegendRefusal, showUiRefusal } from '../map-ui';
 import { HEX_COLOR, buildDomainSpec, categoryColorsRefusal, colorMapRangeRefusal } from '../color-keys';
 import { applyParam, checkParams } from '../params';
 import { prepareRoute, routeRefusal } from '../route';
-import { playRoute, centerOnMap, centerRefusal, followTileGround, groundHeight, keepTerrainGround, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, transformPoint } from '../camera';
+import { playRoute, centerOnMap, centerRefusal, followTileGround, groundHeight, keepStand, keepTerrainGround, leaveStand, motionRefusal, playCameraMotion, resetZoomView, resolveCameraCenter, standCamera, standRefusal, standingView } from '../camera';
+import { metresPerUnitAt } from '../workspace-unit';
 
 /** How a map draws a layer: as one of autk-map's types, or as windows, which autk-map draws as a mesh of buildings. */
 type DrawnType = LayerType | 'windows';
@@ -548,6 +549,7 @@ function rasterBand(collection: { features?: { properties?: unknown }[] }, path:
  * by its height, would stand still. The schema refuses the same pitches and centers, and the steps of a shape it reads.
  */
 function cameraRefusal(camera: CameraSpec): string | undefined {
+    if (camera.standAt !== undefined) return standRefusal(camera);
     if (camera.fitBounds && (camera.center !== undefined || camera.zoom !== undefined || camera.route !== undefined))
         return 'camera.fitBounds cannot be combined with center, zoom or route.';
     if (camera.route !== undefined) return routeRefusal(camera);
@@ -615,7 +617,8 @@ function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number 
  * else that of the view that fits the terrain. On a map whose terrain autk-map streams from tiles, it looks at the
  * ground of the tiles loaded so far, at 0 where none has, and the camera follows the ground as they load
  * (`followTileGround`). On a canvas with no CSS height, such as one in a hidden container, it skips `zoom` and keeps
- * the eye's distance, as without zoom: a host calls it again once the canvas shows.
+ * the eye's distance, as without zoom: a host calls it again once the canvas shows. With `standAt`, it stands at the
+ * place `resolveCameraStand` found for the map, whatever the view was, and refuses any other.
  *
  * The map adapter calls it once the map's layers are loaded and before the map's first `draw()`. A host that builds
  * its own map from a spec's `map` entry calls it at the same point, so the map looks from where the grammar's would.
@@ -623,6 +626,11 @@ function zoomDistance(map: AutkMap, zoom: number, x: number, y: number): number 
 export function applyCamera(map: AutkMap, camera: CameraSpec): void {
     const refused = cameraRefusal(camera);
     if(refused) throw new Error(refused);
+    if (camera.standAt) {
+        standCamera(map, camera.standAt);
+        return;
+    }
+    leaveStand(map);
     if (camera.fitBounds) {
         if (!map.layerManager.bounds) throw new Error('camera.fitBounds needs a layer with bounds.');
         map.fitBounds();
@@ -691,20 +699,10 @@ function terrainCrsRefusal(crs: string): string | undefined {
     return undefined;
 }
 
-/** The meters between two points of `[longitude, latitude]` in degrees, along a great circle of the mean Earth. */
-function greatCircleMetres([lon1, lat1]: [number, number], [lon2, lat2]: [number, number]): number {
-    const radians = Math.PI / 180;
-    const sinLat = Math.sin((lat2 - lat1) * radians / 2);
-    const sinLon = Math.sin((lon2 - lon1) * radians / 2);
-    const h = sinLat * sinLat + Math.cos(lat1 * radians) * Math.cos(lat2 * radians) * sinLon * sinLon;
-    return 2 * 6371008.8 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-
 /**
  * The meters a unit of the workspace `db` works in, of the CRS `crs`, spans on the ground at the middle of the raster
- * `terrain` names: two points one unit apart, half a unit west and east of the middle, are put in EPSG:4326 with
- * autk-db's own transform (`transformPoint`), and the great circle between them is measured. `undefined` when the
- * table is not a raster, its extent is not finite, or the transform fails or gives no point.
+ * `terrain` names (`metresPerUnitAt`). `undefined` when the table is not a raster, its extent is not finite, or the
+ * transform fails or gives no point.
  */
 async function metresPerUnitAtTerrain(db: AutkDb, terrain: TerrainSpec, crs: string): Promise<number | undefined> {
     const table = db.getTablesMetadata().find((candidate) => candidate.name === terrain.dataRef);
@@ -712,11 +710,7 @@ async function metresPerUnitAtTerrain(db: AutkDb, terrain: TerrainSpec, crs: str
     try {
         const bbox = (await db.getRaster(terrain.dataRef)).bbox ?? [];
         const [west, south, east, north] = bbox.length === 6 ? [bbox[0], bbox[1], bbox[3], bbox[4]] : [bbox[0], bbox[1], bbox[2], bbox[3]];
-        const [x, y] = [(Number(west) + Number(east)) / 2, (Number(south) + Number(north)) / 2];
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
-        const from = await transformPoint(db, [x - 0.5, y], crs, 'EPSG:4326');
-        const to = from && await transformPoint(db, [x + 0.5, y], crs, 'EPSG:4326');
-        return from && to ? greatCircleMetres(from, to) : undefined;
+        return await metresPerUnitAt(db, [(Number(west) + Number(east)) / 2, (Number(south) + Number(north)) / 2], crs);
     } catch {
         return undefined;
     }
@@ -1155,6 +1149,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 checkLegend(spec, index);
                 // Refused before the map is made, so a refused camera leaves nothing on the page.
                 if (spec.camera?.fitBounds && spec.terrain) throw new Error('camera.fitBounds needs a flat map.');
+                if (spec.camera?.standAt && spec.terrain) throw new Error(`Map ${index}: camera.standAt needs a flat map, whose eye stands above z = 0: take terrain out.`);
                 const refusedCamera = spec.camera && cameraRefusal(spec.camera);
                 if(refusedCamera)
                     throw new Error(`Map ${index}: ${refusedCamera}`);
@@ -1195,6 +1190,12 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 }
                 if(refusedTerrain)
                     throw new Error(`Map ${index}: ${refusedTerrain}`);
+                // The place the camera stands at, read from its table before the map is made too: a table no row of which
+                // is picked, or a row without a height, leaves nothing on the page.
+                const stand = spec.camera?.standAt;
+                const place = stand && await givenRows(context, stand.dataRef, spec.workspace, { computed: computeCache, sources, exports })
+                    .then((rows) => standingView(context, stand, rows))
+                    .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                 // AutkGrammar may have let the run go while it waited.
                 if(!live()) return;
                 // autk-map throws on a CRS proj4 does not know, such as EPSG:2263, which autk-db stores tables in through
@@ -1239,6 +1240,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     if(spec.camera?.center)
                         await resolveCameraCenter(context, map, spec.camera.center)
                             .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
+                    if(stand && place) keepStand(map, stand, place);
                 } catch(error) {
                     destroyUnkept(map, maps);
                     throw error;

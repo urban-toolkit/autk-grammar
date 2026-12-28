@@ -770,9 +770,87 @@ export type MapLayerSpec = {
 }
 
 /**
+ * The columns that give the way each row of a table looks: `bearing`, with a `pitch` or level, or `vector`, one of the
+ * two. North is the y axis of the workspace, which a map draws upward. A name is a dot path.
+ */
+interface DirectionColumns {
+    /**
+     * Column of the compass heading each row looks at, in degrees clockwise from north. Not with `vector`.
+     * @minLength 1
+     */
+    bearing?: string,
+    /**
+     * Column of the angle each row looks at above the horizon, in degrees, from -90, straight down, to 90, straight up.
+     * Without it, every row looks level. It goes with `bearing`. A map camera's own `pitch` is measured from straight
+     * down instead.
+     * @minLength 1
+     */
+    pitch?: string,
+    /**
+     * Column of the direction itself, `[x, y, z]` along east, north and up, of any length, such as the `normal` of a
+     * windows table. A list that came as text is read too. Not with `bearing`.
+     * @minLength 1
+     */
+    vector?: string,
+}
+
+/**
+ * The way a map looks from the row it stands at, by the row's columns: `bearing`, with a `pitch` or level, or `vector`.
+ * @if { "required": ["bearing"] }
+ * @then { "not": { "required": ["vector"] } }
+ * @else { "required": ["vector"], "not": { "required": ["pitch"] } }
+ * @propertyNames {"enum": ["bearing", "pitch", "vector"]}
+ */
+export interface StandingDirection extends DirectionColumns {
+    /** Not here: a map looks one way. */
+    turns?: undefined,
+}
+
+/**
+ * A place to see the map from: a row of a table, whose point is the eye, at its own height, looking the way its columns
+ * say. The mouse moves on from there. Of a GeoJSON source the run finds every row, and of any other source the rows autk-db
+ * kept. It puts the row's point in the CRS of the map's workspace.
+ *
+ * Heights are in meters, so a run refuses a workspace in degrees or in feet. World Mercator, autk-db's default, is in
+ * meters, but draws a street in New York 1.32 times too wide. The place's UTM zone, which `workspaces` sets, shows it in
+ * true proportions.
+ * @if { "required": ["picked"] }
+ * @then { "required": ["key"] }
+ * @propertyNames {"enum": ["dataRef", "key", "picked", "direction", "fov"]}
+ */
+export type CameraStand = {
+    /**
+     * Name of the table of places, points whose third coordinate is the height of the eye above z = 0, in the workspace the
+     * map reads its layers from.
+     * @minLength 1
+     */
+    dataRef: string,
+    /**
+     * Column that names the rows, in which `picked` finds one. A name is a dot path.
+     * @minLength 1
+     */
+    key?: string,
+    /**
+     * The row to stand at, by its value in the column `key`, compared as text: one value, or a list, as a selection gives
+     * one, whose first value counts. Without it, or with an empty list, the table's first row. A run refuses a value no
+     * row has.
+     */
+    picked?: string | number | Array<string | number>,
+    /** The way the row looks, by its columns. */
+    direction: StandingDirection,
+    /**
+     * Field of view: the angle the map's height spans, in degrees. Defaults to 45, autk-map's own. With the `fov` of a
+     * render pass's `camera`, the square in the middle of the map is the frame the pass renders from the same place.
+     * @exclusiveMinimum 0
+     * @exclusiveMaximum 180
+     */
+    fov?: number,
+}
+
+/**
  * Where a map looks from. Each field is optional; an omitted field keeps the view that fits the map's layers.
  * Read by the Autark adapter; the deck.gl adapter ignores it.
- * @if { "required": ["route"] }
+ * @if { "anyOf": [{ "required": ["route"] }, { "required": ["standAt"] }] }
  * @then { "maxProperties": 1 }
  */
 export type CameraSpec = {
@@ -780,6 +858,8 @@ export type CameraSpec = {
     fitBounds?: boolean,
     /** A street drive, turn and rise to an overview. Replaces all other camera fields. */
     route?: CameraRoute,
+    /** Stand at a row of a table and look its way. Replaces all other camera fields. Flat maps only. */
+    standAt?: CameraStand,
     /**
      * Web Mercator zoom as in AutkMap.setView, using 256 CSS pixel tiles. Each level doubles the scale.
      * Omit to keep the fitted distance.

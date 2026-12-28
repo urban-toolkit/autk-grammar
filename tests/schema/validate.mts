@@ -406,6 +406,26 @@ expect('route with a motion', cameraWith({ route, motion: [] }), false);
 expect('short route', cameraWith({ route: { path: [[0, 0]] } }), false);
 expect('route latitude', cameraWith({ route: { path: [[0, 0], [0, 91]] } }), false);
 expect('route duration', cameraWith({ route: { ...route, driveSeconds: 0 } }), false);
+const standAt = (fields: Record<string, unknown> = {}) => cameraWith({ standAt: { dataRef: 'found', direction: { bearing: 'bearing', pitch: 'pitch' }, ...fields } });
+expect('camera at the first row of a table', standAt(), true);
+expect('camera at a row picked from a list, through a lens', standAt({ key: 'view', picked: ['v12', 3], fov: 35 }), true);
+expect('camera at a row picked by its value', standAt({ key: 'view', picked: 'v12' }), true);
+expect('camera at a row, nothing picked', standAt({ key: 'view', picked: [] }), true);
+expect('camera at a row, looking along a vector', standAt({ direction: { vector: 'normal' } }), true);
+expect('camera at a row, looking level', standAt({ direction: { bearing: 'bearing' } }), true);
+expect('camera at a row picked without a key', standAt({ picked: 'v12' }), false);
+expect('camera at a row picked by an object', standAt({ key: 'view', picked: { view: 'v12' } }), false);
+expect('camera at a row without a direction', standAt({ direction: undefined }), false);
+expect('camera at a row of no table', standAt({ dataRef: '' }), false);
+expect('camera at a row, its direction empty', standAt({ direction: {} }), false);
+expect('camera at a row, by bearing and vector', standAt({ direction: { bearing: 'bearing', vector: 'normal' } }), false);
+expect('camera at a row, by vector and pitch', standAt({ direction: { vector: 'normal', pitch: 'pitch' } }), false);
+expect('camera at a row, by a bearing of its own', standAt({ direction: { bearing: 40 } }), false);
+expect('camera at a row, turned as a render pass', standAt({ direction: { bearing: 'bearing', turns: [-30, 0, 30] } }), false);
+expect('camera at a row through a lens of 0 degrees', standAt({ fov: 0 }), false);
+expect('camera at a row through a lens of 180 degrees', standAt({ fov: 180 }), false);
+expect('camera at a row, with a key of another name', standAt({ pick: 'v12' }), false);
+expect('camera at a row, with a zoom', { map: { ...layers, camera: { ...standAt().map.camera, zoom: 15 } } }, false);
 expect('camera motion of each step type', cameraWith({
     pitch: 30,
     motion: [
@@ -711,6 +731,9 @@ const newKeys: Array<[string, string[]]> = [
         'plot.series', 'plot.scales', 'plot.scales.x', 'plot.scales.y', 'plot.scales.dimensions', 'plot.scales.x.domain',
         'plot.filter', 'plot.topK', 'plot.topK.k', 'plot.topK.others', 'plot.annotations',
     ]],
+    ['UrbanSpec', ['map.camera.standAt']],
+    ['CameraStand', ['', 'dataRef', 'key', 'picked', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'fov']],
+    ['StandingDirection', ['']],
     ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
     ['TerrainTileSpec', ['', 'tileSource']],
     ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],

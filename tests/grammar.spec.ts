@@ -4884,6 +4884,107 @@ function expectTourView(name: string, view: CameraView, expected: TourView): voi
     up.forEach((value, i) => expect(Math.abs(view.up[i] / length - value), `${name}: up ${i}`).toBeLessThan(1e-4));
 }
 
+// A street 20 m wide between two rows of houses, 40 m high to the west and 20 m to the east.
+const street = scene('street', [[block(-60, -10, -100, 100), { height: 40 }], [block(10, 60, -100, 100), { height: 20 }]], 'buildings');
+
+test("stands at a row of a table with camera.standAt, looking its way through its lens, though autk-db cut the row from its own copy", async ({ page }) => {
+    // Two places beyond both ends of the houses. The houses are the first table, so autk-db drops the places as it loads
+    // them, and only the rows the source gave have them.
+    const places = scene('places', [
+        [eye(0, -300, 1.6), { view_id: 'v1', bearing: 0, pitch: 10, along: [3, 4, 0] }],
+        [eye(-400, 0, 90), { view_id: 'v2', bearing: 90, pitch: -5, along: [0, 0, 2] }],
+    ]);
+    const direction = { bearing: 'bearing', pitch: 'pitch' };
+    const stand = (fields: Record<string, unknown>) => ({ standAt: { dataRef: 'places', direction, ...fields } }) as unknown as CameraSpec;
+    const view = () => page.evaluate(() => {
+        const { eye: at, sight, up, origin } = window.cameraView('map0');
+        return { eye: at.map((value, axis) => value + (origin[axis] ?? 0)), sight, up, fov: window.grammar.maps[0].camera.getFovyRadians() * 180 / Math.PI };
+    });
+    const opened = async (camera: CameraSpec) => {
+        await runSpec(page, { workspaces: inMeters, data: [street, places], map: { camera, layerRefs: [{ dataRef: 'street' }] } });
+        return view();
+    };
+    const [rise, slope] = [10 * Math.PI / 180, 5 * Math.PI / 180];
+    const expectView = (shown: Awaited<ReturnType<typeof view>>, at: number[], sight: number[], fov: number) => {
+        at.forEach((value, axis) => expect(shown.eye[axis], `the eye, ${axis}`).toBeCloseTo(value, 3));
+        sight.forEach((value, axis) => expect(shown.sight[axis], `the line of sight, ${axis}`).toBeCloseTo(value, 5));
+        expect(shown.fov).toBeCloseTo(fov, 4);
+    };
+
+    // Nothing picked, and an empty selection: the first row, 1.6 m up, looking north and 10 degrees up, through autk-map's
+    // own lens of 45 degrees.
+    for (const fields of [{}, { key: 'view_id', picked: [] }])
+        expectView(await opened(stand(fields)), [583330, 4507040, 1.6], [0, Math.cos(rise), Math.sin(rise)], 45);
+    // Another pick, another place: 90 m up, looking east and 5 degrees down, through a lens of 35.
+    const second = stand({ key: 'view_id', picked: ['v2', 'v1'], fov: 35 });
+    const there = [[582930, 4507340, 90], [Math.cos(slope), 0, -Math.sin(slope)]];
+    expectView(await opened(second), there[0], there[1], 35);
+    await expectDrawn(page, 'map0');
+    // The map moves on from there, and a host turns it back by the same camera, as a key would.
+    await page.evaluate(() => window.grammar.maps[0].resetCamera());
+    expect((await view()).eye[2]).toBe(10000);
+    await page.evaluate((camera) => window.turnCamera('map0', camera), second);
+    expectView(await view(), there[0], there[1], 35);
+    // A direction as a vector of any length.
+    expectView(await opened(stand({ direction: { vector: 'along' } })), [583330, 4507040, 1.6], [0.6, 0.8, 0], 45);
+
+    // Refused before the map is made, so nothing is left on the page.
+    const refused = async (camera: CameraSpec, message: string, more: Partial<MapSpec> = {}, data: DataSourceSpec[] = [street, places]) => {
+        await expect(runSpec(page, { workspaces: inMeters, data, map: { camera, layerRefs: [{ dataRef: 'street' }], ...more } })).rejects.toThrow(message);
+        expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
+    };
+    await refused(stand({ key: 'view_id', picked: ['v12'] }), 'Map 0: camera.standAt: "places" has no row whose view_id is "v12".');
+    await refused({ ...second, zoom: 15 }, 'Map 0: camera.standAt defines the entire view and cannot be combined with other camera fields.');
+    await refused(second, 'Map 0: camera.standAt needs a flat map', { terrain: { tileSource: 'awsTerrarium' } });
+    await refused(stand({}), "Map 0: camera.standAt: the point of the first row of \"places\" has no height: its third coordinate is the eye's.", {},
+        [street, scene('places', [[{ type: 'Point', coordinates: at(0, 0) }, { bearing: 0, pitch: 0 }]])]);
+
+    // Heights are in meters, so a workspace in feet or in degrees shows a street in no true proportions. Any other map draws there.
+    const mapIn = (coordinateFormat: string, precisionGrid: number, camera?: CameraSpec) =>
+        runSpec(page, { workspaces: [{ coordinateFormat, precisionGrid }], data: [street, places], map: { ...(camera && { camera }), layerRefs: [{ dataRef: 'street' }] } });
+    for (const [format, grid, unit] of [['EPSG:2263', 0.01, 'a foot, 0.304 m on the ground'], ['EPSG:4326', 1e-7, 'a degree']] as const) {
+        await expect(mapIn(format, grid, stand({}))).rejects.toThrow(`Map 0: camera.standAt: heights are in meters, and the workspace is in ${format}, whose unit is ${unit}: set its coordinateFormat in workspaces to a CRS in meters, such as EPSG:32618, the UTM zone of the place.`);
+        expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
+        await mapIn(format, grid);
+        expect(Object.keys(await layerById(page))).toEqual(['street']);
+    }
+});
+
+test('shows from a place, in the square in the middle of the map, what a render pass counts there through the same lens', async ({ page }) => {
+    // An eye in the street, 1.6 m up, looking 20 degrees east of north and 15 up through a lens of 50 degrees: 70 degrees
+    // counterclockwise from east, as a pass's sampling measures it.
+    const places = scene('places', [[eye(2, -80, 1.6), { bearing: 20, pitch: 15 }]]);
+    const [sky, wall] = ['#00ff00', '#ff0000'];
+    await runSpec(page, {
+        workspaces: inMeters,
+        data: [ground, street, places],
+        compute: [{
+            type: 'render', outputTableName: 'seen', layers: [{ id: 'street', dataRef: 'street', type: 'buildings' }],
+            viewpoints: { dataRef: 'places', sampling: { azimuthOffsetDeg: 70, pitchDeg: 15 } }, camera: { fov: 50 }, tileSize: 512,
+            aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' },
+        }],
+        map: {
+            style: { background: sky, surface: wall, parks: wall, water: wall, roads: wall, buildings: wall, points: wall, polylines: wall, polygons: wall },
+            camera: { standAt: { dataRef: 'places', direction: { bearing: 'bearing', pitch: 'pitch' }, fov: 50 } },
+            layerRefs: [{ dataRef: 'street' }],
+        },
+    });
+    const [counted] = await valuesOf(page, 'seen', 1, 'compute.render.classes.sky') as number[];
+    expect(counted).toBeGreaterThan(0.2);
+    expect(counted).toBeLessThan(0.8);
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate(() => window.readMap('map0'));
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach('from the place.png', { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const margin = (png.width - png.height) / 2;
+    let shown = 0;
+    for (let y = 0; y < png.height; y++) {
+        for (let x = margin; x < png.width - margin; x++) if (png.data[4 * (y * png.width + x) + 1] > png.data[4 * (y * png.width + x)]) shown++;
+    }
+    expect(Math.abs(shown / png.height ** 2 - counted), `the map shows ${shown / png.height ** 2} of sky, and the pass counts ${counted}`).toBeLessThan(0.01);
+});
+
 test("plays camera.motion once the map is drawn, from the view its camera sets, and ends where the steps add up to", async ({ page }) => {
     const camera = { zoom: 15.5, pitch: 30 };
     const motion: CameraMotionStep[] = [
