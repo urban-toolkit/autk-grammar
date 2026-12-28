@@ -934,7 +934,36 @@ await grammar.run({
 
 ## Plot styling
 
-Besides its table, mark and columns, a plot takes these keys. The Autark adapter reads them; the deck.gl adapter ignores them.
+Besides its table, mark and columns, a plot takes these keys. The Autark adapter reads them; the deck.gl adapter ignores them, and refuses a group of columns in `axis`.
+
+### A group of columns in `axis`
+
+On parallel coordinates and tables, an entry of `axis` names a column, or a group: every column of the table whose name starts with a text. The run finds the columns in the table's rows, so a plot shows a column the data gains by itself.
+
+| Key | Effect |
+|---|---|
+| `startsWith` | The text the names start with. A name is a dot path, so `compute.` takes every column a compute pass wrote. |
+| `domain` | On parallel coordinates, one pair of ends for every axis of the group, `[low, high]`. Without it, each axis has its own. An axis that `scales.dimensions` names keeps the domain given there. |
+| `except` | The columns to leave out, each by what follows the text. A name the table lacks is no error, so one list fits any data. |
+
+The columns come in the table's order. Each is titled by what follows the text, or by its whole name when two titles would be alike. A column that `axis` has already is not drawn twice. A run refuses a group no column is in, a group on another mark, a `domain` on a table, whose columns have no ends, and `axisLabels` beside a group.
+
+```ts
+await grammar.run({
+  data: [{
+    type: 'json',
+    outputTableName: 'views',
+    jsonObject: [
+      { view: 'v1', share_building: 0.5, share_tree: 0.2, share_sky: 0.3 },
+      { view: 'v2', share_building: 0.3, share_tree: 0.1, share_sky: 0.6 },
+    ],
+  }],
+  plot: [
+    { id: 'shares', dataRef: 'views', mark: 'parallel-coordinates', axis: [{ startsWith: 'share_', domain: [0, 1] }] }, // building, tree, sky
+    { id: 'list', dataRef: 'views', mark: 'table', axis: ['view', { startsWith: 'share_', except: ['sky'] }] },         // view, building, tree
+  ],
+});
+```
 
 ### `colorMapInterpolator` and `categoricalColorMapInterpolator`
 
@@ -1010,7 +1039,7 @@ plot: { dataRef: 'parcels', mark: 'scatter', axis: ['area', 'share'], tickFormat
 
 ### `axisLabels`
 
-The titles of a plot's axes, in the order of `axis`, in place of the column names: the x and y titles of a scatter plot, a bar chart, a line chart and a heat matrix, each axis's title of parallel coordinates, and a table's column headers. An axis without a title keeps its column's name, and an axis that holds a transform's output, `@transform`, is titled `value`. The groups of a density chart have no axis: give the titles of its numbers and of their density, or one for each column of `axis`. A run refuses more titles than `axis` has columns, two titles alike, and, on a table, a title that a column without one keeps, since both headers would then sort by one column.
+The titles of a plot's axes, in the order of `axis`, in place of the column names: the x and y titles of a scatter plot, a bar chart, a line chart and a heat matrix, each axis's title of parallel coordinates, and a table's column headers. An axis without a title keeps its column's name, and an axis that holds a transform's output, `@transform`, is titled `value`. The groups of a density chart have no axis: give the titles of its numbers and of their density, or one for each column of `axis`. A run refuses more titles than `axis` has columns, two titles alike, and, on a table, a title that a column without one keeps, since both headers would then sort by one column. It also refuses titles beside [a group of columns](#a-group-of-columns-in-axis), which titles its own.
 
 ```ts
 plot: { dataRef: 'parcels', mark: 'bar', axis: ['area', '@transform'], transform: { preset: 'binning-1d' }, axisLabels: ['Area (m²)', 'Parcels'] }

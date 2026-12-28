@@ -552,6 +552,20 @@ expect('plot axis title for the first axis only', plotWith({ axisLabels: ['Area'
 expect('plot axis titles as a string', plotWith({ axisLabels: 'Area' }), false);
 expect('plot axis title as a number', plotWith({ axisLabels: ['Area', 3] }), false);
 expect('plot axis titles alike', plotWith({ axisLabels: ['Area', 'Area'] }, 'scatter'), false);
+const shares = { startsWith: 'share_', domain: [0, 1], except: ['water'] };
+expect('parallel coordinates over a group of columns', plotWith({ axis: [shares] }, 'parallel-coordinates'), true);
+expect('parallel coordinates over a column and a group without ends', plotWith({ axis: ['a', { startsWith: 'share_' }] }, 'parallel-coordinates'), true);
+expect('table over a column and a group', plotWith({ axis: ['a', { startsWith: 'share_', except: [] }] }, 'table'), true);
+expect('table over a group with ends', plotWith({ axis: [shares] }, 'table'), false);
+for (const mark of ['scatter', 'bar'])
+    expect(`${mark} over a group of columns`, plotWith({ axis: ['a', { startsWith: 'share_' }] }, mark), false);
+expect('group of columns without its text', plotWith({ axis: [{ except: ['water'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with an empty text', plotWith({ axis: [{ startsWith: '' }] }, 'table'), false);
+expect('group of columns with another key', plotWith({ axis: [{ startsWith: 'share_', exclude: ['water'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with one end', plotWith({ axis: [{ ...shares, domain: [0] }] }, 'parallel-coordinates'), false);
+expect('group of columns with equal ends', plotWith({ axis: [{ ...shares, domain: [1, 1] }] }, 'parallel-coordinates'), false);
+expect('group of columns with ends as strings', plotWith({ axis: [{ ...shares, domain: ['0', '1'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with except as a string', plotWith({ axis: [{ ...shares, except: 'water' }] }, 'parallel-coordinates'), false);
 expect('plot selection', plotWith({ selection: [0, 3] }, 'scatter'), true);
 expect('plot empty selection', plotWith({ selection: [] }), true);
 expect('plot selection of a negative row', plotWith({ selection: [-1] }), false);
@@ -705,6 +719,8 @@ const newKeys: Array<[string, string[]]> = [
     ]],
     ['BoxPlotSpec', ['', 'mark', 'axis', 'transform']],
     ['HexbinPlotSpec', ['', 'mark', 'axis', 'transform']],
+    ['AxisGroup', ['', 'startsWith', 'domain', 'except']],
+    ['TableColumnGroup', ['', 'startsWith', 'except']],
 ];
 for (const [definition, paths] of newKeys) {
     for (const path of paths) {

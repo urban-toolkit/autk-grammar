@@ -5941,6 +5941,36 @@ test("titles a plot's axes with its axisLabels, and the output of a transform va
         .rejects.toThrow('Plot "p": axisLabels has 3 titles for the 2 columns of axis.');
 });
 
+test("draws every column whose name starts with a text, for a group of columns in a plot's axis, one the data gains too", async ({ page }) => {
+    const views = (...rows: Array<Record<string, unknown>>): DataSourceSpec => ({ type: 'json', outputTableName: 'views', jsonObject: rows });
+    const two = [{ share_b: 0.2, share_a: 0.7, name: 'v1' }, { share_b: 0.4, share_a: 0.1, name: 'v2' }];
+    const shares = plotOf({ id: 'shares', dataRef: 'views', mark: 'parallel-coordinates', axis: [{ startsWith: 'share_', domain: [0, 1] }] });
+    const axes = async () => {
+        const ticks = await page.evaluate(() => window.plotTicks('plot', '.autk-pcoords-axis'));
+        const titles = await page.evaluate(() => window.plotAxisTitles());
+        return titles.map((title, at) => [title, ticks[at][0][0], ticks[at].at(-1)?.[0]]);
+    };
+
+    // One axis for each column that starts with share_, in the table's order, titled by what follows, all from 0 to 1.
+    await runSpec(page, { data: [views(...two)], plot: shares });
+    expect(await axes()).toEqual([['b', 0, 1], ['a', 0, 1]]);
+    expect(await plotMarks(page)).toHaveLength(2);
+
+    // The same plot of a table with one column more has one axis more.
+    await runSpec(page, { data: [views(...two.map((row) => ({ ...row, share_sky: 0.1 })))], plot: shares });
+    expect(await axes()).toEqual([['b', 0, 1], ['a', 0, 1], ['sky', 0, 1]]);
+
+    // A table's columns, beside one by name, and without the one except leaves out.
+    await runSpec(page, { data: [views(...two)], plot: plotOf({ id: 'list', dataRef: 'views', mark: 'table', axis: ['name', { startsWith: 'share_', except: ['b', 'c'] }] }) });
+    const cells = await page.evaluate(() => Array.from(document.querySelectorAll('#plot tr'), (row) => Array.from(row.children, (cell) => cell.textContent)));
+    expect(cells).toEqual([['name', 'a'], ['v1', '0.7'], ['v2', '0.1']]);
+
+    // A group no column is in is refused, and leaves no plot on the page.
+    await expect(runSpec(page, { data: [views(...two)], plot: plotOf({ ...shares, axis: [{ startsWith: 'part_' }] }) }))
+        .rejects.toThrow('Plot "shares": no column of "views" starts with "part_".');
+    expect(await page.locator('#plot svg').count()).toBe(0);
+});
+
 /** autk-plot's highlight color: the fill of a selected mark. */
 const highlightBlue = 'rgb(93, 173, 226)';
 

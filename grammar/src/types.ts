@@ -1431,7 +1431,52 @@ export type PlotAnnotation = {
     }
 );
 
-export interface PlotBase {
+/**
+ * A group of columns, as one entry of `axis`: every column of the table whose name starts with `startsWith`, in the
+ * table's order, each titled by what follows `startsWith` in its name, or by its whole name when two titles would be
+ * alike. The run finds the columns in the table's rows, so a column the data gains is drawn too. A column that `axis`
+ * names itself, or that an earlier group holds, is not drawn twice. A run refuses a group no column is in.
+ */
+interface ColumnGroup {
+    /**
+     * Text the names of the group's columns start with, such as `share_`. A name is a dot path, so `measure.` takes every
+     * column under `measure`.
+     * @minLength 1
+     */
+    startsWith: string,
+    /**
+     * Columns the group leaves out, each by what follows `startsWith` in its name: `['water']` leaves out `share_water`. A
+     * name the table lacks is no error.
+     */
+    except?: string[],
+}
+
+/**
+ * A group of columns of parallel coordinates, each an axis of its own: every column of the table whose name starts with
+ * `startsWith`, in the table's order, titled by what follows. Read by the Autark adapter only.
+ * @propertyNames {"enum": ["startsWith", "domain", "except"]}
+ */
+export interface AxisGroup extends ColumnGroup {
+    /**
+     * Ends of every axis of the group, `[low, high]` with low less than high, so that one height on each means one value.
+     * Without it, each axis runs from its own column's lowest value to its highest. An axis `scales.dimensions` names
+     * keeps the domain given there.
+     * @uniqueItems true
+     */
+    domain?: [low: number, high: number],
+}
+
+/**
+ * A group of a table's columns: every column whose name starts with `startsWith`, in the table's order, its header what
+ * follows. Read by the Autark adapter only.
+ * @propertyNames {"enum": ["startsWith", "except"]}
+ */
+export interface TableColumnGroup extends ColumnGroup {
+    /** Not on a table, whose columns have no ends. */
+    domain?: undefined,
+}
+
+export interface PlotBase<Axis = string[]> {
     /**
      * Column grouping a scatter, bubble, bar or reduce-series line chart on shared scales. Read by the Autark adapter
      * only.
@@ -1485,10 +1530,11 @@ export interface PlotBase {
     /** Workspace the table is read from. */
     workspace?: WorkspaceName,
     /**
-     * Columns to plot, in axis order. At least one is required.
+     * Columns to plot, in axis order. At least one is required. On parallel coordinates and tables, an entry can also be
+     * a group of columns, such as `{ startsWith: 'share_' }`.
      * @minItems 1
      */
-    axis: string[],
+    axis: Axis,
     /**
      * Column whose values color the marks: a scatter plot's points, a bar chart's bars, and the lines of parallel
      * coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. When every
@@ -1563,7 +1609,8 @@ export interface PlotBase {
      * `@transform`, is titled `value`. The groups of a density chart have no axis: give the titles of its numbers and of
      * their density, or one for each column of `axis`. A run refuses more titles than `axis` has columns, two titles
      * alike, and, on a table, a title that a column without one keeps, since both headers would then sort by one column.
-     * Read by the Autark adapter; the deck.gl adapter ignores it.
+     * It also refuses titles beside a group of columns in `axis`, which titles its own. Read by the Autark adapter; the
+     * deck.gl adapter ignores it.
      * @uniqueItems true
      */
     axisLabels?: string[],
@@ -1657,14 +1704,14 @@ export interface LinePlotSpec extends PlotBase {
     transform: PlotTransformSpec<'reduce-series' | 'binning-events'>;
 }
 
-/** Parallel coordinates over the plotted columns. */
-export interface ParallelCoordinatesPlotSpec extends PlotBase {
+/** Parallel coordinates over the plotted columns, each entry of `axis` a column or a group of columns. */
+export interface ParallelCoordinatesPlotSpec extends PlotBase<Array<string | AxisGroup>> {
     mark: 'parallel-coordinates';
     transform?: PlotTransformSpec;
 }
 
-/** A table. A transform, when given, must be `sort`. */
-export interface TablePlotSpec extends PlotBase {
+/** A table, each entry of `axis` a column or a group of columns. A transform, when given, must be `sort`. */
+export interface TablePlotSpec extends PlotBase<Array<string | TableColumnGroup>> {
     /** D3 number formats keyed by column name. */
     columnFormats?: Record<string, TickFormat>;
     mark: 'table';

@@ -37,8 +37,17 @@ function renderTable(container: HTMLElement, rows: Row[], columns: string[]): vo
     container.appendChild(table);
 }
 
+/** The columns a plot's `axis` names. This adapter opens no group of columns, such as `{ startsWith: 'share_' }`, so it refuses one. */
+function axisColumns(spec: PlotSpec): string[] {
+    const entries: readonly unknown[] = spec.axis;
+    if (entries.some((entry) => entry !== null && typeof entry === 'object'))
+        throw new Error(`Plot "${spec.id ?? spec.dataRef}": the deck.gl adapter takes no group of columns in axis: name each column.`);
+    return entries as string[];
+}
+
 function buildPlotMarks(spec: PlotSpec, rows: Row[]): Plot.Markish[] {
-    const [xAxis, yAxis] = spec.axis;
+    const axis = axisColumns(spec);
+    const [xAxis, yAxis] = axis;
     const colorOpts = spec.color ? { fill: spec.color } : {};
     switch (spec.mark) {
         case 'scatter':
@@ -68,8 +77,8 @@ function buildPlotMarks(spec: PlotSpec, rows: Row[]): Plot.Markish[] {
         case 'parallel-coordinates':
             // Observable Plot does not have a native parallel coordinates mark.
             // Render each axis as a normalised line series instead.
-            return spec.axis.flatMap((col, i) =>
-                i < spec.axis.length - 1
+            return axis.flatMap((col, i) =>
+                i < axis.length - 1
                     ? [Plot.line(rows, { x: () => col, y: col, stroke: spec.color ?? 'steelblue', opacity: 0.3 })]
                     : [],
             ).concat([Plot.frame()]);
@@ -100,7 +109,7 @@ export function createPlotAdapter(targets?: Targets, cache?: Map<string, Feature
             const rows = featuresToRows(fc);
 
             if (spec.mark === 'table') {
-                renderTable(div, rows, spec.axis);
+                renderTable(div, rows, axisColumns(spec));
                 return;
             }
 

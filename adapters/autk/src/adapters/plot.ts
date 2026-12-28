@@ -4,7 +4,7 @@ import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
 import { rowKeys, translateIds } from '../rows';
-import { checkPlotSelection, plotKey, plotOptions, plotSize } from '../plot-options';
+import { checkPlotSelection, openAxis, plotKey, plotOptions, plotSize } from '../plot-options';
 import type { PlotColors } from '../plot-options';
 import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
 import { AutkPlot, PlotEvent as AutkPlotEvent, PlotStyle } from '@urban-toolkit/autk-plot';
@@ -176,6 +176,8 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             if(!live()) return;
             // Refused before the plot is made, so a refused selection leaves no plot on the page.
             checkPlotSelection(spec, geojson.features?.length ?? 0);
+            // So is a group of columns in its axis that the table holds none of. The rows give every other group its columns.
+            const opened = openAxis(spec, geojson.features ?? []);
             // mapRef names the table of the layers to link to: every layer that draws it, in every map. The maps are
             // drawn before the plots. A layer that reads its table otherwise than the plot, by OSM elements or by rows,
             // is refused before the plot is made too (checkLinkedRows).
@@ -191,12 +193,12 @@ export function createPlotAdapter(targets?: Targets, layers?: DrawnLayers, plotR
             const plot = new AutkPlot(div, {
                 type: grammarMarkToPlotType(spec.mark),
                 collection: geojson,
-                attributes: { axis: spec.axis, ...(spec.color && { color: spec.color }), ...(spec.series && { series: spec.series }) },
-                scales: spec.scales,
+                attributes: { axis: opened.axis as string[], ...(spec.color && { color: spec.color }), ...(spec.series && { series: spec.series }) },
+                scales: opened.scales,
                 filter: spec.filter,
                 topK: spec.topK,
                 events,
-                ...plotOptions(spec, geojson.features ?? []),
+                ...plotOptions(opened, geojson.features ?? []),
                 ...size,
                 ...(spec.margins   && { margins: spec.margins }),
                 ...(spec.transform && { transform: spec.transform as PlotTransformConfig }),
