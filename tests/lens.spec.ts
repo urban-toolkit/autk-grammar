@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import type { Geometry, Position } from 'geojson';
 import type { DataSourceSpec, MapLayerSpec, MapSpec } from '@urban-toolkit/the-urban-grammar';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import { at, block, colorsAt, ground, inMeters, openTestPage, runSpec, scene } from './test-page';
@@ -155,6 +156,41 @@ test('cuts a raster, areas, lines and points where the lens ends, seen from abov
         });
         for (const kind of Object.keys(kinds)) for (const side of ['inside', 'outside'])
             expect(compared[`${kind} ${side}`] ?? 0, `${view}, places of ${kind} ${side} the lens`).toBeGreaterThan(4);
+    }
+});
+
+test('starts and cuts over layers drawn from memory as over those of autk-db', async ({ page }) => {
+    // A document that only draws GeoJSON layers, in no workspace of its own, starts no autk-db. In degrees: a street around
+    // 600 m by 600, trees 100 m apart, and the edge of a plaza from 250 to 450 m east and north, where the lens starts.
+    const degrees = ([east, north]: Place): Position => [-74.013 + east / 84300, 40.71 + north / 111050];
+    const layer = (name: string, shapes: Geometry[]): DataSourceSpec => ({
+        type: 'geojson', outputTableName: name, geojsonObject: { type: 'FeatureCollection', features: shapes.map((geometry) => ({ type: 'Feature', properties: {}, geometry })) },
+    });
+    const around = (low: number, high: number): Geometry => ({ type: 'LineString', coordinates: ([[low, low], [high, low], [high, high], [low, high], [low, low]] as Place[]).map(degrees) });
+    const rows = [100, 200, 300, 400, 500];
+    const data = [
+        layer('street', [around(0, 600)]), layer('plaza', [around(250, 450)]),
+        layer('trees', rows.flatMap((x) => rows.map((y): Geometry => ({ type: 'Point', coordinates: degrees([x, y]) })))),
+    ];
+    const layerRefs: MapLayerSpec[] = [{ dataRef: 'street', color: '#808080', width: 10 }, { dataRef: 'trees', color: '#c80000', pointSize: 40, isLens: true }];
+    for (const [name, lens] of [['a table', { dataRef: 'plaza' }], ['a box', { bbox: [...degrees([250, 250]), ...degrees([450, 450])] }]] as Array<[string, MapSpec['lens']]>) {
+        const spec = { data, map: mapOf(layerRefs, { lens }) };
+        const boxes: number[][] = [];
+        for (const way of ['memory', 'autk-db']) {
+            const served = extensionRequests.served.length;
+            if (way === 'memory') {
+                await runSpec(page, spec);
+                expect(extensionRequests.served.length, 'extensions of a DuckDB the run started').toBe(served);
+            } else expect(await page.evaluate((s) => window.runWrapped(s), spec)).toMatchObject({ onHostDb: true, databases: 1 });
+            const box = await page.evaluate(() => (window.grammar.maps[0] as unknown as { lens: number[] }).lens);
+            boxes.push(box);
+            // A place of the scene in the map's own CRS, World Mercator, by where it lies in the lens.
+            const [west, south, east, north] = box;
+            const onMap = ([x, y]: Place) => [west + ((x - 250) / 200) * (east - west), south + ((y - 250) / 200) * (north - south), 0];
+            const [bare, ...trees] = await colorsAt(page, ([[350, 350], [300, 300], [400, 400], [100, 100], [200, 300], [500, 400]] as Place[]).map(onMap), `${name}, from ${way}`);
+            expect(trees, `${name}, from ${way}: the two trees in the lens, and three outside it`).toEqual([RED, RED, bare, bare, bare]);
+        }
+        boxes[0].forEach((edge, i) => expect(Math.abs(edge - boxes[1][i]), `${name}: [${boxes[0]}] and [${boxes[1]}]`).toBeLessThan(0.02));
     }
 });
 

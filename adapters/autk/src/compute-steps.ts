@@ -1,7 +1,8 @@
 import type { ComputeAdapter, ComputeSpec, DataAdapter, DataSourceSpec, LayerType, WorkspaceName, WorkspaceSpec } from '@urban-toolkit/the-urban-grammar';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { FeatureCollection } from 'geojson';
-import { createDataAdapter } from './adapters/data';
+import { runDataAdapter } from './adapters/data';
+import type { RunDatabase } from './adapters/data';
 import { createComputeAdapter } from './adapters/compute';
 import type { ComputeCache, ComputeLayerTypes, GeoJsonCache, Targets } from './types';
 import { tableKey } from './workspace';
@@ -20,12 +21,12 @@ export interface WiredCaches {
  * table a pass wrote under its own name. Each call reads the caches as it starts, and works in them to its end:
  * `AutkGrammar.destroy`, which each run calls as it starts, puts new caches in place of the last run's, and a call of
  * that run still running then writes into that run's. `AutkGrammar` wires its adapters with it, and so does
- * {@link createComputeSteps}, whose caches stay.
+ * {@link createComputeSteps}, whose caches stay. `run` is the database of the run, which is autk-db unless it says otherwise.
  */
-export function wiredAdapters(targets: Targets | undefined, caches: () => WiredCaches): { data: Required<DataAdapter>; compute: ComputeAdapter } {
+export function wiredAdapters(targets: Targets | undefined, caches: () => WiredCaches, run: RunDatabase = {}): { data: Required<DataAdapter>; compute: ComputeAdapter } {
     const data = () => {
         const { sources, cache, types } = caches();
-        return createDataAdapter(targets, sources, cache, types);
+        return runDataAdapter(run, targets, sources, cache, types);
     };
     return {
         data: {

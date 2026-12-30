@@ -4,10 +4,12 @@ import type { HeatmapGroupBy, LoadGeojsonParams, Table } from '@urban-toolkit/au
 import type { FeatureCollection, Geometry } from 'geojson';
 import { Targets, GeoJsonCache, ComputeCache, ComputeLayerTypes } from '../types';
 import { enterWorkspace, noteSourceCrs, tableKey, layerOf } from '../workspace';
+import type { PlanPoint } from '../given-rows';
+import { pastTheDatabase } from '../layer-size';
 import { featureIds } from '../rows';
 
 /** An empty geometry: a GeometryCollection with none in it, which a map draws as nothing. */
-const NO_GEOMETRY: Geometry = { type: 'GeometryCollection', geometries: [] };
+export const NO_GEOMETRY: Geometry = { type: 'GeometryCollection', geometries: [] };
 
 /**
  * A GeoJSON source's collection as autk-db loads it, row for row.
@@ -182,12 +184,68 @@ function keepsPlainColumns(table: Table): boolean {
     return table.columns.length > 0 && !table.columns.some((column) => column.name === 'properties');
 }
 
-/** The database a source loads into: `context`, else a new one. */
-async function database(context: AutkDb | undefined): Promise<AutkDb> {
-    if (context) return context;
+/**
+ * GeoJSON layers in memory, which stand in for autk-db in a run that only draws them. `AutkGrammar` hands them to the data
+ * adapter (`LayersInMemory`), since this module never imports autk-core, which places them.
+ */
+export interface HeldLayers {
+    /** Keeps `layer` as autk-db would load it, or says why autk-db has to, in words that follow "since". */
+    hold(layer: LoadGeojsonParams): string | undefined;
+    /** The layers it keeps, each as it was given, in their order. */
+    readonly given: readonly LoadGeojsonParams[];
+    /** `points` of the CRS `from` in the CRS `to`, each in its place, and `undefined` for one with no point there. */
+    movePoints(points: readonly PlanPoint[], from: string, to: string): Array<PlanPoint | undefined>;
+}
+
+/** Whether a run's database is its layers in memory. */
+export function isInMemory(db: AutkDb): db is AutkDb & HeldLayers {
+    return 'hold' in db;
+}
+
+/** The database of a run of `AutkGrammar`, as its document says. Each run has its own, since two can overlap. */
+export interface RunDatabase {
+    /** Makes the layers in memory of a run that only draws them. Without it, the run's first call opens autk-db. */
+    inMemory?: () => AutkDb & HeldLayers;
+    /** Why the run needs autk-db, in words that follow "since": as its document says, else as the first layer that needs it does. */
+    why?: string;
+}
+
+/** A new autk-db database. */
+async function newDatabase(): Promise<AutkDb> {
     const db = new AutkDb();
     await db.init();
     return db;
+}
+
+/** The database a source loads into: `context`, else a new one, which is `run`'s layers in memory when it only draws them. */
+async function database(context: AutkDb | undefined, run: RunDatabase): Promise<AutkDb> {
+    return context ?? run.inMemory?.() ?? newDatabase();
+}
+
+/** Loads `layer` into autk-db, or says which layer it could not load, and why. */
+async function loadIntoDatabase(db: AutkDb, layer: LoadGeojsonParams, why: string | undefined): Promise<void> {
+    try {
+        await db.loadGeojson(layer);
+    } catch (err) {
+        const reason = pastTheDatabase(layer.geojsonObject, why) ?? (err instanceof Error ? err.message : String(err));
+        throw new Error(`Failed to load GeoJSON layer "${layer.outputTableName}": ${reason}`);
+    }
+}
+
+/**
+ * Loads `layer` into the database of `run`, and returns the one the run goes on with. A run that keeps its layers in memory
+ * goes on with autk-db from the first layer that needs it, with the layers it kept so far loaded there first, in their order.
+ */
+async function loadLayer(db: AutkDb, layer: LoadGeojsonParams, run: RunDatabase): Promise<AutkDb> {
+    if (!isInMemory(db)) {
+        await loadIntoDatabase(db, layer, run.why);
+        return db;
+    }
+    run.why = db.hold(layer);
+    if (run.why === undefined) return db;
+    const opened = await newDatabase();
+    for (const each of [...db.given, layer]) await loadIntoDatabase(opened, each, run.why);
+    return opened;
 }
 
 /** The [minX, minY, maxX, maxY] of every position in a collection, or undefined when it has none. */
@@ -279,6 +337,11 @@ function tablesWritten(spec: DataSourceSpec): string[] {
  * A host that runs sources after compute (see `dataPhases`) passes them in, as the grammar does.
  */
 export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, computeCache?: ComputeCache, computeTypes?: ComputeLayerTypes): Required<DataAdapter> {
+    return runDataAdapter({}, targets, cache, computeCache, computeTypes);
+}
+
+/** The data adapter of a run on its own database, `run`, as {@link createDataAdapter} makes it for a host, which is always on autk-db. */
+export function runDataAdapter(run: RunDatabase, targets?: Targets, cache?: GeoJsonCache, computeCache?: ComputeCache, computeTypes?: ComputeLayerTypes): Required<DataAdapter> {
 
     function print(db: AutkDb, targets?: Targets): void {
         if(!targets || !targets.db)
@@ -312,7 +375,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
 
     const loader = {
         async resolveWorkspaces(context: AutkDb | undefined, workspaces: WorkspaceSpec[]): Promise<AutkDb> {
-            const db = await database(context);
+            const db = await database(context, run);
             const named = new Set<string>();
             for (const { name, coordinateFormat, precisionGrid } of workspaces) {
                 const workspace = name ?? DEFAULT_WORKSPACE_NAME;
@@ -335,7 +398,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
         /** Loads one entry of `data` into `context`, else a new database, in the entry's workspace. */
         async loadSource(context: AutkDb | undefined, spec: DataSourceSpec): Promise<AutkDb> {
 
-            const db = await database(context);
+            let db = await database(context, run);
 
             const { workspace } = spec as { workspace?: string };
             await enterWorkspace(db, workspace);
@@ -393,11 +456,7 @@ export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, compu
                         );
                     }
 
-                    try {
-                        await db.loadGeojson(loadSpec);
-                    } catch (err) {
-                        throw new Error(`Failed to load GeoJSON layer "${loadSpec.outputTableName}": ${err instanceof Error ? err.message : String(err)}`);
-                    }
+                    db = await loadLayer(db, loadSpec, run);
 
                     // Validate that the loaded geometry is within the workspace CRS extent.
                     // A bounding box outside the valid world extent indicates a CRS mismatch.

@@ -1,6 +1,7 @@
 import { createCoordinateTransform, isSupportedCrs } from '@urban-toolkit/autk-core';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { Feature, FeatureCollection, Geometry, Position } from 'geojson';
+import { isInMemory } from './adapters/data';
 import { exportKey, exportOf } from './drawn';
 import type { LayerExports } from './drawn';
 import type { ComputeCache, GeoJsonCache } from './types';
@@ -76,7 +77,7 @@ const POSITIONS_AT = { Point: 0, MultiPoint: 1, LineString: 1, MultiLineString: 
  * `shape` with each of its positions, in their order, where `move` puts it, or `null` when one of them has no place there. A
  * position without two numbers, as the one of an empty point, has none in any CRS, and `move` is not asked for it.
  */
-function movedShape(shape: Geometry | null, move: (position: Position) => Position | undefined): Geometry | null {
+export function movedShape(shape: Geometry | null, move: (position: Position) => Position | undefined): Geometry | null {
     if (!shape) return null;
     if (shape.type === 'GeometryCollection') {
         const members = shape.geometries.map((member) => movedShape(member, move));
@@ -104,9 +105,11 @@ const POINTS_A_QUERY = 10_000;
  * `points` of the CRS `from`, put in the CRS `to` with autk-db's own transform, through DuckDB, as autk-db puts a source's
  * coordinates in a workspace: x first in both, the longitude in a CRS of degrees. Each comes in the place of its own, and
  * `undefined` for one the transform gives no point. Points of one place are moved once, and none when the two CRS are one.
+ * A run whose layers are in memory moves them itself.
  */
 export async function movePoints(db: AutkDb, points: readonly PlanPoint[], from: string, to: string): Promise<Array<PlanPoint | undefined>> {
     if (from.toUpperCase() === to.toUpperCase()) return [...points];
+    if (isInMemory(db)) return db.movePoints(points, from, to);
     const places = [...new Map(points.map((point) => [point.join(), point])).values()];
     const quoted = (crs: string) => `'${crs.replace(/'/g, "''")}'`;
     const moved = new Map<string, PlanPoint>();
