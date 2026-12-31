@@ -29,11 +29,11 @@ const linuxGpuArgs = [
 ];
 
 // The E2E workflow names the set of Autark packages it runs the tests with in AUTARK (see README.md).
-// Two files need what only the packages of the set `vendored` can do: basemap-tiles.spec.ts, which selects the tiles of a
-// basemap, and impact.spec.ts, whose passes look each row's own way, count by class and count each building's pixels. A
-// run with that set collects these alone, and any other run every other file.
+// Three files need what only the packages of the set `vendored` can do: basemap-tiles.spec.ts, which selects the tiles of a
+// basemap, lens.spec.ts, which drags a map's lens, and impact.spec.ts, whose passes look each row's own way, count by class
+// and count each building's pixels. A run with that set collects these alone, and any other run every other file.
 const vendored = process.env.AUTARK === 'vendored';
-const needVendored = ['basemap-tiles.spec.ts', 'impact.spec.ts'];
+const needVendored = ['basemap-tiles.spec.ts', 'lens.spec.ts', 'impact.spec.ts'];
 
 export default defineConfig({
     testDir: '.',
