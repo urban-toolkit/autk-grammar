@@ -3,6 +3,7 @@ import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, valueAtPath } f
 import type { ColorMapDomainSpec, ColorMapOptions } from '@urban-toolkit/autk-core';
 import type { PlotConfig } from '@urban-toolkit/autk-plot';
 import type { Feature } from 'geojson';
+import { columnGroupRefusal, columnGroups, openColumnGroups } from './axis-columns';
 import { HEX_COLOR, buildDomainSpec, colorMapRangeRefusal } from './color-keys';
 
 /**
@@ -113,12 +114,49 @@ function selectionRefusal(selection: unknown): string | undefined {
     return undefined;
 }
 
+/** The columns a plot's `axis` names, once its groups of columns are open (see {@link openAxis}). */
+function axisColumns(spec: PlotSpec): readonly string[] {
+    return spec.axis as readonly string[];
+}
+
+/** Refuses a table's `columnFormats` that name a column its `axis` does not, or hold a format d3-format cannot read. */
+function checkColumnFormats(spec: PlotSpec): void {
+    if (spec.mark !== 'table' || spec.columnFormats === undefined) return;
+    const formats = spec.columnFormats;
+    if (!formats || typeof formats !== 'object' || Array.isArray(formats) ||
+        Object.entries(formats).some(([key, value]) => !axisColumns(spec).includes(key) ||
+            typeof value !== 'string' || !D3_FORMAT.test(value)))
+        throw new Error('columnFormats needs a D3 format for each named table column.');
+}
+
+/**
+ * Opens the groups of columns of a plot's `axis` on the rows it draws, `rows`: the plot's `axis` then names every column,
+ * each with its title, and `scales.dimensions` gives the ends a group's `domain` sets, unless the spec gives that axis its
+ * own. A plot without a group comes back as it is. The plot adapter calls it once it has the rows, before it draws the
+ * plot. It refuses a group that no column is in, and `columnFormats` of a column no group holds, naming the plot.
+ */
+export function openAxis(spec: PlotSpec, rows: readonly (Feature | null | undefined)[]): PlotSpec {
+    if (columnGroups(spec).length === 0) return spec;
+    const open = openColumnGroups(spec, rows);
+    if (typeof open === 'string') throw new Error(`Plot "${plotKey(spec)}": ${open}`);
+    const { columns, titles, domains } = open;
+    const opened = {
+        ...spec, axis: columns, axisLabels: titles,
+        ...(Object.keys(domains).length > 0 && { scales: { ...spec.scales, dimensions: { ...domains, ...spec.scales?.dimensions } } }),
+    } as PlotSpec;
+    checkColumnFormats(opened);
+    return opened;
+}
+
 /**
  * Refuses what a plot spec sets that autk-plot cannot draw, with a sentence that names the plot. `AutkGrammar.run` calls
  * it for each plot before it draws any view. The schema refuses the same values, and more of a plot's size (see
- * `sizeRefusal`); a host that skips it gets the sentence.
+ * `sizeRefusal`); a host that skips it gets the sentence. The columns of a group in `axis` are not known yet: `openAxis`
+ * checks what names them.
  */
 export function checkPlotKeys(spec: PlotSpec): void {
+    const refusedGroup = columnGroupRefusal(spec);
+    if (refusedGroup) throw new Error(`Plot "${plotKey(spec)}": ${refusedGroup}`);
     if (spec.mark === 'density') {
         const { bandwidth, points } = spec.transform?.options ?? {};
         if (bandwidth !== undefined && (!Number.isFinite(bandwidth) || bandwidth <= 0))
@@ -134,20 +172,14 @@ export function checkPlotKeys(spec: PlotSpec): void {
             : (spec.mark === 'scatter' || spec.mark === 'bubble' || spec.mark === 'bar') && !spec.transform;
         if (!supported) throw new Error('Plot series requires scatter, bubble, untransformed bars or reduce-series lines.');
     }
-    if (spec.mark === 'table' && spec.columnFormats !== undefined) {
-        const formats = spec.columnFormats;
-        if (!formats || typeof formats !== 'object' || Array.isArray(formats) ||
-            Object.entries(formats).some(([key, value]) => !spec.axis.includes(key) ||
-                typeof value !== 'string' || !D3_FORMAT.test(value)))
-            throw new Error('columnFormats needs a D3 format for each named table column.');
-    }
+    if (columnGroups(spec).length === 0) checkColumnFormats(spec);
     if (spec.topK !== undefined && (!['bar', 'pie', 'donut'].includes(spec.mark) || !Number.isInteger(spec.topK?.k) || spec.topK.k < 1))
         throw new Error('Plot topK requires a bar, pie or donut chart and a positive integer k.');
     const refusal = schemeRefusal('colorMapInterpolator', spec.colorMapInterpolator, false)
         ?? schemeRefusal('categoricalColorMapInterpolator', spec.categoricalColorMapInterpolator, true)
         ?? colorMapRangeRefusal(spec.colorMapRange, spec.colorMapDomain)
         ?? tickFormatsRefusal(spec.tickFormats)
-        ?? axisLabelsRefusal(spec.axisLabels, spec.axis, spec.mark)
+        ?? axisLabelsRefusal(spec.axisLabels, axisColumns(spec), spec.mark)
         ?? selectionRefusal(spec.selection)
         ?? hexColorRefusal('markColor', spec.markColor)
         ?? hexColorRefusal('highlightColor', spec.highlightColor)
@@ -223,7 +255,7 @@ function domainSpecOf(spec: PlotSpec, rows: readonly (Feature | null | undefined
  * numbers and their density. `axisLabels` titles those two, by its last two titles when it titles the groups as well.
  */
 function axisTitles(spec: PlotSpec): string[] {
-    const axis = spec.mark === 'density' ? spec.axis.slice(-2) : spec.axis;
+    const axis = spec.mark === 'density' ? spec.axis.slice(-2) : axisColumns(spec);
     const given = spec.axisLabels?.slice(-axis.length);
     return axis.map((column, at) => given?.[at] ?? columnTitle(column));
 }
@@ -299,6 +331,6 @@ function ticksOf(spec: PlotSpec, [x, y]: readonly [string, string]): NonNullable
     return {
         x: { format: x },
         y: { format: y },
-        dimensions: Object.fromEntries(spec.axis.map((column) => [column, { format: x }])),
+        dimensions: Object.fromEntries(axisColumns(spec).map((column) => [column, { format: x }])),
     };
 }

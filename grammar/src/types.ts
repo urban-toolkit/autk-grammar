@@ -535,7 +535,7 @@ export type RasterTransferFunction = {
 /**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }, { "if": { "required": ["replaces"] }, "then": { "required": ["layerType"], "not": { "properties": { "layerType": { "not": { "const": "windows" } } } } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -679,11 +679,24 @@ export type MapLayerSpec = {
      * table of polygons as `polygons`, `surface`, `parks`, `water` or `buildings` (each feature raised by its `height`,
      * `building:height`, `levels` or `building:levels`; a buildings layer none of whose features has one is left out of
      * the map, with a warning, unless `buildingsZeroHeight` raises them), a table of lines as `polylines` or `roads`, a
-     * table of points as `points`, and a raster as `raster`. autk-map draws surface, parks, water and roads layers below
-     * the others, in that order, whatever the order of `layerRefs`. Read by the Autark adapter; the deck.gl adapter
-     * ignores it.
+     * table of points as `points`, or as `windows` when a windows pass placed them, and a raster as `raster`. autk-map
+     * draws surface, parks, water and roads layers below the others, in that order, whatever the order of `layerRefs`.
+     * Read by the Autark adapter; the deck.gl adapter ignores it.
+     *
+     * `windows` draws each window of a windows pass's table upright on its wall, at its size, with a roof over the walls
+     * its windows fill from corner to corner. Each row needs its point and the `center`, `normal`, `width` and `height` the
+     * pass gave it, and may have any other column to color it by. A window without a value, and every roof, is drawn in
+     * the map's `invalidValueColor`. A pick takes one window, and a pick of a roof takes none.
      */
-    layerType?: LayerType,
+    layerType?: LayerType | 'windows',
+    /**
+     * On a layer of `windows`, a column that its table and the map's buildings layers share, such as `building_id`, which
+     * a windows pass carries with `columns`: those layers hide every building with the value of one of the windows, which
+     * stand in its place. The values are compared as text. A run refuses it on any other layer, and when no buildings
+     * layer of the map has the column. Read by the Autark adapter; the deck.gl adapter ignores it.
+     * @minLength 1
+     */
+    replaces?: string,
     /**
      * Draw the parts of a buildings layer that have no height, each with a random height of 3 to 7 floors of 3.4 m (10.2
      * to 23.8 m), rather than leave them out: autk-map's `buildingsZeroHeight`. A part has no height when it has none of
@@ -757,9 +770,87 @@ export type MapLayerSpec = {
 }
 
 /**
+ * The columns that give the way each row of a table looks: `bearing`, with a `pitch` or level, or `vector`, one of the
+ * two. North is the y axis of the workspace, which a map draws upward. A name is a dot path.
+ */
+interface DirectionColumns {
+    /**
+     * Column of the compass heading each row looks at, in degrees clockwise from north. Not with `vector`.
+     * @minLength 1
+     */
+    bearing?: string,
+    /**
+     * Column of the angle each row looks at above the horizon, in degrees, from -90, straight down, to 90, straight up.
+     * Without it, every row looks level. It goes with `bearing`. A map camera's own `pitch` is measured from straight
+     * down instead.
+     * @minLength 1
+     */
+    pitch?: string,
+    /**
+     * Column of the direction itself, `[x, y, z]` along east, north and up, of any length, such as the `normal` of a
+     * windows table. A list that came as text is read too. Not with `bearing`.
+     * @minLength 1
+     */
+    vector?: string,
+}
+
+/**
+ * The way a map looks from the row it stands at, by the row's columns: `bearing`, with a `pitch` or level, or `vector`.
+ * @if { "required": ["bearing"] }
+ * @then { "not": { "required": ["vector"] } }
+ * @else { "required": ["vector"], "not": { "required": ["pitch"] } }
+ * @propertyNames {"enum": ["bearing", "pitch", "vector"]}
+ */
+export interface StandingDirection extends DirectionColumns {
+    /** Not here: a map looks one way. */
+    turns?: undefined,
+}
+
+/**
+ * A place to see the map from: a row of a table, whose point is the eye, at its own height, looking the way its columns
+ * say. The mouse moves on from there. Of a GeoJSON source the run finds every row, and of any other source the rows autk-db
+ * kept. It puts the row's point in the CRS of the map's workspace.
+ *
+ * Heights are in meters, so a run refuses a workspace in degrees or in feet. World Mercator, autk-db's default, is in
+ * meters, but draws a street in New York 1.32 times too wide. The place's UTM zone, which `workspaces` sets, shows it in
+ * true proportions.
+ * @if { "required": ["picked"] }
+ * @then { "required": ["key"] }
+ * @propertyNames {"enum": ["dataRef", "key", "picked", "direction", "fov"]}
+ */
+export type CameraStand = {
+    /**
+     * Name of the table of places, points whose third coordinate is the height of the eye above z = 0, in the workspace the
+     * map reads its layers from.
+     * @minLength 1
+     */
+    dataRef: string,
+    /**
+     * Column that names the rows, in which `picked` finds one. A name is a dot path.
+     * @minLength 1
+     */
+    key?: string,
+    /**
+     * The row to stand at, by its value in the column `key`, compared as text: one value, or a list, as a selection gives
+     * one, whose first value counts. Without it, or with an empty list, the table's first row. A run refuses a value no
+     * row has.
+     */
+    picked?: string | number | Array<string | number>,
+    /** The way the row looks, by its columns. */
+    direction: StandingDirection,
+    /**
+     * Field of view: the angle the map's height spans, in degrees. Defaults to 45, autk-map's own. With the `fov` of a
+     * render pass's `camera`, the square in the middle of the map is the frame the pass renders from the same place.
+     * @exclusiveMinimum 0
+     * @exclusiveMaximum 180
+     */
+    fov?: number,
+}
+
+/**
  * Where a map looks from. Each field is optional; an omitted field keeps the view that fits the map's layers.
  * Read by the Autark adapter; the deck.gl adapter ignores it.
- * @if { "required": ["route"] }
+ * @if { "anyOf": [{ "required": ["route"] }, { "required": ["standAt"] }] }
  * @then { "maxProperties": 1 }
  */
 export type CameraSpec = {
@@ -767,6 +858,8 @@ export type CameraSpec = {
     fitBounds?: boolean,
     /** A street drive, turn and rise to an overview. Replaces all other camera fields. */
     route?: CameraRoute,
+    /** Stand at a row of a table and look its way. Replaces all other camera fields. Flat maps only. */
+    standAt?: CameraStand,
     /**
      * Web Mercator zoom as in AutkMap.setView, using 256 CSS pixel tiles. Each level doubles the scale.
      * Omit to keep the fitted distance.
@@ -1431,7 +1524,52 @@ export type PlotAnnotation = {
     }
 );
 
-export interface PlotBase {
+/**
+ * A group of columns, as one entry of `axis`: every column of the table whose name starts with `startsWith`, in the
+ * table's order, each titled by what follows `startsWith` in its name, or by its whole name when two titles would be
+ * alike. The run finds the columns in the table's rows, so a column the data gains is drawn too. A column that `axis`
+ * names itself, or that an earlier group holds, is not drawn twice. A run refuses a group no column is in.
+ */
+interface ColumnGroup {
+    /**
+     * Text the names of the group's columns start with, such as `share_`. A name is a dot path, so `measure.` takes every
+     * column under `measure`.
+     * @minLength 1
+     */
+    startsWith: string,
+    /**
+     * Columns the group leaves out, each by what follows `startsWith` in its name: `['water']` leaves out `share_water`. A
+     * name the table lacks is no error.
+     */
+    except?: string[],
+}
+
+/**
+ * A group of columns of parallel coordinates, each an axis of its own: every column of the table whose name starts with
+ * `startsWith`, in the table's order, titled by what follows. Read by the Autark adapter only.
+ * @propertyNames {"enum": ["startsWith", "domain", "except"]}
+ */
+export interface AxisGroup extends ColumnGroup {
+    /**
+     * Ends of every axis of the group, `[low, high]` with low less than high, so that one height on each means one value.
+     * Without it, each axis runs from its own column's lowest value to its highest. An axis `scales.dimensions` names
+     * keeps the domain given there.
+     * @uniqueItems true
+     */
+    domain?: [low: number, high: number],
+}
+
+/**
+ * A group of a table's columns: every column whose name starts with `startsWith`, in the table's order, its header what
+ * follows. Read by the Autark adapter only.
+ * @propertyNames {"enum": ["startsWith", "except"]}
+ */
+export interface TableColumnGroup extends ColumnGroup {
+    /** Not on a table, whose columns have no ends. */
+    domain?: undefined,
+}
+
+export interface PlotBase<Axis = string[]> {
     /**
      * Column grouping a scatter, bubble, bar or reduce-series line chart on shared scales. Read by the Autark adapter
      * only.
@@ -1485,10 +1623,11 @@ export interface PlotBase {
     /** Workspace the table is read from. */
     workspace?: WorkspaceName,
     /**
-     * Columns to plot, in axis order. At least one is required.
+     * Columns to plot, in axis order. At least one is required. On parallel coordinates and tables, an entry can also be
+     * a group of columns, such as `{ startsWith: 'share_' }`.
      * @minItems 1
      */
-    axis: string[],
+    axis: Axis,
     /**
      * Column whose values color the marks: a scatter plot's points, a bar chart's bars, and the lines of parallel
      * coordinates, which a click on an axis's title colors by that axis instead on a plot with `events`. When every
@@ -1563,7 +1702,8 @@ export interface PlotBase {
      * `@transform`, is titled `value`. The groups of a density chart have no axis: give the titles of its numbers and of
      * their density, or one for each column of `axis`. A run refuses more titles than `axis` has columns, two titles
      * alike, and, on a table, a title that a column without one keeps, since both headers would then sort by one column.
-     * Read by the Autark adapter; the deck.gl adapter ignores it.
+     * It also refuses titles beside a group of columns in `axis`, which titles its own. Read by the Autark adapter; the
+     * deck.gl adapter ignores it.
      * @uniqueItems true
      */
     axisLabels?: string[],
@@ -1657,14 +1797,14 @@ export interface LinePlotSpec extends PlotBase {
     transform: PlotTransformSpec<'reduce-series' | 'binning-events'>;
 }
 
-/** Parallel coordinates over the plotted columns. */
-export interface ParallelCoordinatesPlotSpec extends PlotBase {
+/** Parallel coordinates over the plotted columns, each entry of `axis` a column or a group of columns. */
+export interface ParallelCoordinatesPlotSpec extends PlotBase<Array<string | AxisGroup>> {
     mark: 'parallel-coordinates';
     transform?: PlotTransformSpec;
 }
 
-/** A table. A transform, when given, must be `sort`. */
-export interface TablePlotSpec extends PlotBase {
+/** A table, each entry of `axis` a column or a group of columns. A transform, when given, must be `sort`. */
+export interface TablePlotSpec extends PlotBase<Array<string | TableColumnGroup>> {
     /** D3 number formats keyed by column name. */
     columnFormats?: Record<string, TickFormat>;
     mark: 'table';
@@ -1847,7 +1987,7 @@ type GpgpuComputeBase = {
 }
 
 /**
- * Where a GPGPU or clusters pass writes its result. A render or windows pass declares its own `outputTableName`,
+ * Where a GPGPU or clusters pass writes its result. A render, impact or windows pass declares its own `outputTableName`,
  * `layerType` and `writeBack`.
  */
 type ComputeOutput = {
@@ -1907,8 +2047,120 @@ export type RenderLayerSpec = {
     dataRef: string,
     /** How the layer is drawn into the frames. A render pass draws no points. */
     type: 'surface' | 'parks' | 'water' | 'roads' | 'buildings' | 'polygons' | 'polylines',
-    /** Property that holds the object's id, for `aggregation.type` `objects`. */
+    /**
+     * Property that holds the object's id, for `aggregation.type` `objects`. Rows that share an id, such as the pieces of
+     * a building, count as one object. Ids are compared as text.
+     */
     objectIdProperty?: string,
+    /**
+     * Column that holds the class each row counts under, such as the use of a building, when `aggregation.by` is `class`.
+     * A name is a dot path, and a class is text. Without it, the layer counts as one class, its `id`.
+     * @minLength 1
+     */
+    classProperty?: string,
+}
+
+/**
+ * The way each row of a render pass's viewpoints looks, by the row's columns: `bearing`, with a `pitch` or level, or
+ * `vector`. With `turns`, each row looks several times.
+ * @if { "required": ["bearing"] }
+ * @then { "not": { "required": ["vector"] } }
+ * @else { "required": ["vector"], "not": { "required": ["pitch"] } }
+ * @propertyNames {"enum": ["bearing", "pitch", "vector", "turns"]}
+ */
+export interface ViewDirection extends DirectionColumns {
+    /**
+     * The looks of each row: angles in degrees, clockwise around the vertical from the row's own direction, such as
+     * `[-30, 0, 30]`. Its metrics are the mean of its looks. Defaults to `[0]`, one look its own way.
+     * @minItems 1
+     */
+    turns?: number[],
+}
+
+/**
+ * Where the frames of a pass are rendered from: the features of a table, and the directions each one looks in. With
+ * `direction`, each looks its own way, and `sampling` and the `building-windows` strategy have no place beside it.
+ * @if { "required": ["direction"] }
+ * @then { "not": { "anyOf": [{ "required": ["sampling"] }, { "required": ["strategy"], "properties": { "strategy": { "type": "object", "properties": { "type": { "const": "building-windows" } } } } }] } }
+ */
+export type RenderViewpointsSpec = {
+    /** Name of the table whose features are the viewpoints. */
+    dataRef: string,
+    /**
+     * Where the viewpoints are: each feature's centroid (the default), looking in the directions `sampling` or
+     * `direction` sets, or `building-windows`: windows along each building's facades, each looking out from the facade
+     * and 30 degrees to either side. The result then holds one point per window instead of the table's features.
+     */
+    strategy?: { type: 'centroid' } | {
+        type: 'building-windows',
+        /** Rows of windows on each facade, spread evenly up the building's height. */
+        floors: number,
+    },
+    /** The directions each viewpoint looks in, around the horizon. Read with the `centroid` strategy only. */
+    sampling?: {
+        /** Directions sampled around each viewpoint, evenly spaced. Defaults to 1. */
+        directions?: number,
+        /**
+         * Angle of the first direction, in degrees counterclockwise from east (0 looks east, 90 north); the others
+         * follow every 360 / `directions` degrees. Defaults to 0.
+         */
+        azimuthOffsetDeg?: number,
+        /**
+         * Angle of every direction above the horizontal, in degrees: up when positive, down when negative.
+         * Defaults to 0.
+         */
+        pitchDeg?: number,
+    },
+    /**
+     * The way each viewpoint looks, by its own columns, in place of `sampling`, such as the `normal` of a windows table.
+     * The eye is the feature's point, as high as its third coordinate says, or on the ground, at z = 0, without one. The
+     * viewpoints and the layers are read whole: of a GeoJSON source every row, and of any other source the rows autk-db
+     * kept. A run refuses a row whose columns hold no direction, and a workspace in degrees or in feet, since heights are
+     * in meters. With the autk-compute of Autark 5.0.0, which has no such looks, it refuses the key.
+     */
+    direction?: ViewDirection,
+}
+
+/**
+ * What each feature of a pass's result receives: `classes`, the share of its frames' pixels each class covers, from 0 to
+ * 1; `objects`, for each object seen, the share of its frames that show it.
+ */
+export type RenderAggregationSpec =
+    | {
+        type: 'classes',
+        /**
+         * What a pixel counts under: `type`, the type of the layer it shows, the default, or `class`, the class of its
+         * row, by the layer's `classProperty`, or the layer's `id` without one. Layers that share a class add up. A pass
+         * that sets it reads its rows whole, and needs a workspace in meters, as one with a `direction` does. A run refuses
+         * a row without a class, and more than 254 classes. With the autk-compute of Autark 5.0.0, which counts by type
+         * alone, it refuses `class`.
+         */
+        by?: 'type' | 'class',
+        /** Also count the pixels where no layer is drawn, such as the sky, as one more class. */
+        includeBackground?: boolean,
+        /** Name of that class. Defaults to `background`, and it must not be the type of a rendered layer, or a class. */
+        backgroundLayerType?: string,
+    }
+    | {
+        type: 'objects',
+        /** Not here: a pass counts each object by its id. */
+        by?: undefined,
+    }
+
+/**
+ * The lens of the frames each viewpoint renders. Unlike a map's `camera`, which sets where a map view looks from, it sets
+ * no position or direction: `viewpoints` does.
+ */
+export type RenderCameraSpec = {
+    /** Field of view of each square frame, in degrees. Defaults to 90. */
+    fov?: number,
+    /** How near and how far from the viewpoint the frames show the layers, in workspace units. */
+    clip?: {
+        /** Nearest distance drawn. Defaults to 1. */
+        near?: number,
+        /** Farthest distance drawn. Defaults to 5000. */
+        far?: number,
+    },
 }
 
 /**
@@ -1916,6 +2168,8 @@ export type RenderLayerSpec = {
  * and counts what each frame shows (a visibility or sky-view metric). The result, the viewpoints table's features
  * (one point per window with the `building-windows` strategy) with the metrics in `feature.properties.compute.render`,
  * is stored as the table `outputTableName`. Read by the Autark adapter only.
+ * @if { "type": "object" }
+ * @then { "allOf": [{ "if": { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }, "then": { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } } }, { "not": { "anyOf": [{ "required": ["limit"] }, { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["afterRef"] } } } }] } }] }
  */
 export type RenderComputeSpec = {
     /** Selects a render pass. */
@@ -1942,65 +2196,143 @@ export type RenderComputeSpec = {
      */
     layers: RenderLayerSpec[],
     /** Where the frames are rendered from: the features of a table, and the directions each one looks in. */
-    viewpoints: {
-        /** Name of the table whose features are the viewpoints. */
-        dataRef: string,
-        /**
-         * Where the viewpoints are: each feature's centroid (the default), looking in the directions `sampling` sets,
-         * or `building-windows`: windows along each building's facades, each looking out from the facade and 30
-         * degrees to either side. The result then holds one point per window instead of the table's features.
-         */
-        strategy?: { type: 'centroid' } | {
-            type: 'building-windows',
-            /** Rows of windows on each facade, spread evenly up the building's height. */
-            floors: number,
-        },
-        /** The directions each viewpoint looks in, around the horizon. Read with the `centroid` strategy only. */
-        sampling?: {
-            /** Directions sampled around each viewpoint, evenly spaced. Defaults to 1. */
-            directions?: number,
-            /**
-             * Angle of the first direction, in degrees counterclockwise from east (0 looks east, 90 north); the others
-             * follow every 360 / `directions` degrees. Defaults to 0.
-             */
-            azimuthOffsetDeg?: number,
-            /**
-             * Angle of every direction above the horizontal, in degrees: up when positive, down when negative.
-             * Defaults to 0.
-             */
-            pitchDeg?: number,
-        },
-    },
-    /**
-     * What each feature of the result receives: `classes`, the share of its frames' pixels each layer type covers,
-     * from 0 to 1; `objects`, for each object seen, the share of its frames that show it.
-     */
-    aggregation:
-        | {
-            type: 'classes',
-            /** Also count the pixels where no layer is drawn, such as the sky, as one more class. */
-            includeBackground?: boolean,
-            /** Name of that class. Defaults to `background`, and it must not be the type of a rendered layer. */
-            backgroundLayerType?: string,
-        }
-        | { type: 'objects' },
-    /**
-     * The lens of the frames each viewpoint renders. Unlike a map's `camera`, which sets where a map view looks from,
-     * it sets no position or direction: `viewpoints` does.
-     */
-    camera?: {
-        /** Field of view of each square frame, in degrees. Defaults to 90. */
-        fov?: number,
-        /** How near and how far from the viewpoint the frames show the layers, in workspace units. */
-        clip?: {
-            /** Nearest distance drawn. Defaults to 1. */
-            near?: number,
-            /** Farthest distance drawn. Defaults to 5000. */
-            far?: number,
-        },
-    },
+    viewpoints: RenderViewpointsSpec,
+    /** What each feature of the result receives: the share of its frames each class covers, or the objects they show. */
+    aggregation: RenderAggregationSpec,
+    /** The lens of the frames each viewpoint renders. */
+    camera?: RenderCameraSpec,
     /**
      * Frame size in pixels.
+     * @minimum 8
+     * @multipleOf 8
+     */
+    tileSize?: number,
+}
+
+/**
+ * A layer of the two cities an impact pass compares. Without `afterRef` it stands in both, as a hill does.
+ * @if { "properties": { "dataRef": { "type": "null" } } }
+ * @then { "required": ["afterRef"], "not": { "properties": { "afterRef": { "type": "null" } } } }
+ * @propertyNames {"enum": ["id", "dataRef", "afterRef", "type", "objectIdProperty", "classProperty"]}
+ */
+export type ImpactLayerSpec = {
+    /**
+     * Name given to the layer in the pass. Letters, digits and underscores, not starting with a digit.
+     * @pattern ^[A-Za-z_][A-Za-z0-9_]*$
+     */
+    id: string,
+    /**
+     * Name of the layer's table in the first city, or `null` when the layer stands in the second alone.
+     * @minLength 1
+     */
+    dataRef: string | null,
+    /**
+     * Name of the table that takes its place in the second city, or `null` when nothing does. Without it, the layer is the
+     * same in both.
+     * @minLength 1
+     */
+    afterRef?: string | null,
+    /** How the layer is drawn into the frames. An impact pass draws no points. */
+    type: RenderLayerSpec['type'],
+    /**
+     * Property that holds the id of each row's building, by which it is found in the other city, whatever the order of
+     * their tables. Rows that share an id are the pieces of one building. Ids are compared as text. A count of `objects`
+     * gives a row for each building of the layers that have it, and needs one. A run refuses a row without an id.
+     * @minLength 1
+     */
+    objectIdProperty?: string,
+    /**
+     * Column that holds the class each row counts under, when `aggregation.by` is `class`, as in a render pass.
+     * @minLength 1
+     */
+    classProperty?: string,
+}
+
+/**
+ * How far a measure of an impact pass has to change to be a `loss` or a `gain`, in percentage points; a change no larger
+ * is `same`. A count of classes takes `classes`, and one of objects `looks` and `pixels`.
+ * @propertyNames {"enum": ["classes", "looks", "pixels"]}
+ */
+export type ImpactLimitSpec = {
+    /**
+     * For the share of a viewpoint's pixels each class covers. Defaults to 1.
+     * @minimum 0
+     */
+    classes?: number,
+    /**
+     * For the share of all looks that show a building. Defaults to 1.
+     * @minimum 0
+     */
+    looks?: number,
+    /**
+     * For a building's share of the pixels of all looks. Defaults to 0.001, so that the few pixels at an edge, which the
+     * graphics card decides, change nothing.
+     * @minimum 0
+     */
+    pixels?: number,
+}
+
+/**
+ * What changes in view from one city to another, such as when a tower is built: the pass renders both from the same
+ * looks, as a render pass does, and compares what they show. Its result is stored as the table `outputTableName`, whose
+ * rows hold four columns for each measure under `compute`: `before_<measure>` and `after_<measure>`, from 0 to 1,
+ * `change_<measure>`, in percentage points, and `result_<measure>`, which is `loss`, `gain` or `same`.
+ *
+ * Counting `classes`, the result has the viewpoints' rows, and a measure for each class of either city. Counting
+ * `objects`, it has a row for each building, those of the first city and then those of the second alone, and two
+ * measures: `looks`, the share of all looks that show it, and `pixels`, its share of all their pixels. `stands` then says
+ * whether it stands in `both`, `before` or `after`, and `layer` names its layer. A row has the shape and the columns of the
+ * second city, or of the first for a building that is gone, with each piece's own height in `parts`.
+ *
+ * Its tables are read whole: of a GeoJSON source every row, and of any other source the rows autk-db kept. Its workspace is in
+ * meters, as heights are: a run refuses one in degrees or in feet. Read by the Autark adapter only.
+ * @if { "type": "object" }
+ * @then { "allOf": [{ "if": { "properties": { "aggregation": { "not": { "type": "object", "required": ["by"], "properties": { "by": { "const": "class" } } } } } }, "then": { "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["classProperty"] } } } } } }, { "if": { "properties": { "aggregation": { "type": "object", "properties": { "type": { "const": "objects" } } } } }, "then": { "not": { "anyOf": [{ "not": { "properties": { "layers": { "type": "array", "contains": { "type": "object", "required": ["objectIdProperty"] } } } } }, { "required": ["limit"], "properties": { "limit": { "type": "object", "required": ["classes"] } } }] } }, "else": { "not": { "required": ["limit"], "properties": { "limit": { "type": "object", "anyOf": [{ "required": ["looks"] }, { "required": ["pixels"] }] } } } } }, { "not": { "properties": { "viewpoints": { "type": "object", "required": ["sampling", "strategy"], "properties": { "strategy": { "type": "object", "properties": { "type": { "const": "building-windows" } } } } } } } }, { "not": { "properties": { "aggregation": { "type": "object", "required": ["backgroundLayerType"], "not": { "required": ["includeBackground"], "properties": { "includeBackground": { "const": true } } } } } } }, { "not": { "anyOf": [{ "properties": { "viewpoints": { "type": "object", "not": { "propertyNames": { "enum": ["dataRef", "strategy", "sampling", "direction"] } } } } }, { "properties": { "aggregation": { "type": "object", "not": { "propertyNames": { "enum": ["type", "by", "includeBackground", "backgroundLayerType"] } } } } }, { "required": ["camera"], "properties": { "camera": { "type": "object", "not": { "propertyNames": { "enum": ["fov", "clip"] } } } } }] } }] }
+ * @propertyNames {"enum": ["type", "workspace", "outputTableName", "layerType", "writeBack", "layers", "viewpoints", "aggregation", "limit", "camera", "tileSize"]}
+ */
+export type ImpactComputeSpec = {
+    /** Selects an impact pass. */
+    type: 'impact',
+    /** Workspace of the tables the pass reads and writes. */
+    workspace?: WorkspaceName,
+    /**
+     * Name of the table that receives the result. Later passes, maps and plots read it by this name.
+     * @minLength 1
+     */
+    outputTableName: string,
+    /**
+     * How the map draws the new table. Defaults, for `classes`, to the type of the viewpoints table, or to `points` with the
+     * `building-windows` strategy; for `objects`, to the type of the first layer with an `objectIdProperty`.
+     */
+    layerType?: LayerType,
+    /**
+     * Also keep the result in autk-db as the table `outputTableName`, in the pass's workspace, so the sources that run
+     * after compute (`after: 'compute'`) read it there, as a render pass's.
+     */
+    writeBack?: boolean,
+    /**
+     * The layers of the two cities. One at least has an `afterRef`, or the cities are the same.
+     * @minItems 1
+     * @contains { "type": "object", "required": ["afterRef"] }
+     */
+    layers: ImpactLayerSpec[],
+    /**
+     * Where both cities are seen from. A building that changes is best left out of a table of windows that look out. A run
+     * refuses a row without a place, such as an empty point.
+     */
+    viewpoints: RenderViewpointsSpec,
+    /**
+     * What is measured: `classes`, the share of each viewpoint's pixels each class covers, or `objects`, each building over
+     * the looks of all viewpoints, which count alike. With the autk-compute of Autark 5.0.0, which counts no building's
+     * pixels, a run refuses `objects`.
+     */
+    aggregation: RenderAggregationSpec,
+    /** How far a measure has to change to be a loss or a gain. */
+    limit?: ImpactLimitSpec,
+    /** The lens of the frames. */
+    camera?: RenderCameraSpec,
+    /**
+     * Frame size in pixels. Defaults to 64.
      * @minimum 8
      * @multipleOf 8
      */
@@ -2011,7 +2343,11 @@ export type RenderComputeSpec = {
  * Buildings' windows as a table of their own: one point a window, placed along each building's facades as a render
  * pass's `building-windows` viewpoints are, at the middle of the window. Each point is a feature whose id is the
  * window's, with `properties` that name its building (`sourceFeatureIndex`, the building's row in `dataRef`), its
- * facade, its floor (`floorIndex`, from 0 at the bottom) and its size. Runs on the CPU. Read by the Autark adapter only.
+ * facade, its floor (`floorIndex`, from 0 at the bottom) and its size. It takes `floors` or `rowHeight`, one of the two.
+ * Runs on the CPU. Read by the Autark adapter only.
+ * @if { "required": ["floors"] }
+ * @then { "not": { "required": ["rowHeight"] } }
+ * @else { "required": ["rowHeight"] }
  */
 export type WindowsComputeSpec = {
     /** Selects a windows pass. */
@@ -2021,7 +2357,27 @@ export type WindowsComputeSpec = {
     /** Name of the buildings table whose windows the pass places. */
     dataRef: string,
     /** Rows of windows on each facade, spread evenly up the building's height. */
-    floors: number,
+    floors?: number,
+    /**
+     * Height of a row of windows, in meters, in place of `floors`, so a tall building has more rows than a low one. Each
+     * facade is cut into equal rows: the whole number nearest to its height divided by `rowHeight`, at least one. With
+     * 3.5, a facade 10 m tall has 3 rows of 3.33 m.
+     * @exclusiveMinimum 0
+     */
+    rowHeight?: number,
+    /**
+     * Column to write that gives each window a number of its own, from 0 in the table's order. Without it, the windows
+     * have no such column.
+     * @minLength 1
+     */
+    indexColumnName?: string,
+    /**
+     * Columns of the buildings that each window carries, such as the column of their ids, by which a map hides the
+     * buildings its windows stand for (a layer's `replaces`) and a plot adds the windows up by building. A name is a dot
+     * path, and a window of a building without a value there holds `null`. A run refuses a column that no building has,
+     * and one that a window has of its own, such as `height`.
+     */
+    columns?: string[],
     /** Name of the table that receives the windows. Later passes, maps and plots read it by this name. */
     outputTableName: string,
     /** How the map draws the new table. Defaults to `points`. */
@@ -2054,10 +2410,10 @@ export type ClustersComputeSpec = ComputeOutput & {
 
 /**
  * One entry of `compute`: a {@link GpgpuComputeSpec} without a `type` or with `type: 'gpgpu'`, a {@link RenderComputeSpec}
- * with `type: 'render'`, a {@link WindowsComputeSpec} with `type: 'windows'`, or a {@link ClustersComputeSpec} with
- * `type: 'clusters'`.
+ * with `type: 'render'`, an {@link ImpactComputeSpec} with `type: 'impact'`, a {@link WindowsComputeSpec} with
+ * `type: 'windows'`, or a {@link ClustersComputeSpec} with `type: 'clusters'`.
  */
-export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | WindowsComputeSpec | ClustersComputeSpec
+export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | ImpactComputeSpec | WindowsComputeSpec | ClustersComputeSpec
 
 /**
  * How the maps and plots of a specification are arranged on the page.

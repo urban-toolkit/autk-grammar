@@ -1,12 +1,20 @@
-import { ClustersComputeSpec, ComputeAdapter, ComputeSpec, GpgpuComputeSpec, RenderComputeSpec, WindowsComputeSpec } from '@urban-toolkit/the-urban-grammar';
+import { ClustersComputeSpec, ComputeAdapter, ComputeSpec, GpgpuComputeSpec, ImpactComputeSpec, RenderComputeSpec, WindowsComputeSpec } from '@urban-toolkit/the-urban-grammar';
 import type { LayerType, RenderLayerSpec, WorkspaceName } from '@urban-toolkit/the-urban-grammar';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { AutkComputeEngine } from '@urban-toolkit/autk-compute';
 import { FeatureCollection } from 'geojson';
 import { ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { computeLayerNames, runCompute } from '../compute-params';
-import { clustersTable, windowsTable } from '../compute-tables';
+import { clustersTable, hasShape, windowKeysRefusal, windowsByRowHeight, windowsTable, withWindowColumns } from '../compute-tables';
+import { givenShapes } from '../given-rows';
+import { comparingKeyRefusal, impactNeeds, impactOf, impactRefusal, impactType } from '../impact';
+import { withObjectsJoined } from '../joined-objects';
+import { backgroundOf, classesOf, cutByClass } from '../render-layers';
+import type { PassLayer } from '../render-layers';
+import { abilitiesNeeded, abilityRefusal, eyesOf, partsRefusal, passKeysRefusal, placesIn, viewpointsOf } from '../render-looks';
+import type { PassParams, RenderRunner } from '../render-looks';
 import { enterWorkspace, inWorkspaceCrs, tableKey, layerOf } from '../workspace';
+import { unitRefusal } from '../workspace-unit';
 import { writeBack } from '../write-back';
 import { rowKeys } from '../rows';
 
@@ -16,8 +24,17 @@ import { rowKeys } from '../rows';
  */
 const RENDER_LAYER_TYPES: ReadonlyArray<RenderLayerSpec['type']> = ['surface', 'parks', 'water', 'roads', 'buildings', 'polygons', 'polylines'];
 
+/** Why `pass` refuses its layers, one of a type it cannot draw, or `undefined` when it draws them all. */
+function typeRefusal(layers: ReadonlyArray<{ id: string; type: string }>, pass: string): string | undefined {
+    const layer = layers.find(({ type }) => !(RENDER_LAYER_TYPES as readonly string[]).includes(type));
+    return layer && `layer "${layer.id}" has the type "${layer.type}", which ${pass} cannot draw. A layer's type is one of ${RENDER_LAYER_TYPES.join(', ')}.`;
+}
+
 /** The `type` of each kind of compute pass; a pass without one is a GPGPU pass. */
-const COMPUTE_TYPES: ReadonlyArray<NonNullable<ComputeSpec['type']>> = ['gpgpu', 'render', 'windows', 'clusters'];
+const COMPUTE_TYPES: ReadonlyArray<NonNullable<ComputeSpec['type']>> = ['gpgpu', 'render', 'impact', 'windows', 'clusters'];
+
+/** Runs a render pass on the installed autk-compute, one function for all of them, so what it can do is asked once a page. */
+const renderPass: RenderRunner = (params) => new AutkComputeEngine().renderPipeline(params);
 
 /** The type of the table `name`, which the database knows or an earlier pass wrote. */
 function layerTypeOf(db: AutkDb, name: string, workspace: string | undefined, types?: ComputeLayerTypes): LayerType | undefined {
@@ -40,16 +57,17 @@ function sourceRowsKept(kept: FeatureCollection, source: FeatureCollection | und
 
 /**
  * The compute adapter `AutkGrammar` runs. Its `resolveCompute(db, pass)` runs one entry of a spec's `compute`, in the
- * pass's workspace, which it leaves current: a GPGPU pass or a render pass on autk-compute, or a windows or clusters
+ * pass's workspace, which it leaves current: a GPGPU, render or impact pass on autk-compute, or a windows or clusters
  * pass on the CPU through autk-core. It does nothing without a database.
  *
- * A host calls it to run compute passes exactly as the grammar does. GPGPU and render passes need WebGPU. Results are
+ * A host calls it to run compute passes exactly as the grammar does. GPGPU, render and impact passes need WebGPU. Results are
  * kept in the caches, and in autk-db too for a pass with `writeBack`: `cache` receives each pass's result under
  * {@link tableKey} of its `outputTableName`, or of the table it computed over, and a later pass reads a table from it
  * first. `types` receives the layer type of each
  * table a pass wrote under its own `outputTableName`, which a map needs to draw it. `sources` is the cache the data
  * adapter fills: a pass reads a `fromFeature` table from it next, the features autk-db kept of it, when a GeoJSON source
- * put the table there with its coordinates in the workspace's CRS.
+ * put the table there with its coordinates in the workspace's CRS, and an impact pass, or a render pass with a `direction`
+ * or a count `by`, reads its layers and its viewpoints from it, every row the source gave.
  */
 export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerTypes, sources?: GeoJsonCache): ComputeAdapter {
 
@@ -75,48 +93,92 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
         if (spec.outputTableName && type) types?.set(tableKey(spec.workspace, name), type);
     }
 
+    /** Every row the source of a table gave, whole, for a pass that looks each row's own way, counts by class or compares two cities. */
+    const readWhole = (db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> => givenShapes(db, name, workspace, { computed: cache, sources });
+
+    /** The rows of such a pass's layer: those of {@link readWhole} that have a shape, since autk-core stops at one without, or at an empty polygon. */
+    async function readLayer(db: AutkDb, name: string, workspace?: string): Promise<FeatureCollection> {
+        const table = await readWhole(db, name, workspace);
+        return { ...table, features: table.features.filter((row) => hasShape(row.geometry)) };
+    }
+
+    /** Why such a pass, which looks from the rows of `views`, is refused in its workspace, one that is not in meters. Without a place among them, it is refused for that. */
+    async function workspaceRefusal(db: AutkDb, views: FeatureCollection): Promise<string | undefined> {
+        const [place] = placesIn(views);
+        return place && await unitRefusal(db, [place.origin[0], place.origin[1]]);
+    }
+
     async function resolveRender(db: AutkDb, spec: RenderComputeSpec): Promise<void> {
-        for (const layer of spec.layers) {
-            if (!(RENDER_LAYER_TYPES as readonly string[]).includes(layer.type))
-                throw new Error(`Render pass "${spec.outputTableName}": layer "${layer.id}" has the type "${layer.type}", which a render pass cannot draw. A layer's type is one of ${RENDER_LAYER_TYPES.join(', ')}.`);
+        const refuse = (message: string) => new Error(`Render pass "${spec.outputTableName}": ${message}`);
+        const refused = partsRefusal(spec) ?? typeRefusal(spec.layers, 'a render pass') ?? comparingKeyRefusal(spec) ?? passKeysRefusal(spec) ?? await abilityRefusal(renderPass, abilitiesNeeded(spec));
+        if (refused) throw refuse(refused);
+
+        const { viewpoints, aggregation, camera, tileSize } = spec;
+        const byClass = aggregation.type === 'classes' && aggregation.by === 'class';
+        // Without either key, a pass reads its tables as a map draws them, cut to the first one, as it did before it had them.
+        const whole = viewpoints.direction !== undefined || aggregation.by !== undefined;
+        const layers = await Promise.all(spec.layers.map(async (layer) => ({ layer, dataRef: layer.dataRef, collection: await (whole ? readLayer : read)(db, layer.dataRef, spec.workspace) })));
+        const views = await (whole ? readWhole : read)(db, viewpoints.dataRef, spec.workspace);
+        const unit = whole ? await workspaceRefusal(db, views) : undefined;
+        if (unit) throw refuse(unit);
+        // autk-compute counts one row for an id and stops at the second, so the rows of an object are joined.
+        const wholeLayer = ({ layer: { id, type, objectIdProperty }, collection }: PassLayer) =>
+            ({ id, type, objectIdProperty, collection: aggregation.type === 'objects' && objectIdProperty !== undefined ? withObjectsJoined(collection, objectIdProperty, type) : collection });
+        let params: PassParams;
+        try {
+            // autk-compute gives a row without a place 0 of every class, the sky among them.
+            if (whole) eyesOf(views, viewpoints.dataRef);
+            params = {
+                layers: byClass ? layers.flatMap(cutByClass) : layers.map(wholeLayer),
+                viewpoints: viewpointsOf(viewpoints, views), aggregation, camera, tileSize,
+            };
+            if (byClass) classesOf(params.layers, backgroundOf(aggregation));
+        } catch (error) {
+            throw refuse(error instanceof Error ? error.message : String(error));
         }
-
-        const layers = await Promise.all(spec.layers.map(async (layer) => ({
-            id: layer.id,
-            collection: await read(db, layer.dataRef, spec.workspace),
-            type: layer.type,
-            objectIdProperty: layer.objectIdProperty,
-        })));
-
-        const result = await new AutkComputeEngine().renderPipeline({
-            layers,
-            viewpoints: {
-                collection: await read(db, spec.viewpoints.dataRef, spec.workspace),
-                strategy: spec.viewpoints.strategy,
-                sampling: spec.viewpoints.sampling,
-            },
-            aggregation: spec.aggregation,
-            camera: spec.camera,
-            tileSize: spec.tileSize,
-        });
+        const result = await renderPass(params);
 
         // With `building-windows` the result holds one point per window, not the viewpoints' features.
         await store(db, result, spec.viewpoints.dataRef, `Render pass "${spec.outputTableName}"`, spec,
             spec.viewpoints.strategy?.type === 'building-windows' ? 'points' : undefined);
     }
 
+    async function resolveImpact(db: AutkDb, spec: ImpactComputeSpec): Promise<void> {
+        const label = `Impact pass "${spec.outputTableName}"`;
+        const refused = impactRefusal(spec) ?? typeRefusal(spec.layers, 'an impact pass') ?? await abilityRefusal(renderPass, impactNeeds(spec));
+        if (refused) throw new Error(`${label}: ${refused}`);
+        const readViews = async (dataRef: string) => {
+            const views = await readWhole(db, dataRef, spec.workspace);
+            const unit = await workspaceRefusal(db, views);
+            if (unit) throw new Error(unit);
+            return views;
+        };
+        let result: FeatureCollection;
+        try {
+            result = await impactOf(spec, { layer: (dataRef) => readLayer(db, dataRef, spec.workspace), views: readViews, render: renderPass });
+        } catch (error) {
+            throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        await store(db, result, spec.viewpoints.dataRef, label, spec, impactType(spec));
+    }
+
     async function resolveWindows(db: AutkDb, spec: WindowsComputeSpec): Promise<void> {
         const refuse = (message: string) => new Error(`Windows pass "${spec.outputTableName}": ${message}`);
-        if (typeof spec.floors !== 'number' || !Number.isFinite(spec.floors))
-            throw refuse(`floors must be a number of rows of windows, not ${JSON.stringify(spec.floors)}.`);
+        const refused = windowKeysRefusal(spec);
+        if (refused) throw refuse(refused);
         // The buildings are read as a render pass reads its viewpoints, so the windows are those its building-windows
         // strategy renders from.
         const buildings = await read(db, spec.dataRef, spec.workspace);
         let windows: FeatureCollection;
         try {
-            windows = windowsTable(buildings, spec.floors);
+            windows = spec.rowHeight === undefined ? windowsTable(buildings, spec.floors!) : windowsByRowHeight(buildings, spec.rowHeight);
         } catch (error) {
             throw refuse(`autk-core places no windows on "${spec.dataRef}": ${error instanceof Error ? error.message : String(error)}`);
+        }
+        try {
+            windows = withWindowColumns(windows, buildings, spec);
+        } catch (error) {
+            throw refuse(error instanceof Error ? error.message : String(error));
         }
         await store(db, windows, spec.dataRef, `Windows pass "${spec.outputTableName}"`, spec, 'points');
     }
@@ -167,6 +229,7 @@ export function createComputeAdapter(cache?: ComputeCache, types?: ComputeLayerT
             if (!context) return;
             await enterWorkspace(context, spec.workspace);
             if (spec.type === 'render') await resolveRender(context, spec);
+            else if (spec.type === 'impact') await resolveImpact(context, spec);
             else if (spec.type === 'windows') await resolveWindows(context, spec);
             else if (spec.type === 'clusters') await resolveClusters(context, spec);
             else await resolveGpgpu(context, spec);

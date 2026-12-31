@@ -2,11 +2,14 @@ import { test, expect, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
     BasemapSpec, CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec,
-    HeatmapSourceSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
-import { exampleTiles, layerById, mapLayers, openTestPage, pickMiddle, runListening, runSpec, serveTiles, tileAt, tileOf } from './test-page';
+import {
+    at, block, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec, scene,
+    serveTiles, tileAt, tileOf, type SceneRow,
+} from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
 
@@ -3319,6 +3322,192 @@ test('runs a render compute pass into a new table', async ({ page }) => {
     expect((await page.evaluate(() => window.mapLayers('map0'))).map((layer) => [layer.id, layer.type])).toEqual([['box_surface', 'surface'], ['visibility', 'buildings']]);
 });
 
+test('renders from a viewpoint at its own height, which autk-db keeps, from a source in meters or in degrees', async ({ page }) => {
+    // Two walls 150 m tall and 500 m long, 100 m apart, and an eye midway that looks straight up through a lens of 90
+    // degrees. On the ground a wall 50 m away and 150 m tall hides all but 50 of every 150 m across the view, about a third
+    // of the frame. At 50 m up, the walls rise 100 m above the eye and hide half of it.
+    const walls = scene('walls', [[block(-90, -50, -250, 250), { height: 150 }], [block(50, 90, -250, 250), { height: 150 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 0)], [eye(0, 0, 50)]]);
+    // The same two eyes in degrees, which autk-db transforms as it loads them.
+    const inDegrees: CustomDataSourceSpec = {
+        type: 'geojson', outputTableName: 'eyes_in_degrees',
+        geojsonObject: { type: 'FeatureCollection', features: [0, 50].map((z) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [-74.0134515834214, 40.712764850600436, z] } })) },
+    };
+    const skyFrom = (dataRef: string): ComputeSpec => ({
+        type: 'render', outputTableName: `sky_${dataRef}`, layers: [{ id: 'walls', dataRef: 'walls', type: 'buildings' }],
+        viewpoints: { dataRef, sampling: { pitchDeg: 90 } }, aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' },
+    });
+    await runSpec(page, { workspaces: inMeters, data: [ground, walls, eyes, inDegrees], compute: [skyFrom('eyes'), skyFrom('eyes_in_degrees')] });
+    for (const table of ['eyes', 'eyes_in_degrees']) {
+        const heights = await page.evaluate(async (name) =>
+            (await window.grammar.data[name]).features.map((feature) => (feature.geometry as { coordinates: number[] }).coordinates[2]), table);
+        expect(heights, `the heights of ${table} in autk-db`).toEqual([0, 50]);
+        expect(await valuesOf(page, `sky_${table}`, 2, 'compute.render.classes.sky'), table).toEqual([0.34375, 0.5]);
+    }
+});
+
+test('looks the way of each row and counts by class, or refuses both when the installed autk-compute can do neither', async ({ page }) => {
+    // A tower to the north of the eye and one to the east, and a row for each way. Autark 5.0.0's autk-compute knows neither
+    // key and would have both rows look east and count both towers as buildings, without a word. One that can do both, as
+    // that of tests/vendor (see impact.spec.ts), sees one tower from each row.
+    const towers = scene('towers', [[block(-20, 20, 40, 50), { height: 90, name: 'north' }], [block(40, 50, -20, 20), { height: 90, name: 'east' }]], 'buildings');
+    const views = scene('views', [[eye(0, 0, 45), { bearing: 0 }], [eye(0, 0, 45), { bearing: 90 }]]);
+    const attempt = async (pass: Partial<ComputeSpec>): Promise<Array<Record<string, number>> | string> => {
+        const layers = [{ id: 'towers', dataRef: 'towers', type: 'buildings' }];
+        try {
+            await runSpec(page, { workspaces: inMeters, data: [ground, towers, views], compute: [{ type: 'render', outputTableName: 'seen', layers, viewpoints: { dataRef: 'views' }, aggregation: { type: 'classes' }, ...pass } as ComputeSpec] });
+        } catch (error) {
+            return (error as Error).message;
+        }
+        return await valuesOf(page, 'seen', 2, 'compute.render.classes') as Array<Record<string, number>>;
+    };
+    // Each tower covers 32 of the 64 columns and all rows of its own look.
+    const own = await attempt({ viewpoints: { dataRef: 'views', direction: { bearing: 'bearing' } } } as Partial<ComputeSpec>);
+    if (typeof own === 'string') expect(own).toContain('Render pass "seen": the installed autk-compute cannot look its own way from each row. Take viewpoints.direction out, or install an Autark release that can.');
+    else expect(own).toEqual([{ buildings: 0.5 }, { buildings: 0.5 }]);
+    const byName = await attempt({ layers: [{ id: 'towers', dataRef: 'towers', type: 'buildings', classProperty: 'name' }], aggregation: { type: 'classes', by: 'class' } } as Partial<ComputeSpec>);
+    if (typeof byName === 'string') expect(byName).toContain('Render pass "seen": the installed autk-compute cannot count by class. Take aggregation.by and each classProperty out, or install an Autark release that can.');
+    else expect(byName).toEqual([{ north: 0, east: 0.5 }, { north: 0, east: 0.5 }]);
+    // Refused by every autk-compute, before it is asked.
+    expect(await attempt({ viewpoints: { dataRef: 'views', direction: { bearing: 'bearing' }, sampling: { directions: 4 } } } as Partial<ComputeSpec>))
+        .toContain('Render pass "seen": viewpoints.direction gives each row its own looks: take out viewpoints.sampling.');
+    // So is a pass that a host hands over without its viewpoints.
+    expect(await attempt({ viewpoints: undefined } as unknown as Partial<ComputeSpec>)).toContain('Render pass "seen": viewpoints must be an object that names the table to look from, { dataRef }, not undefined.');
+});
+
+/** What the pass that wrote `table` says of each of its rows under `compute`, in the rows' order. */
+function computedOf(page: Page, table: string): Promise<Array<Record<string, any>>> {
+    return page.evaluate(async (name) => (await window.grammar.data[name]).features.map((row) => row.properties!.compute), table);
+}
+
+const skyLoss = { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' } as const;
+
+test('compares two cities by the types of their layers, each before and after, and draws and plots the change', async ({ page }) => {
+    // An eye 500 m up looks north, at a wall 1,000 m tall over the right half of its view. A second eye looks past its side.
+    const wall = scene('wall', [[block(0, 100, 50, 60), { height: 1000 }]], 'buildings');
+    const hut = scene('hut', [[block(-5, 5, -60, -50), { height: 3 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 500), { view: 'under the wall' }], [eye(-400, 0, 500), { view: 'beside it' }]]);
+    const north = { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } };
+    const change = (outputTableName: string, layers: ImpactComputeSpec['layers'], more: Partial<ImpactComputeSpec> = {}): ComputeSpec =>
+        ({ type: 'impact', outputTableName, layers, viewpoints: north, aggregation: skyLoss, ...more });
+    const tower = { id: 'tower', dataRef: null, afterRef: 'wall', type: 'buildings' } as const;
+    await runSpec(page, {
+        workspaces: inMeters, data: [ground, wall, hut, eyes],
+        compute: [
+            // Nothing stands in the first city, which is all sky. Then a hut behind the eyes stands in both.
+            change('alone', [tower]), change('with_hut', [tower, { id: 'hut', dataRef: 'hut', type: 'buildings' }]),
+            change('razed', [{ ...tower, dataRef: 'wall', afterRef: null }]), change('equal', [{ ...tower, dataRef: 'wall' }], { limit: { classes: 0 } }),
+            change('unmoved', [tower], { limit: { classes: 50 } }),
+        ],
+        map: { layerRefs: [{ dataRef: 'ground' }, { dataRef: 'alone', getFnv: 'compute.change_sky' }] },
+        plot: { dataRef: 'alone', mark: 'table', axis: ['view', { startsWith: 'compute.', except: ['before_buildings', 'after_buildings', 'change_buildings', 'result_buildings'] }] },
+    });
+    const lost = {
+        before_buildings: 0, after_buildings: 0.5, change_buildings: 50, result_buildings: 'gain', before_sky: 1, after_sky: 0.5, change_sky: -50, result_sky: 'loss',
+    };
+    const same = { before_buildings: 0, after_buildings: 0, change_buildings: 0, result_buildings: 'same', before_sky: 1, after_sky: 1, change_sky: 0, result_sky: 'same' };
+    expect(await computedOf(page, 'alone')).toEqual([lost, same]);
+    expect(await computedOf(page, 'with_hut')).toEqual([lost, same]);
+    const [razed] = await computedOf(page, 'razed');
+    expect(razed).toMatchObject({ before_sky: 0.5, after_sky: 1, change_sky: 50, result_sky: 'gain', before_buildings: 0.5, after_buildings: 0 });
+    expect((await computedOf(page, 'equal')).map((row) => [row.change_sky, row.result_sky, row.change_buildings])).toEqual([[0, 'same', 0], [0, 'same', 0]]);
+    expect((await computedOf(page, 'unmoved'))[0]).toMatchObject({ change_sky: -50, result_sky: 'same' });
+    // The result is the table of the viewpoints: points on a map, and in a plot their columns and those of the pass. A table
+    // writes a minus sign, and sorts by its first column.
+    expect((await layerById(page)).alone).toMatchObject({ type: 'points', isColorMap: true });
+    const cells = await page.evaluate(() => Array.from(document.querySelectorAll('#plot tr'), (row) => Array.from(row.children, (cell) => cell.textContent)));
+    expect(cells).toEqual([['view', 'before_sky', 'after_sky', 'change_sky', 'result_sky'], ['beside it', '1', '1', '0', 'same'], ['under the wall', '1', '0.5', '\u221250', 'loss']]);
+});
+
+test('compares two cities whole, though autk-db cuts every later table to the one loaded first', async ({ page }) => {
+    // An eye 500 m up looks north, at a wall 1,000 m tall over the right half of its view, which only the second city has.
+    // Below the horizon it sees the ground from 500 m to 1,000 m away, 16 of the 64 rows of its frame. The first city, a hut
+    // behind the eye, is the workspace's first table: autk-db keeps no wall and no eye, and of the ground what the hut stands on.
+    // A row whose shape is empty draws nothing, as on a map.
+    const hut: SceneRow = [block(-5, 5, -60, -50), { height: 3 }];
+    const wall: SceneRow = [block(0, 100, 50, 60), { height: 1000 }];
+    const empty: SceneRow = [{ type: 'Polygon', coordinates: [] }, { height: 9 }];
+    await runSpec(page, {
+        workspaces: inMeters, data: [scene('city', [hut], 'buildings'), scene('city_with_wall', [hut, empty, wall], 'buildings'), ground, scene('eyes', [[eye(0, 0, 500)]])],
+        compute: [{
+            type: 'impact', outputTableName: 'change', layers: [{ id: 'city', dataRef: 'city', afterRef: 'city_with_wall', type: 'buildings' }, { id: 'ground', dataRef: 'ground', type: 'polygons' }],
+            viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss,
+        }],
+    });
+    const kept = await page.evaluate(async () => Promise.all(['city_with_wall', 'eyes'].map(async (table) => (await window.dbLayer(table)).features.length)));
+    expect(kept, "the rows of the second city and of the eyes in autk-db's own copies").toEqual([1, 0]);
+    expect(await computedOf(page, 'change')).toEqual([{
+        before_buildings: 0, after_buildings: 0.5, change_buildings: 50, result_buildings: 'gain', before_polygons: 0.25, after_polygons: 0.125, change_polygons: -12.5, result_polygons: 'loss',
+        before_sky: 0.75, after_sky: 0.375, change_sky: -37.5, result_sky: 'loss',
+    }]);
+});
+
+test('finds the sky each design takes from the street as another program recorded it, and as two render passes have it', async ({ page }) => {
+    const { data, sky } = recordedImpact();
+    const up = { dataRef: 'street', sampling: { pitchDeg: 90 } };
+    const landmark = { id: 'landmark', dataRef: 'landmark', type: 'buildings' } as const;
+    const skyOf = (dataRef: string): ComputeSpec => ({ type: 'render', outputTableName: `sky_${dataRef}`, layers: [{ id: 'city', dataRef, type: 'buildings' }, landmark], viewpoints: up, aggregation: skyLoss });
+    await runSpec(page, {
+        workspaces: inMeters, data,
+        compute: [skyOf('city'), ...DESIGNS.flatMap((design): ComputeSpec[] => [skyOf(design), {
+            type: 'impact', outputTableName: `lost_${design}`, layers: [{ id: 'city', dataRef: 'city', afterRef: design, type: 'buildings' }, landmark], viewpoints: up, aggregation: skyLoss,
+        }])],
+    });
+    const before = (await computedOf(page, 'sky_city')).map((row) => row.render.classes.sky);
+    for (const design of DESIGNS) {
+        const [rows, after] = [await computedOf(page, `lost_${design}`), await computedOf(page, `sky_${design}`)];
+        expect(rows.map((row) => [row.before_sky, row.after_sky])).toEqual(before.map((share, at) => [share, after[at].render.classes.sky]));
+        // Two pixels of 4,096 are 0.049 points.
+        rows.forEach((row, at) => {
+            const [was, is] = sky[design][at];
+            expect(Math.abs(row.before_sky * 100 - was), `point ${at}, before`).toBeLessThan(0.05);
+            expect(Math.abs(row.after_sky * 100 - is), `point ${at}, with ${design}`).toBeLessThan(0.05);
+            expect(row.result_sky, `point ${at}, with ${design}`).toBe(is - was < -1 ? 'loss' : 'same');
+        });
+    }
+});
+
+test('refuses an impact pass in a workspace in degrees or in feet, and runs it in any that is in meters', async ({ page }) => {
+    // A wall 60 m high, 40 m to the north of an eye 2 m up, fills the view from two rows under the horizon to its top, 34 of
+    // the 64. In feet the ground would be 3.28 times too wide beside the wall's height, and in degrees the wall would stand
+    // nearer than a frame shows. World Mercator, autk-db's default, is in meters by name, and puts the wall 53 m away.
+    const wall = scene('wall', [[block(-60, 60, 40, 52), { height: 60 }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 2)]]);
+    const skyIn = async (coordinateFormat?: string, precisionGrid = 0.01): Promise<number> => {
+        await runSpec(page, {
+            ...(coordinateFormat && { workspaces: [{ coordinateFormat, precisionGrid }] }), data: [ground, wall, eyes],
+            compute: [{ type: 'impact', outputTableName: 'x', layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings' }], viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss }],
+        });
+        return (await computedOf(page, 'x'))[0].after_sky;
+    };
+    // New York's State Plane in meters is a CRS autk-core does not know, and its own unit is found on the ground.
+    expect([await skyIn('EPSG:32618'), await skyIn('EPSG:32118'), await skyIn()]).toEqual([30 / 64, 30 / 64, 31 / 64]);
+    const refusal = (its: string) => `Impact pass "x": heights are in meters, and the workspace is in ${its}: set its coordinateFormat in workspaces to a CRS in meters, such as EPSG:32618, the UTM zone of the place.`;
+    await expect(skyIn('EPSG:4326', 1e-7)).rejects.toThrow(refusal('EPSG:4326, whose unit is a degree'));
+    await expect(skyIn('EPSG:2263')).rejects.toThrow(refusal('EPSG:2263, whose unit is a foot, 0.304 m on the ground'));
+});
+
+test("refuses an impact pass that compares nothing or looks from nowhere, and one by building where the installed autk-compute counts no building's pixels", async ({ page }) => {
+    const wall = scene('wall', [[block(0, 100, 50, 60), { height: 1000, building_id: 'w' }]], 'buildings');
+    const eyes = scene('eyes', [[eye(0, 0, 500)]]);
+    // A row with an empty point, as a table of places in another program holds a place it did not find.
+    const lost = scene('lost', [[eye(0, 0, 500)], [{ type: 'Point', coordinates: [] }]]);
+    const attempt = (fields: Partial<ImpactComputeSpec>) => runSpec(page, {
+        workspaces: inMeters, data: [ground, wall, eyes, lost],
+        compute: [{ type: 'impact', outputTableName: 'x', layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings', objectIdProperty: 'building_id' }], viewpoints: { dataRef: 'eyes', sampling: { azimuthOffsetDeg: 90 } }, aggregation: skyLoss, ...fields }],
+    });
+    await expect(attempt({ layers: [{ id: 'wall', dataRef: 'wall', type: 'buildings' }] })).rejects.toThrow('Impact pass "x": no layer has an afterRef, so both cities are the same.');
+    await expect(attempt({ limit: { looks: 2 } })).rejects.toThrow('Impact pass "x": limit of a pass that counts classes has no key "looks": it takes classes.');
+    await expect(attempt({ layers: [{ id: 'wall', dataRef: null, afterRef: 'wall', type: 'buildings', objectIdProperty: 'id' }] })).rejects.toThrow('Impact pass "x": 1 of the 1 rows of "wall" has no "id", so it cannot be found in the other city.');
+    await expect(attempt({ layers: [{ id: 'spots', dataRef: null, afterRef: 'eyes', type: 'points' as 'buildings' }] })).rejects.toThrow('Impact pass "x": layer "spots" has the type "points", which an impact pass cannot draw.');
+    await expect(attempt({ viewpoints: { dataRef: 'lost' } })).rejects.toThrow('Impact pass "x": 1 of the 2 rows of "lost" has no place to look from.');
+    await expect(attempt({ viewpoints: undefined })).rejects.toThrow('Impact pass "x": viewpoints must be an object that names the table to look from, { dataRef }, not undefined.');
+    // Autark 5.0.0's autk-compute has no count of pixels. One that has, as that of tests/vendor (see impact.spec.ts), sees the wall.
+    const refused = await attempt({ aggregation: { type: 'objects' } }).then(() => undefined, (error: Error) => error.message);
+    if (refused === undefined) expect(await computedOf(page, 'x')).toMatchObject([{ after_looks: 1, after_pixels: 0.5, stands: 'after' }]);
+    else expect(refused).toContain("Impact pass \"x\": the installed autk-compute cannot count each building's pixels over all looks. Count classes, or install an Autark release that can.");
+});
+
 test('draws the windows of a building-windows render pass as points', async ({ page }) => {
     const { tables } = await runSpec(page, {
         ...boxSpec({ bbox: BOX }),
@@ -3397,6 +3586,180 @@ test("places buildings' windows in a table of their own, the points a building-w
         data: [area, spots],
         compute: [{ type: 'windows', dataRef: 'spots', floors: 1, outputTableName: 'w' }],
     })).rejects.toThrow('Windows pass "w": autk-core places no windows on "spots"');
+});
+
+// A house of 30 by 12 m, 10 m high, and its windows in rows of 3.5 m: 3 rows of 14, numbered from 0, each with the
+// house's id.
+const house = scene('house', [[block(0, 30, 0, 12), { height: 10, building_id: 'h1' }]], 'buildings');
+const facades: ComputeSpec = { type: 'windows', dataRef: 'house', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'facades' };
+
+/** The color of the map on #map0 at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
+async function colorsAt(page: Page, points: number[][], name: string): Promise<number[][]> {
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate(() => window.readMap('map0'));
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const { width } = (await page.locator('#map0').boundingBox())!;
+    return (await page.evaluate((places) => window.onCanvas('map0', places), points)).map(([x, y]) => {
+        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
+        return [...png.data.subarray(pixel, pixel + 3)];
+    });
+}
+
+test("draws each window of a windows pass upright on its wall, in the color of its value, in the place of its building, and picks it", async ({ page }) => {
+    // Each window is colored red, green or blue by its number, over the house, whose own walls and roof are gray.
+    await runListening(page, {
+        workspaces: inMeters,
+        data: [ground, house],
+        compute: [facades, { dataRef: 'facades', attributes: { n: 'window' }, outputColumnName: 'shade', wgslFunction: 'return n % 3.0;' }],
+        map: {
+            camera: { zoom: 20.5, pitch: 60, bearing: 20 },
+            layerRefs: [{ dataRef: 'house', title: 'House' }, {
+                dataRef: 'facades', title: 'Facades', layerType: 'windows', replaces: 'building_id', isPick: true,
+                getFnv: 'compute.shade', colorMapDomain: ['0', '1', '2'], colorMapCategoryColors: ['#ff0000', '#00ff00', '#0000ff'],
+            }],
+        },
+        plot: { id: 'list', dataRef: 'facades', mark: 'table', axis: ['windowId', 'window'], mapRef: 'facades', events: ['click'] },
+    });
+    const windows = await page.evaluate(async () => (await window.grammar.data.facades).features.map(({ properties }) => properties as {
+        window: number; windowId: string; building_id: string; floorIndex: number; center: number[]; normal: number[]; height: number;
+    }));
+    expect(windows.map((row) => row.window)).toEqual(Array.from({ length: 42 }, (_, i) => i));
+    expect(new Set(windows.map((row) => row.building_id))).toEqual(new Set(['h1']));
+    expect([...new Set(windows.map((row) => row.floorIndex))]).toEqual([0, 1, 2]);
+    expect(windows[0].height).toBeCloseTo(10 / 3, 9);
+
+    // The layer draws the 42 windows, then a roof, and the house under them is hidden.
+    const layers = await layerById(page);
+    expect(layers.Facades).toMatchObject({ type: 'buildings', isColorMap: true, isPick: true, skippedIds: [] });
+    expect(layers.House.skippedIds).toEqual([0]);
+    const corners = await page.evaluate(() => window.meshCorners('map0', 'Facades'));
+    expect(corners.map((part) => part.length)).toEqual([...Array(42).fill(4), 5]);
+    const extent = (axis: number) => [Math.min, Math.max].map((end) => end(...corners.flat().map((corner) => corner[axis])));
+    const expected = [[583330, 583360], [4507340, 4507352], [0, 10]];
+    expected.forEach((ends, axis) => ends.forEach((end, i) => expect(extent(axis)[i]).toBeCloseTo(end, 2)));
+
+    // From the south-southwest the south and the west walls show. Each of their windows is in its own color at its middle,
+    // and the roof has no value, so it is as light in each channel.
+    const seen = windows.filter(({ normal }) => normal[1] < -0.5 || normal[0] < -0.5);
+    expect(seen).toHaveLength(21);
+    const roof = [583345, 4507346, 10];
+    const colors = await colorsAt(page, [...seen.map((row) => row.center), roof], 'windows in place of the house');
+    seen.forEach((row, i) => {
+        const [first, second, third] = [0, 1, 2].map((channel) => colors[i][(row.window + channel) % 3]);
+        expect(first, `window ${row.window}: ${colors[i]}`).toBeGreaterThan(100);
+        expect(Math.max(second, third), `window ${row.window}: ${colors[i]}`).toBeLessThan(40);
+    });
+    const [r, g, b] = colors[21];
+    expect(Math.max(r, g, b) - Math.min(r, g, b), `the roof: ${colors[21]}`).toBeLessThan(12);
+    expect(r).toBeGreaterThan(100);
+
+    // A click takes the window there, and gives its row to map:picking and to the plot. A click on the roof takes none.
+    const clickAt = async (point: number[]) => {
+        const before = await page.evaluate(() => window.pickings.length);
+        const [[x, y]] = await page.evaluate((places) => window.onCanvas('map0', places), [point]);
+        await page.locator('#map0').dblclick({ position: { x, y } });
+        await expect.poll(() => page.evaluate(() => window.pickings.length), 'the double-click sends a map:picking event').toBeGreaterThan(before);
+        return page.evaluate(() => ({
+            ...window.pickings[window.pickings.length - 1],
+            plotted: [...(window.grammar as any)._plotRegistry.get('list').selection].sort((one, other) => one - other),
+        }));
+    };
+    // autk-db can start the house's outline at any corner, so a wall is known by the way it faces.
+    const [south, west] = [1, 0].map((axis) => seen.find(({ normal, floorIndex }) => normal[axis] < -0.5 && floorIndex === 1)!.window);
+    expect(await clickAt(windows[south].center)).toEqual({ mapId: 0, layerId: 'Facades', selection: [south], plotted: [south] });
+    const both = [south, west].sort((one, other) => one - other);
+    const second = await clickAt(windows[west].center);
+    expect({ ...second, selection: [...second.selection].sort((one, other) => one - other) }).toEqual({ mapId: 0, layerId: 'Facades', selection: both, plotted: both });
+    expect(await clickAt(roof)).toEqual({ mapId: 0, layerId: 'Facades', selection: [], plotted: [] });
+    expect((await layerById(page)).Facades.highlightedIds).toEqual([]);
+
+    // The house comes back while the map's menu hides its windows, and stays hidden under them whatever a host hides.
+    const menu = (isSkip: boolean) => page.evaluate((skip) => window.grammar.maps[0].updateRenderInfo('Facades', { isSkip: skip }), isSkip);
+    await menu(true);
+    expect((await layerById(page)).House.skippedIds).toEqual([]);
+    await menu(false);
+    await page.evaluate(() => window.grammar.setHidden('house', []));
+    expect((await layerById(page)).House.skippedIds).toEqual([0]);
+});
+
+test('draws every window its source gave, on the walls of a map in another CRS, where autk-db keeps only some of them', async ({ page }) => {
+    await runSpec(page, { workspaces: inMeters, data: [ground, house], compute: [facades] });
+    const collection = await page.evaluate(async () => (await window.grammar.data.facades) as unknown as CustomDataSourceSpec['geojsonObject']);
+    const source: CustomDataSourceSpec = { type: 'geojson', outputTableName: 'facades', coordinateFormat: 'EPSG:32618', geojsonObject: collection };
+
+    // The house's own table comes first, in World Mercator, so autk-db cuts the windows to it: a window's point lies on
+    // its wall, and once moved and put on the grid many lie a hair outside. The layer and the plot have all 42.
+    await runSpec(page, {
+        data: [house, source],
+        map: { camera: { zoom: 20.5, pitch: 60, bearing: 20 }, layerRefs: [{ dataRef: 'house' }, { dataRef: 'facades', title: 'Facades', layerType: 'windows', replaces: 'building_id', getFnv: 'window' }] },
+        plot: { id: 'list', dataRef: 'facades', mark: 'table', axis: ['windowId'], mapRef: 'facades', events: ['click'] },
+    });
+    const corners = await page.evaluate(() => window.meshCorners('map0', 'Facades'));
+    expect(corners).toHaveLength(43);
+    expect(await plotMarks(page)).toHaveLength(42);
+    expect((await layerById(page)).house.skippedIds).toEqual([0]);
+
+    // They stand on the walls the map draws: from corner to corner of the house, 1.32 times as wide as in meters, and no
+    // taller.
+    const [[west, south, east, north]] = await page.evaluate(() => window.featureExtents('house'));
+    const ends = [[west, east], [south, north], [0, 10]];
+    ends.forEach(([low, high], axis) => {
+        const values = corners.flat().map((corner) => corner[axis]);
+        expect(Math.min(...values)).toBeCloseTo(low, 1);
+        expect(Math.max(...values)).toBeCloseTo(high, 1);
+    });
+    // Around the house, three rows of windows side by side: 84 m each, as the walls are long.
+    const widths = corners.slice(0, 42).map(([left, right]) => Math.hypot(right[0] - left[0], right[1] - left[1]));
+    expect(widths.reduce((sum, width) => sum + width, 0) / (3 * 84)).toBeCloseTo(worldMercatorScale(40.7128), 2);
+    await expectDrawn(page, 'map0');
+
+    // The first layer of its map, or the only one, gives the map its origin.
+    await runSpec(page, { data: [house, source], map: { layerRefs: [{ dataRef: 'facades', layerType: 'windows' }] } });
+    expect(await page.evaluate(() => window.meshCorners('map0', 'facades').length)).toBe(43);
+    const [x, y] = await page.evaluate(() => window.mapOrigin('map0'));
+    expect([x, y].map((value, axis) => Math.abs(value - [(west + east) / 2, (south + north) / 2][axis]) < 0.5)).toEqual([true, true]);
+});
+
+test('refuses rows that are no windows, and a replaces that finds no building to hide', async ({ page }) => {
+    // Beside the house and its windows: two eyes, a window with a row that lost its point, a building without a height, which
+    // autk-map does not draw, and a shop, which has no windows.
+    const size = { center: [...at(15, 0), 5], normal: [0, -1, 0], width: 6, height: 3 };
+    const data = [
+        ground, house, scene('eyes', [[eye(0, -9, 2)], [eye(9, -9, 2)]]), scene('lost', [[eye(15, 0, 5), size], [null, size] as unknown as SceneRow]),
+        scene('flat', [[block(40, 50, 0, 12), { building_id: 'h1' }]], 'buildings'), scene('shop', [[block(60, 70, 0, 12), { building_id: 's1', height: 4 }]], 'buildings'),
+    ];
+    const run = (layerRefs: MapLayerSpec[], more: Partial<MapSpec> = {}) => runSpec(page, { workspaces: inMeters, data, compute: [facades], map: { layerRefs, ...more } });
+    const refused = (layerRefs: MapLayerSpec[], message: string, more?: Partial<MapSpec>) => expect(run(layerRefs, more)).rejects.toThrow(message);
+    const windows = (fields: Partial<MapLayerSpec> = {}): MapLayerSpec => ({ dataRef: 'facades', title: 'Facades', layerType: 'windows', ...fields });
+    await refused([{ dataRef: 'eyes', layerType: 'windows' }],
+        'Layer "eyes": 2 of the 2 rows of "eyes" are no windows: each needs a point, and the center, normal, width and height a windows pass gives it.');
+    await refused([{ dataRef: 'lost', layerType: 'windows' }], 'Layer "lost": 1 of the 2 rows of "lost" are no windows: each needs a point');
+    await refused([{ dataRef: 'house', layerType: 'windows' }],
+        'Layer "house": layerType "windows" cannot draw the table "house", a buildings table: a table of polygons is drawn as polygons, surface, parks, water or buildings.');
+    await refused([{ dataRef: 'house' }, windows({ replaces: 'osm_id' })],
+        'Layer "Facades": replaces names "osm_id", which no row of "facades" has: a windows pass carries a column of the buildings with columns.');
+    await refused([{ dataRef: 'ground' }, windows({ replaces: 'building_id' })], 'Layer "Facades": replaces names "building_id", which no buildings layer of the map holds.');
+    await refused([{ dataRef: 'flat' }, windows({ replaces: 'building_id' })],
+        'Layer "Facades": replaces names "building_id", which only a layer that is left out holds: autk-map drew no building of the 1 feature of the table "flat", so the map has no layer of them');
+    await refused([{ dataRef: 'house', replaces: 'building_id' }],
+        "Layer \"house\": replaces hides the buildings that windows stand for, and the layer does not draw windows: set layerType: 'windows'.");
+    // Nor is a layer of windows one of buildings to measure, though autk-map holds it as one.
+    await refused([windows({ isPick: true })], 'buildingAnalysis needs a buildings layer named Facades', { buildingAnalysis: { type: 'summary', buildings: 'Facades' } });
+    // Windows that stand for no building the map draws are drawn, and the console says that they hide none.
+    const warnings: string[] = [];
+    page.on('console', (message) => {
+        if (message.type() === 'warning') warnings.push(message.text());
+    });
+    await run([{ dataRef: 'shop' }, windows({ replaces: 'building_id' })]);
+    expect(warnings.filter((text) => text.includes('replaces'))).toEqual(['Layer "Facades": replaces hides no building, since no window has the "building_id" of a building the map draws.']);
+    expect((await layerById(page)).shop.skippedIds).toEqual([]);
+    // A windows pass finds its rows by floors or by rowHeight, and carries only a column the buildings have.
+    const pass = (fields: Record<string, unknown>, message: string) =>
+        expect(runSpec(page, { workspaces: inMeters, data: [ground, house], compute: [{ ...facades, ...fields } as ComputeSpec] })).rejects.toThrow(message);
+    await pass({ floors: 3 }, 'Windows pass "facades": set floors or rowHeight, not both');
+    await pass({ columns: ['osm_id'] }, 'Windows pass "facades": no building of "house" has the column "osm_id".');
 });
 
 test('writes the cluster of touching geometries to a column, in place or into a new table', async ({ page }) => {
@@ -4707,6 +5070,107 @@ function expectTourView(name: string, view: CameraView, expected: TourView): voi
     up.forEach((value, i) => expect(Math.abs(view.up[i] / length - value), `${name}: up ${i}`).toBeLessThan(1e-4));
 }
 
+// A street 20 m wide between two rows of houses, 40 m high to the west and 20 m to the east.
+const street = scene('street', [[block(-60, -10, -100, 100), { height: 40 }], [block(10, 60, -100, 100), { height: 20 }]], 'buildings');
+
+test("stands at a row of a table with camera.standAt, looking its way through its lens, though autk-db cut the row from its own copy", async ({ page }) => {
+    // Two places beyond both ends of the houses. The houses are the first table, so autk-db drops the places as it loads
+    // them, and only the rows the source gave have them.
+    const places = scene('places', [
+        [eye(0, -300, 1.6), { view_id: 'v1', bearing: 0, pitch: 10, along: [3, 4, 0] }],
+        [eye(-400, 0, 90), { view_id: 'v2', bearing: 90, pitch: -5, along: [0, 0, 2] }],
+    ]);
+    const direction = { bearing: 'bearing', pitch: 'pitch' };
+    const stand = (fields: Record<string, unknown>) => ({ standAt: { dataRef: 'places', direction, ...fields } }) as unknown as CameraSpec;
+    const view = () => page.evaluate(() => {
+        const { eye: at, sight, up, origin } = window.cameraView('map0');
+        return { eye: at.map((value, axis) => value + (origin[axis] ?? 0)), sight, up, fov: window.grammar.maps[0].camera.getFovyRadians() * 180 / Math.PI };
+    });
+    const opened = async (camera: CameraSpec) => {
+        await runSpec(page, { workspaces: inMeters, data: [street, places], map: { camera, layerRefs: [{ dataRef: 'street' }] } });
+        return view();
+    };
+    const [rise, slope] = [10 * Math.PI / 180, 5 * Math.PI / 180];
+    const expectView = (shown: Awaited<ReturnType<typeof view>>, at: number[], sight: number[], fov: number) => {
+        at.forEach((value, axis) => expect(shown.eye[axis], `the eye, ${axis}`).toBeCloseTo(value, 3));
+        sight.forEach((value, axis) => expect(shown.sight[axis], `the line of sight, ${axis}`).toBeCloseTo(value, 5));
+        expect(shown.fov).toBeCloseTo(fov, 4);
+    };
+
+    // Nothing picked, and an empty selection: the first row, 1.6 m up, looking north and 10 degrees up, through autk-map's
+    // own lens of 45 degrees.
+    for (const fields of [{}, { key: 'view_id', picked: [] }])
+        expectView(await opened(stand(fields)), [583330, 4507040, 1.6], [0, Math.cos(rise), Math.sin(rise)], 45);
+    // Another pick, another place: 90 m up, looking east and 5 degrees down, through a lens of 35.
+    const second = stand({ key: 'view_id', picked: ['v2', 'v1'], fov: 35 });
+    const there = [[582930, 4507340, 90], [Math.cos(slope), 0, -Math.sin(slope)]];
+    expectView(await opened(second), there[0], there[1], 35);
+    await expectDrawn(page, 'map0');
+    // The map moves on from there, and a host turns it back by the same camera, as a key would.
+    await page.evaluate(() => window.grammar.maps[0].resetCamera());
+    expect((await view()).eye[2]).toBe(10000);
+    await page.evaluate((camera) => window.turnCamera('map0', camera), second);
+    expectView(await view(), there[0], there[1], 35);
+    // A direction as a vector of any length.
+    expectView(await opened(stand({ direction: { vector: 'along' } })), [583330, 4507040, 1.6], [0.6, 0.8, 0], 45);
+
+    // Refused before the map is made, so nothing is left on the page.
+    const refused = async (camera: CameraSpec, message: string, more: Partial<MapSpec> = {}, data: DataSourceSpec[] = [street, places]) => {
+        await expect(runSpec(page, { workspaces: inMeters, data, map: { camera, layerRefs: [{ dataRef: 'street' }], ...more } })).rejects.toThrow(message);
+        expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
+    };
+    await refused(stand({ key: 'view_id', picked: ['v12'] }), 'Map 0: camera.standAt: "places" has no row whose view_id is "v12".');
+    await refused({ ...second, zoom: 15 }, 'Map 0: camera.standAt defines the entire view and cannot be combined with other camera fields.');
+    await refused(second, 'Map 0: camera.standAt needs a flat map', { terrain: { tileSource: 'awsTerrarium' } });
+    await refused(stand({}), "Map 0: camera.standAt: the point of the first row of \"places\" has no height: its third coordinate is the eye's.", {},
+        [street, scene('places', [[{ type: 'Point', coordinates: at(0, 0) }, { bearing: 0, pitch: 0 }]])]);
+
+    // Heights are in meters, so a workspace in feet or in degrees shows a street in no true proportions. Any other map draws there.
+    const mapIn = (coordinateFormat: string, precisionGrid: number, camera?: CameraSpec) =>
+        runSpec(page, { workspaces: [{ coordinateFormat, precisionGrid }], data: [street, places], map: { ...(camera && { camera }), layerRefs: [{ dataRef: 'street' }] } });
+    for (const [format, grid, unit] of [['EPSG:2263', 0.01, 'a foot, 0.304 m on the ground'], ['EPSG:4326', 1e-7, 'a degree']] as const) {
+        await expect(mapIn(format, grid, stand({}))).rejects.toThrow(`Map 0: camera.standAt: heights are in meters, and the workspace is in ${format}, whose unit is ${unit}: set its coordinateFormat in workspaces to a CRS in meters, such as EPSG:32618, the UTM zone of the place.`);
+        expect(await page.evaluate(() => window.grammar.maps.length)).toBe(0);
+        await mapIn(format, grid);
+        expect(Object.keys(await layerById(page))).toEqual(['street']);
+    }
+});
+
+test('shows from a place, in the square in the middle of the map, what a render pass counts there through the same lens', async ({ page }) => {
+    // An eye in the street, 1.6 m up, looking 20 degrees east of north and 15 up through a lens of 50 degrees: 70 degrees
+    // counterclockwise from east, as a pass's sampling measures it.
+    const places = scene('places', [[eye(2, -80, 1.6), { bearing: 20, pitch: 15 }]]);
+    const [sky, wall] = ['#00ff00', '#ff0000'];
+    await runSpec(page, {
+        workspaces: inMeters,
+        data: [ground, street, places],
+        compute: [{
+            type: 'render', outputTableName: 'seen', layers: [{ id: 'street', dataRef: 'street', type: 'buildings' }],
+            viewpoints: { dataRef: 'places', sampling: { azimuthOffsetDeg: 70, pitchDeg: 15 } }, camera: { fov: 50 }, tileSize: 512,
+            aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' },
+        }],
+        map: {
+            style: { background: sky, surface: wall, parks: wall, water: wall, roads: wall, buildings: wall, points: wall, polylines: wall, polygons: wall },
+            camera: { standAt: { dataRef: 'places', direction: { bearing: 'bearing', pitch: 'pitch' }, fov: 50 } },
+            layerRefs: [{ dataRef: 'street' }],
+        },
+    });
+    const [counted] = await valuesOf(page, 'seen', 1, 'compute.render.classes.sky') as number[];
+    expect(counted).toBeGreaterThan(0.2);
+    expect(counted).toBeLessThan(0.8);
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate(() => window.readMap('map0'));
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach('from the place.png', { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const margin = (png.width - png.height) / 2;
+    let shown = 0;
+    for (let y = 0; y < png.height; y++) {
+        for (let x = margin; x < png.width - margin; x++) if (png.data[4 * (y * png.width + x) + 1] > png.data[4 * (y * png.width + x)]) shown++;
+    }
+    expect(Math.abs(shown / png.height ** 2 - counted), `the map shows ${shown / png.height ** 2} of sky, and the pass counts ${counted}`).toBeLessThan(0.01);
+});
+
 test("plays camera.motion once the map is drawn, from the view its camera sets, and ends where the steps add up to", async ({ page }) => {
     const camera = { zoom: 15.5, pitch: 30 };
     const motion: CameraMotionStep[] = [
@@ -5939,6 +6403,36 @@ test("titles a plot's axes with its axisLabels, and the output of a transform va
     // More titles than columns are refused before anything is drawn.
     await expect(zonesBy({ mark: 'scatter', axisLabels: ['Zone', 'Value', 'Extra'] }))
         .rejects.toThrow('Plot "p": axisLabels has 3 titles for the 2 columns of axis.');
+});
+
+test("draws every column whose name starts with a text, for a group of columns in a plot's axis, one the data gains too", async ({ page }) => {
+    const views = (...rows: Array<Record<string, unknown>>): DataSourceSpec => ({ type: 'json', outputTableName: 'views', jsonObject: rows });
+    const two = [{ share_b: 0.2, share_a: 0.7, name: 'v1' }, { share_b: 0.4, share_a: 0.1, name: 'v2' }];
+    const shares = plotOf({ id: 'shares', dataRef: 'views', mark: 'parallel-coordinates', axis: [{ startsWith: 'share_', domain: [0, 1] }] });
+    const axes = async () => {
+        const ticks = await page.evaluate(() => window.plotTicks('plot', '.autk-pcoords-axis'));
+        const titles = await page.evaluate(() => window.plotAxisTitles());
+        return titles.map((title, at) => [title, ticks[at][0][0], ticks[at].at(-1)?.[0]]);
+    };
+
+    // One axis for each column that starts with share_, in the table's order, titled by what follows, all from 0 to 1.
+    await runSpec(page, { data: [views(...two)], plot: shares });
+    expect(await axes()).toEqual([['b', 0, 1], ['a', 0, 1]]);
+    expect(await plotMarks(page)).toHaveLength(2);
+
+    // The same plot of a table with one column more has one axis more.
+    await runSpec(page, { data: [views(...two.map((row) => ({ ...row, share_sky: 0.1 })))], plot: shares });
+    expect(await axes()).toEqual([['b', 0, 1], ['a', 0, 1], ['sky', 0, 1]]);
+
+    // A table's columns, beside one by name, and without the one except leaves out.
+    await runSpec(page, { data: [views(...two)], plot: plotOf({ id: 'list', dataRef: 'views', mark: 'table', axis: ['name', { startsWith: 'share_', except: ['b', 'c'] }] }) });
+    const cells = await page.evaluate(() => Array.from(document.querySelectorAll('#plot tr'), (row) => Array.from(row.children, (cell) => cell.textContent)));
+    expect(cells).toEqual([['name', 'a'], ['v1', '0.7'], ['v2', '0.1']]);
+
+    // A group no column is in is refused, and leaves no plot on the page.
+    await expect(runSpec(page, { data: [views(...two)], plot: plotOf({ ...shares, axis: [{ startsWith: 'part_' }] }) }))
+        .rejects.toThrow('Plot "shares": no column of "views" starts with "part_".');
+    expect(await page.locator('#plot svg').count()).toBe(0);
 });
 
 /** autk-plot's highlight color: the fill of a selected mark. */

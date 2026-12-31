@@ -22,6 +22,8 @@ export interface DrawnLayer {
     rows: readonly string[];
     /** The collection the map adapter handed autk-map for the layer: the table's features with a geometry, or a raster's one. */
     collection: FeatureCollection;
+    /** Whether its rows are windows, which autk-map holds as a layer of buildings. */
+    ofWindows?: boolean;
 }
 
 /** Every layer the maps of the last run draw, one entry per layer of each map: the maps in order, layers bottom first. */

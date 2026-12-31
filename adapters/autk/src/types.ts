@@ -71,7 +71,8 @@ export interface GrammarMapLayer {
     /**
      * What the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order,
      * as the run read them (a pass's result, an OpenStreetMap table's elements, or autk-db's export); for a raster, its
-     * one feature. It is the collection itself, not a copy: read it, and change nothing in it.
+     * one feature. A layer of windows gives the rows it was built from: a pass's, those a GeoJSON source gave, in the
+     * source's CRS, or autk-db's. It is the collection itself, not a copy: read it, and change nothing in it.
      */
     readonly collection: FeatureCollection;
 }

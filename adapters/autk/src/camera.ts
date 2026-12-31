@@ -1,10 +1,16 @@
 import type { FeatureCollection } from 'geojson';
 import type { prepareRoute } from './route';
-import type { CameraMotionStep } from '@urban-toolkit/the-urban-grammar';
+import type { CameraMotionStep, CameraSpec, CameraStand } from '@urban-toolkit/the-urban-grammar';
 import type { AutkDb } from '@urban-toolkit/autk-db';
 import type { AutkMap } from '@urban-toolkit/autk-map';
-import { CameraMotion } from '@urban-toolkit/autk-core';
+import { CameraMotion, valueAtPath } from '@urban-toolkit/autk-core';
 import type { Camera } from '@urban-toolkit/autk-core';
+import { movePoints } from './given-rows';
+import type { GivenRows, PlanPoint } from './given-rows';
+import { unknownKeyRefusal } from './unknown-keys';
+import { directionRefusal, sightOf } from './view-directions';
+import type { Sight } from './view-directions';
+import { unitRefusal } from './workspace-unit';
 
 /** AutkMap.setView's clipping planes, also used on tour frames so a zoom cannot clip the ground. */
 export function resetZoomView(camera: Camera, up: number[], target: number[], eye: number[]): void {
@@ -42,31 +48,14 @@ export async function resolveCameraCenter(db: AutkDb, map: AutkMap, center: [num
     const [lon, lat] = center;
     const crs = db.getWorkspaceConfiguration().crs;
     const noPoint = `camera.center [${lon}, ${lat}] has no point in ${crs}, the CRS of the map's workspace`;
-    let point: [number, number] | undefined;
+    let point: PlanPoint | undefined;
     try {
-        point = await transformPoint(db, [lon, lat], 'EPSG:4326', crs);
+        [point] = await movePoints(db, [[lon, lat]], 'EPSG:4326', crs);
     } catch (error) {
         throw new Error(`${noPoint}: ${error instanceof Error ? error.message : String(error)}`);
     }
     if (!point) throw new Error(`${noPoint}.`);
     centers.set(map, { center: [lon, lat], point });
-}
-
-/**
- * `[x, y]` in the CRS `from`, put in the CRS `to` with autk-db's own transform, through DuckDB, as autk-db puts a
- * source's coordinates in a workspace, x first in both (`always_xy`): the longitude first in a CRS of degrees. It gives
- * `undefined` when the transform gives no point, and throws autk-db's error.
- */
-export async function transformPoint(db: AutkDb, [x, y]: [number, number], from: string, to: string): Promise<[number, number] | undefined> {
-    const quoted = (crs: string) => `'${crs.replace(/'/g, "''")}'`;
-    const rows: unknown = await db.rawQuery({
-        query: `SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(${x}, ${y}), ${quoted(from)}, ${quoted(to)}, always_xy := true) AS p)`,
-        output: { type: 'RETURN_OBJECT' },
-    });
-    // A transform PROJ cannot make comes back as an infinite or NULL coordinate, so only two finite numbers are a point.
-    const row = Array.isArray(rows) ? rows[0] as { x?: unknown; y?: unknown } | undefined : undefined;
-    const point = [row?.x, row?.y].map((value) => (typeof value === 'number' ? value : NaN)) as [number, number];
-    return point.every(Number.isFinite) ? point : undefined;
 }
 
 /**
@@ -80,6 +69,123 @@ export function centerOnMap(map: AutkMap, center: [number, number]): [number, nu
         throw new Error(`camera.center [${center.join(', ')}] has no point on this map yet: resolveCameraCenter(db, map, center) puts it in the CRS of the map's workspace, as the grammar does for the maps it draws.`);
     const [ox, oy] = map.layerManager.hasOrigin ? map.layerManager.origin : [0, 0];
     return [kept.point[0] - ox, kept.point[1] - oy];
+}
+
+/** A place a map is seen from: the eye, in the CRS of the map's workspace, and the way it looks. */
+export type StandingView = { eye: [number, number, number]; sight: Sight };
+
+/** The place each map's `camera.standAt` names, as {@link keepStand} kept it with the map, for `applyCamera` to stand at. */
+const stands = new WeakMap<AutkMap, { stand: string; view: StandingView }>();
+
+/** Why a run refuses a `camera` with `standAt`, or `undefined` when it takes it: another camera field beside it, or a place of another shape. */
+export function standRefusal(camera: CameraSpec): string | undefined {
+    const { standAt, ...others } = camera;
+    if (Object.values(others).some((value) => value !== undefined))
+        return 'camera.standAt defines the entire view and cannot be combined with other camera fields.';
+    const where = 'camera.standAt';
+    if (standAt === null || typeof standAt !== 'object' || Array.isArray(standAt)) return `${where} must be a place { dataRef, direction }, not ${shown(standAt)}.`;
+    const unknown = unknownKeyRefusal(where, standAt, ['dataRef', 'key', 'picked', 'direction', 'fov']);
+    if (unknown) return unknown;
+    const { dataRef, key, picked, direction, fov }: { [K in keyof CameraStand]: unknown } = standAt;
+    if (typeof dataRef !== 'string' || dataRef === '') return `${where}.dataRef must name the table of places, not ${shown(dataRef)}.`;
+    if (key !== undefined && (typeof key !== 'string' || key === '')) return `${where}.key must name a column, not ${shown(key)}.`;
+    const named = (value: unknown) => typeof value === 'string' || isNumber(value);
+    if (picked !== undefined && !(Array.isArray(picked) ? picked.every(named) : named(picked)))
+        return `${where}.picked must be the value of a row in key, or a list of them, not ${shown(picked)}.`;
+    if (picked !== undefined && key === undefined) return `${where}.picked finds a row by its value in a column: name the column in key.`;
+    if (fov !== undefined && !(isNumber(fov) && fov > 0 && fov < 180)) return `${where}.fov must be an angle above 0 and less than 180 degrees, not ${shown(fov)}.`;
+    return directionRefusal(`${where}.direction`, direction);
+}
+
+/**
+ * The place `stand` names among `rows`, the rows of its table as {@link givenRows} gives them: the row whose value in
+ * `key` is the first `picked`, by text, else the first row. Its point goes to the CRS of the workspace `db` works in with
+ * autk-db's own transform, and its third coordinate is the height of the eye, in every CRS. It refuses a value no row
+ * has, a row without a point or a height, one whose columns give no direction, and a workspace that is not in meters (see
+ * {@link unitRefusal}).
+ */
+export async function standingView(db: AutkDb, stand: CameraStand, { collection, crs }: GivenRows): Promise<StandingView> {
+    const refuse = (message: string) => new Error(`camera.standAt: ${message}`);
+    const { dataRef, key, direction } = stand;
+    const [picked] = Array.isArray(stand.picked) ? stand.picked : [stand.picked];
+    const row = picked === undefined ? collection.features[0]
+        : collection.features.find((feature) => {
+            const value = valueAtPath(feature.properties, key!);
+            return value !== undefined && value !== null && String(value) === String(picked);
+        });
+    if (!row) throw refuse(picked === undefined ? `"${dataRef}" has no row to stand at.` : `"${dataRef}" has no row whose ${key} is ${JSON.stringify(String(picked))}.`);
+    const name = picked === undefined ? 'the first row' : `row ${JSON.stringify(String(picked))}`;
+    if (row.geometry?.type !== 'Point' || !row.geometry.coordinates.slice(0, 2).every(isNumber) || row.geometry.coordinates.length < 2)
+        throw refuse(`${name} of "${dataRef}" has no point to stand at.`);
+    const [x, y, z] = row.geometry.coordinates;
+    if (!isNumber(z)) throw refuse(`the point of ${name} of "${dataRef}" has no height: its third coordinate is the eye's.`);
+    const sight = sightOf(row, direction);
+    if (typeof sight === 'string') throw refuse(`${name} of "${dataRef}" has ${sight}.`);
+    const own = db.getWorkspaceConfiguration().crs;
+    const [point] = await movePoints(db, [[x, y]], crs, own);
+    if (!point) throw refuse(`the point of ${name} of "${dataRef}" has no place in ${own}, the CRS of the map's workspace.`);
+    const unit = await unitRefusal(db, point);
+    if (unit) throw refuse(unit);
+    return { eye: [...point, z], sight };
+}
+
+/** Keeps the place `stand` names with `map`, so that `applyCamera` stands there each time it turns the map, a host's later turns included. */
+export function keepStand(map: AutkMap, stand: CameraStand, view: StandingView): void {
+    stands.set(map, { stand: JSON.stringify(stand), view });
+}
+
+/**
+ * Finds the place `stand` names among the rows of its table, `rows`, whose coordinates are in the CRS `crs`, else in that of
+ * the workspace `db` works in, and keeps it with `map`, so that `applyCamera(map, { standAt: stand })` stands there. The
+ * map adapter does so for the maps it draws; a host that builds its own map from a spec's `map` entry calls this once the
+ * map's layers are loaded, after `enterWorkspace(db, map.workspace)`, with the rows as the table's source gave them.
+ */
+export async function resolveCameraStand(db: AutkDb, map: AutkMap, stand: CameraStand, rows: FeatureCollection, crs?: string): Promise<void> {
+    const refused = standRefusal({ standAt: stand });
+    if (refused) throw new Error(refused);
+    keepStand(map, stand, await standingView(db, stand, { collection: rows, crs: crs ?? db.getWorkspaceConfiguration().crs }));
+}
+
+/** How far ahead of the eye a standing camera looks at a point, in workspace units. Only the way there counts. */
+const LOOK_AHEAD = 100;
+
+/**
+ * Puts the camera of `map` where {@link keepStand} kept the place `stand` names, looking its way, through a lens whose
+ * angle over the map's height is `fov`. The view's up direction lies across the line of sight, as autk-map's pan and tilt
+ * take it to. A look straight up or down has north at the top, as a render pass's frame has.
+ */
+export function standCamera(map: AutkMap, stand: CameraStand): void {
+    const kept = stands.get(map);
+    if (kept?.stand !== JSON.stringify(stand))
+        throw new Error('camera.standAt has no place on this map yet: resolveCameraStand(db, map, standAt, rows) finds it among the rows of its table, as the grammar does for the maps it draws.');
+    const { eye: [x, y, z], sight: [east, north, rise] } = kept.view;
+    const [ox, oy] = map.layerManager.hasOrigin ? map.layerManager.origin : [0, 0];
+    const eye = [x - ox, y - oy, z];
+    const level = Math.hypot(east, north);
+    const up = level < 1e-6 ? [0, 1, 0] : [-rise * east / level, -rise * north / level, level];
+    const { camera } = map;
+    camera.resetCamera(up, [east, north, rise].map((along, axis) => eye[axis] + LOOK_AHEAD * along), eye);
+    // resetCamera sets autk-map's own lens, and a saved view takes another.
+    if (stand.fov !== undefined) lenses.set(map, setLens(camera, stand.fov));
+}
+
+/** The lens each map got from the last place it stood at that gives one, as {@link setLens} gives it. */
+const lenses = new WeakMap<AutkMap, number>();
+
+/** Sets the lens of `camera` by the angle the map's height spans, in degrees, and gives that angle in radians. */
+function setLens(camera: Camera, fov: number): number {
+    const fovyRadians = fov * Math.PI / 180;
+    camera.restoreState({ ...camera.saveState(), fovyRadians });
+    return fovyRadians;
+}
+
+/**
+ * Puts autk-map's own lens, of 45 degrees, back on a map that has one from a place it stood at, for a camera that stands at
+ * none: a zoom, and the view that fits the layers, are measured through the lens the map has, and seen through autk-map's
+ * own. A lens a host set itself stays.
+ */
+export function leaveStand(map: AutkMap): void {
+    if (map.camera.getFovyRadians() === lenses.get(map)) setLens(map.camera, 45);
 }
 
 /**

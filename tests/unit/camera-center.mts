@@ -24,12 +24,13 @@ const mapAt = (origin?: [number, number]) => ({ layerManager: { hasOrigin: origi
 
 // The query is autk-db's own transform, from degrees to the workspace's CRS, longitude first, and its rows come back.
 {
-    const { db, queries } = database('EPSG:3395', () => [{ x: -8235638.567867965, y: 4947858.061870947 }]);
+    const { db, queries } = database('EPSG:3395', () => [{ i: 0, x: -8235638.567867965, y: 4947858.061870947 }]);
     const map = mapAt([-8235400, 4948400]);
     await resolveCameraCenter(db, map, [-73.982, 40.7515]);
     assert.equal(queries.length, 1);
     assert.equal(queries[0].query,
-        "SELECT ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT ST_Transform(ST_Point(-73.982, 40.7515), 'EPSG:4326', 'EPSG:3395', always_xy := true) AS p)");
+        "SELECT i, ST_X(p) AS x, ST_Y(p) AS y FROM (SELECT i, ST_Transform(ST_Point(x, y), 'EPSG:4326', 'EPSG:3395', always_xy := true) AS p "
+        + 'FROM (SELECT unnest(range(1)) AS i, unnest([-73.982]::DOUBLE[]) AS x, unnest([40.7515]::DOUBLE[]) AS y))');
     assert.deepEqual(queries[0].output, { type: 'RETURN_OBJECT' });
     // The map's camera stands in its world, relative to its origin.
     const [x, y] = centerOnMap(map, [-73.982, 40.7515]);
@@ -38,13 +39,13 @@ const mapAt = (origin?: [number, number]) => ({ layerManager: { hasOrigin: origi
     assert.throws(() => centerOnMap(map, [-73.98, 40.75]),
         { message: "camera.center [-73.98, 40.75] has no point on this map yet: resolveCameraCenter(db, map, center) puts it in the CRS of the map's workspace, as the grammar does for the maps it draws." });
     const bare = mapAt();
-    await resolveCameraCenter(database('EPSG:3857', () => [{ x: 10, y: 20 }]).db, bare, [0.1, 0.2]);
+    await resolveCameraCenter(database('EPSG:3857', () => [{ i: 0, x: 10, y: 20 }]).db, bare, [0.1, 0.2]);
     assert.deepEqual(centerOnMap(bare, [0.1, 0.2]), [10, 20]);
 }
 
 // A quote in the CRS stays inside its string.
 {
-    const { db, queries } = database("EPSG:3395'; SELECT 1 --", () => [{ x: 1, y: 2 }]);
+    const { db, queries } = database("EPSG:3395'; SELECT 1 --", () => [{ i: 0, x: 1, y: 2 }]);
     await resolveCameraCenter(db, mapAt([0, 0]), [1, 2]);
     assert.match(queries[0].query, /'EPSG:3395''; SELECT 1 --'/);
 }
@@ -61,9 +62,9 @@ const mapAt = (origin?: [number, number]) => ({ layerManager: { hasOrigin: origi
         // Nothing is kept for the map.
         assert.throws(() => centerOnMap(map, [-73.98, 40.75]), /has no point on this map yet/);
     };
-    await refused(() => [{ x: Infinity, y: 4947858 }]);
-    await refused(() => [{ x: null, y: null }]);
-    await refused(() => [{ x: '1', y: '2' }]);
+    await refused(() => [{ i: 0, x: Infinity, y: 4947858 }]);
+    await refused(() => [{ i: 0, x: null, y: null }]);
+    await refused(() => [{ i: 0, x: '1', y: '2' }]);
     await refused(() => []);
     await refused(() => { throw new Error('Invalid Input Error: no CRS'); });
     await assert.rejects(resolveCameraCenter(database('EPSG:9999', () => { throw new Error('no CRS 9999'); }).db, mapAt([0, 0]), [1, 2]),
@@ -77,7 +78,7 @@ const mapAt = (origin?: [number, number]) => ({ layerManager: { hasOrigin: origi
     for (const center of [[-73.98, 40.75, 0], [-73.98], [181, 0], [0, -90.5], ['-73.98', '40.75'], { lon: 1, lat: 2 }, [NaN, 0], null])
         assert.equal(centerRefusal(center),
             `camera.center must be [longitude, latitude] in degrees, the longitude from -180 to 180 and the latitude from -90 to 90, not ${JSON.stringify(center)}.`);
-    const { db, queries } = database('EPSG:3395', () => [{ x: 1, y: 2 }]);
+    const { db, queries } = database('EPSG:3395', () => [{ i: 0, x: 1, y: 2 }]);
     await assert.rejects(resolveCameraCenter(db, mapAt([0, 0]), [200, 0]), /camera\.center must be \[longitude, latitude\] in degrees/);
     assert.equal(queries.length, 0, 'a center out of range is refused before any query');
 }

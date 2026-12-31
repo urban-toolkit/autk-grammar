@@ -8,9 +8,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const schema = JSON.parse(readFileSync(join(root, 'adapters/autk/build/autk-grammar-schema.json'), 'utf8'));
-const validate = new Ajv({ allErrors: true, allowUnionTypes: true }).compile(schema);
+// What Ajv says as it compiles the schema, which a host that does so by the README's recipe reads in its console.
+const said: string[] = [];
+const hear = (message: unknown) => said.push(String(message));
+const validate = new Ajv({ allErrors: true, allowUnionTypes: true, logger: { log: hear, warn: hear, error: hear } }).compile(schema);
 
 let failures = 0;
+if (said.length > 0) {
+    failures++;
+    console.error(`FAIL the schema compiles without a word: Ajv said ${said.length}, the first of them ${said[0]}`);
+}
 function expect(name: string, doc: unknown, valid: boolean) {
     const ok = validate(doc);
     if (ok !== valid) {
@@ -178,6 +185,76 @@ expect('render pass with a bad aggregation', { compute: [{ ...render, aggregatio
 const drawnTypes = ['surface', 'parks', 'water', 'roads', 'buildings', 'polygons', 'polylines'];
 expect('render pass with a layer of each type it draws', { compute: [{ ...render, layers: drawnTypes.map((type) => ({ id: type, dataRef: type, type })) }] }, true);
 expect('render pass with a points layer, which it cannot draw', { compute: [{ ...render, layers: [{ id: 'p', dataRef: 'p', type: 'points' }] }] }, false);
+const looking = (direction: unknown, viewpoints: Record<string, unknown> = {}) => ({ compute: [{ ...render, viewpoints: { dataRef: 'views', direction, ...viewpoints } }] });
+expect('render pass, each row its own way', looking({ bearing: 'bearing', pitch: 'pitch' }), true);
+expect('render pass, each row level', looking({ bearing: 'bearing' }, { strategy: { type: 'centroid' } }), true);
+expect('render pass, each row along a vector and to both sides', looking({ vector: 'normal', turns: [-30, 0, 30] }), true);
+expect('render pass, each row its own way and by sampling', looking({ bearing: 'bearing' }, { sampling: { directions: 8 } }), false);
+expect('render pass, each row its own way and by windows', looking({ bearing: 'bearing' }, { strategy: { type: 'building-windows', floors: 3 } }), false);
+expect('render pass with an empty direction', looking({}), false);
+expect('render pass with a direction by bearing and vector', looking({ bearing: 'bearing', vector: 'normal' }), false);
+expect('render pass with a direction by vector and pitch', looking({ vector: 'normal', pitch: 'pitch' }), false);
+expect('render pass with a pitch alone', looking({ pitch: 'pitch' }), false);
+expect('render pass with a bearing of its own', looking({ bearing: 90 }), false);
+expect('render pass with a direction as a column', looking('bearing'), false);
+expect('render pass with no turn', looking({ bearing: 'bearing', turns: [] }), false);
+expect('render pass with a turn as a number', looking({ bearing: 'bearing', turns: 30 }), false);
+expect('render pass with a turn as text', looking({ bearing: 'bearing', turns: ['30'] }), false);
+expect('render pass with a direction of a misspelled key', looking({ bearing: 'bearing', turn: [0] }), false);
+const byClass = (layer: Record<string, unknown> = {}, aggregation: Record<string, unknown> = {}) =>
+    ({ compute: [{ ...render, layers: [{ id: 'b', dataRef: 'b', type: 'buildings', classProperty: 'use', ...layer }, { id: 'g', dataRef: 'g', type: 'polygons' }], aggregation: { type: 'classes', by: 'class', ...aggregation } }] });
+expect('render pass by class', byClass(), true);
+expect('render pass by class, with the sky', byClass({ classProperty: 'compute.use' }, { includeBackground: true, backgroundLayerType: 'sky' }), true);
+expect('render pass by class, its layers under their ids', byClass({ classProperty: undefined }), true);
+expect('render pass by type, said aloud', byClass({ classProperty: undefined }, { by: 'type' }), true);
+expect('render pass by type, with a class column', byClass({}, { by: 'type' }), false);
+expect('render pass with a class column, and no by', byClass({}, { by: undefined }), false);
+expect('render pass by class, its column without a name', byClass({ classProperty: '' }), false);
+expect('render pass by class, its column a number', byClass({ classProperty: 3 }), false);
+expect('render pass by layer', byClass({ classProperty: undefined }, { by: 'layer' }), false);
+expect('render pass of objects by class', byClass({ classProperty: undefined }, { type: 'objects' }), false);
+expect('render pass of objects with a class column', byClass({}, { type: 'objects', by: undefined }), false);
+expect('render pass with an afterRef, which only an impact pass compares', byClass({ classProperty: undefined, afterRef: 'later' }), false);
+expect('render pass with a limit, which only an impact pass reads', { compute: [{ ...render, limit: { classes: 1 } }] }, false);
+const city = { id: 'city', dataRef: 'city', afterRef: 'city_with_tower', type: 'buildings', objectIdProperty: 'building_id' };
+const impactPass = (fields: Record<string, unknown> = {}) => ({ compute: [{ type: 'impact', outputTableName: 'change', layers: [city], viewpoints: { dataRef: 'eyes', sampling: { directions: 36 } }, aggregation: { type: 'classes', includeBackground: true }, ...fields }] });
+const impactLayer = (fields: Record<string, unknown>, more: Record<string, unknown> = {}) => impactPass({ layers: [{ ...city, ...fields }], ...more });
+const counting = { type: 'objects' };
+expect('impact pass', impactPass(), true);
+expect('impact pass with all a render pass takes', impactPass({ workspace: 'west', layerType: 'points', writeBack: true, camera: { fov: 45, clip: { near: 1, far: 1500 } }, tileSize: 96 }), true);
+expect('impact pass of objects', impactPass({ aggregation: counting, limit: { looks: 1, pixels: 0 } }), true);
+expect('impact pass by class, each row its own way', impactLayer({ classProperty: 'use' }, { aggregation: { type: 'classes', by: 'class' }, viewpoints: { dataRef: 'windows', direction: { vector: 'normal', turns: [-30, 0, 30] } }, limit: { classes: 2 } }), true);
+expect('impact pass with a layer of the second city alone', impactLayer({ dataRef: null }), true);
+expect('impact pass with a layer of the first city alone', impactLayer({ afterRef: null }), true);
+expect('impact pass with a layer that stays', impactPass({ layers: [city, { id: 'ground', dataRef: 'ground', type: 'polygons' }] }), true);
+expect('impact pass without a layer that changes', impactLayer({ afterRef: undefined }), false);
+expect('impact pass with a layer in neither city', impactLayer({ dataRef: null, afterRef: null }), false);
+expect('impact pass with a layer of no table that stays', impactPass({ layers: [city, { id: 'tower', dataRef: null, type: 'buildings' }] }), false);
+expect('impact pass with a layer without a table', impactLayer({ dataRef: undefined }), false);
+expect('impact pass with an afterRef without a name', impactLayer({ afterRef: '' }), false);
+expect('impact pass with an afterRef as false', impactLayer({ afterRef: false }), false);
+expect('impact pass with a misspelled key of a layer', impactLayer({ after: 'city_with_tower' }), false);
+expect('impact pass with a layer of points', impactLayer({ type: 'points' }), false);
+expect('impact pass without layers', impactPass({ layers: [] }), false);
+expect('impact pass without a table to write', impactPass({ outputTableName: undefined }), false);
+expect('impact pass without an aggregation', impactPass({ aggregation: undefined }), false);
+expect('impact pass with a misspelled key', impactPass({ limits: { classes: 1 } }), false);
+expect('impact pass with a misspelled key of its viewpoints', impactPass({ viewpoints: { dataRef: 'eyes', directions: 36 } }), false);
+expect('impact pass with a misspelled key of its aggregation', impactPass({ aggregation: { type: 'classes', background: 'sky' } }), false);
+expect('impact pass with a misspelled key of its camera', impactPass({ camera: { fovy: 45 } }), false);
+expect('impact pass by type with a class column', impactLayer({ classProperty: 'use' }), false);
+expect('impact pass of objects without the column of their ids', impactLayer({ objectIdProperty: undefined }, { aggregation: counting }), false);
+expect('impact pass of classes with the limit of objects', impactPass({ limit: { looks: 1 } }), false);
+expect('impact pass of objects with the limit of classes', impactPass({ aggregation: counting, limit: { classes: 1 } }), false);
+expect('impact pass with a limit below 0', impactPass({ limit: { classes: -1 } }), false);
+expect('impact pass with a limit as text', impactPass({ limit: { classes: '1' } }), false);
+expect('impact pass with a limit as a number', impactPass({ limit: 1 }), false);
+expect('impact pass with a limit of a misspelled measure', impactPass({ aggregation: counting, limit: { pixel: 1 } }), false);
+expect('impact pass from the windows of buildings', impactPass({ viewpoints: { dataRef: 'homes', strategy: { type: 'building-windows', floors: 3 } } }), true);
+expect('impact pass from the windows of buildings, by sampling', impactPass({ viewpoints: { dataRef: 'homes', strategy: { type: 'building-windows', floors: 3 }, sampling: { directions: 4 } } }), false);
+expect('impact pass with a name for the background it counts', impactPass({ aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' } }), true);
+expect('impact pass with a name for a background it does not count', impactPass({ aggregation: { type: 'classes', backgroundLayerType: 'sky' } }), false);
+expect('impact pass, each row its own way and by sampling', impactPass({ viewpoints: { dataRef: 'eyes', direction: { bearing: 'bearing' }, sampling: { directions: 4 } } }), false);
 const windowsPass = { type: 'windows', dataRef: 'b', floors: 3, outputTableName: 'w' };
 expect('windows pass', { compute: [windowsPass] }, true);
 expect('windows pass drawn as polygons, in a workspace', { compute: [{ ...windowsPass, layerType: 'polygons', workspace: 'west' }] }, true);
@@ -186,6 +263,16 @@ expect('windows pass without outputTableName', { compute: [(({ outputTableName, 
 expect('windows pass without dataRef', { compute: [(({ dataRef, ...rest }) => rest)(windowsPass)] }, false);
 expect('windows pass with floors as a string', { compute: [{ ...windowsPass, floors: '3' }] }, false);
 expect('windows pass with an unknown layer type', { compute: [{ ...windowsPass, layerType: 'windows' }] }, false);
+const byRowHeight = (fields: Record<string, unknown> = {}) => ({ compute: [{ type: 'windows', dataRef: 'b', rowHeight: 3.5, outputTableName: 'w', ...fields }] });
+expect('windows pass by the height of a row', byRowHeight(), true);
+expect('windows pass with a number and columns of the buildings', byRowHeight({ indexColumnName: 'window', columns: ['building_id', 'tags.name'] }), true);
+expect('windows pass with floors and rowHeight', byRowHeight({ floors: 3 }), false);
+expect('windows pass with a rowHeight of 0', byRowHeight({ rowHeight: 0 }), false);
+expect('windows pass with rowHeight as a string', byRowHeight({ rowHeight: '3.5' }), false);
+expect('windows pass with an empty indexColumnName', byRowHeight({ indexColumnName: '' }), false);
+expect('windows pass with indexColumnName as true', byRowHeight({ indexColumnName: true }), false);
+expect('windows pass with columns as a string', byRowHeight({ columns: 'building_id' }), false);
+expect('windows pass with a number among columns', byRowHeight({ columns: ['building_id', 3] }), false);
 const clustersPass = { type: 'clusters', dataRef: 'b', outputColumnName: 'cluster' };
 expect('clusters pass in place', { compute: [clustersPass] }, true);
 expect('clusters pass into a new table, drawn as polygons, in a workspace', { compute: [{ ...clustersPass, outputTableName: 'blocks', layerType: 'polygons', workspace: 'west' }] }, true);
@@ -195,7 +282,7 @@ expect('clusters pass with outputColumnName as a number', { compute: [{ ...clust
 expect('clusters pass with an unknown layer type', { compute: [{ ...clustersPass, outputTableName: 'blocks', layerType: 'blocks' }] }, false);
 // writeBack keeps a pass's result in autk-db. Keys the schema does not name are allowed, so each refused form is valid
 // until the key is typed.
-for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
+for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['impact', impactPass().compute[0]], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
     expect(`${kind} pass with writeBack`, { compute: [{ ...pass, writeBack: true }] }, true);
     expect(`${kind} pass with writeBack false`, { compute: [{ ...pass, writeBack: false }] }, true);
     expect(`${kind} pass with writeBack as a string`, { compute: [{ ...pass, writeBack: 'yes' }] }, false);
@@ -396,6 +483,26 @@ expect('route with a motion', cameraWith({ route, motion: [] }), false);
 expect('short route', cameraWith({ route: { path: [[0, 0]] } }), false);
 expect('route latitude', cameraWith({ route: { path: [[0, 0], [0, 91]] } }), false);
 expect('route duration', cameraWith({ route: { ...route, driveSeconds: 0 } }), false);
+const standAt = (fields: Record<string, unknown> = {}) => cameraWith({ standAt: { dataRef: 'found', direction: { bearing: 'bearing', pitch: 'pitch' }, ...fields } });
+expect('camera at the first row of a table', standAt(), true);
+expect('camera at a row picked from a list, through a lens', standAt({ key: 'view', picked: ['v12', 3], fov: 35 }), true);
+expect('camera at a row picked by its value', standAt({ key: 'view', picked: 'v12' }), true);
+expect('camera at a row, nothing picked', standAt({ key: 'view', picked: [] }), true);
+expect('camera at a row, looking along a vector', standAt({ direction: { vector: 'normal' } }), true);
+expect('camera at a row, looking level', standAt({ direction: { bearing: 'bearing' } }), true);
+expect('camera at a row picked without a key', standAt({ picked: 'v12' }), false);
+expect('camera at a row picked by an object', standAt({ key: 'view', picked: { view: 'v12' } }), false);
+expect('camera at a row without a direction', standAt({ direction: undefined }), false);
+expect('camera at a row of no table', standAt({ dataRef: '' }), false);
+expect('camera at a row, its direction empty', standAt({ direction: {} }), false);
+expect('camera at a row, by bearing and vector', standAt({ direction: { bearing: 'bearing', vector: 'normal' } }), false);
+expect('camera at a row, by vector and pitch', standAt({ direction: { vector: 'normal', pitch: 'pitch' } }), false);
+expect('camera at a row, by a bearing of its own', standAt({ direction: { bearing: 40 } }), false);
+expect('camera at a row, turned as a render pass', standAt({ direction: { bearing: 'bearing', turns: [-30, 0, 30] } }), false);
+expect('camera at a row through a lens of 0 degrees', standAt({ fov: 0 }), false);
+expect('camera at a row through a lens of 180 degrees', standAt({ fov: 180 }), false);
+expect('camera at a row, with a key of another name', standAt({ pick: 'v12' }), false);
+expect('camera at a row, with a zoom', { map: { ...layers, camera: { ...standAt().map.camera, zoom: 15 } } }, false);
 expect('camera motion of each step type', cameraWith({
     pitch: 30,
     motion: [
@@ -473,6 +580,13 @@ expect('layer widthBy empty', layer({ widthBy: '' }), false);
 expect('layer widthBy as a number', layer({ widthBy: 3 }), false);
 expect('layer drawn as another type', layer({ layerType: 'parks' }), true);
 expect('layer drawn as a type autk-map does not know', layer({ layerType: 'rivers' }), false);
+expect('layer drawn as windows', layer({ layerType: 'windows', getFnv: 'share' }), true);
+expect('layer of windows that replaces buildings', layer({ layerType: 'windows', replaces: 'building_id' }), true);
+expect('replaces on a layer of no type', layer({ replaces: 'building_id' }), false);
+expect('replaces on a layer of points', layer({ layerType: 'points', replaces: 'building_id' }), false);
+expect('replaces with an empty name', layer({ layerType: 'windows', replaces: '' }), false);
+expect('replaces as true', layer({ layerType: 'windows', replaces: true }), false);
+expect('a geojson source of windows, which only a layer draws', { data: [{ type: 'geojson', outputTableName: 'g', geojsonFileUrl: 'g.json', layerType: 'windows' }] }, false);
 expect('map without its controls', { map: { ...layers, showUi: false } }, true);
 expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
 expect('map without its legend, with its menu', { map: { ...layers, showUi: { legend: false } } }, true);
@@ -552,6 +666,20 @@ expect('plot axis title for the first axis only', plotWith({ axisLabels: ['Area'
 expect('plot axis titles as a string', plotWith({ axisLabels: 'Area' }), false);
 expect('plot axis title as a number', plotWith({ axisLabels: ['Area', 3] }), false);
 expect('plot axis titles alike', plotWith({ axisLabels: ['Area', 'Area'] }, 'scatter'), false);
+const shares = { startsWith: 'share_', domain: [0, 1], except: ['water'] };
+expect('parallel coordinates over a group of columns', plotWith({ axis: [shares] }, 'parallel-coordinates'), true);
+expect('parallel coordinates over a column and a group without ends', plotWith({ axis: ['a', { startsWith: 'share_' }] }, 'parallel-coordinates'), true);
+expect('table over a column and a group', plotWith({ axis: ['a', { startsWith: 'share_', except: [] }] }, 'table'), true);
+expect('table over a group with ends', plotWith({ axis: [shares] }, 'table'), false);
+for (const mark of ['scatter', 'bar'])
+    expect(`${mark} over a group of columns`, plotWith({ axis: ['a', { startsWith: 'share_' }] }, mark), false);
+expect('group of columns without its text', plotWith({ axis: [{ except: ['water'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with an empty text', plotWith({ axis: [{ startsWith: '' }] }, 'table'), false);
+expect('group of columns with another key', plotWith({ axis: [{ startsWith: 'share_', exclude: ['water'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with one end', plotWith({ axis: [{ ...shares, domain: [0] }] }, 'parallel-coordinates'), false);
+expect('group of columns with equal ends', plotWith({ axis: [{ ...shares, domain: [1, 1] }] }, 'parallel-coordinates'), false);
+expect('group of columns with ends as strings', plotWith({ axis: [{ ...shares, domain: ['0', '1'] }] }, 'parallel-coordinates'), false);
+expect('group of columns with except as a string', plotWith({ axis: [{ ...shares, except: 'water' }] }, 'parallel-coordinates'), false);
 expect('plot selection', plotWith({ selection: [0, 3] }, 'scatter'), true);
 expect('plot empty selection', plotWith({ selection: [] }), true);
 expect('plot selection of a negative row', plotWith({ selection: [-1] }), false);
@@ -664,7 +792,8 @@ const newKeys: Array<[string, string[]]> = [
     ['UrbanSpec', ['map.camera.center']],
     ['UrbanSpec', ['map.camera.motion', 'map.camera.motion.type', 'map.camera.motion.amount', 'map.camera.motion.seconds', 'map.camera.motion.pan']],
     ['CameraMotionStep', ['']],
-    ['WindowsComputeSpec', ['', 'type', 'workspace', 'dataRef', 'floors', 'outputTableName', 'layerType']],
+    ['WindowsComputeSpec', ['', 'type', 'workspace', 'dataRef', 'floors', 'rowHeight', 'indexColumnName', 'columns', 'outputTableName', 'layerType']],
+    ['MapLayerSpec', ['replaces']],
     ['ClustersComputeSpec', ['', 'type', 'workspace', 'dataRef', 'outputColumnName', 'outputTableName', 'layerType']],
     ['GpgpuComputeSpec', ['writeBack']],
     ['RenderComputeSpec', ['writeBack']],
@@ -679,6 +808,20 @@ const newKeys: Array<[string, string[]]> = [
         'plot.series', 'plot.scales', 'plot.scales.x', 'plot.scales.y', 'plot.scales.dimensions', 'plot.scales.x.domain',
         'plot.filter', 'plot.topK', 'plot.topK.k', 'plot.topK.others', 'plot.annotations',
     ]],
+    ['UrbanSpec', ['map.camera.standAt']],
+    ['CameraStand', ['', 'dataRef', 'key', 'picked', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'fov']],
+    ['StandingDirection', ['']],
+    ['RenderLayerSpec', ['classProperty']],
+    ['RenderViewpointsSpec', ['', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'direction.turns']],
+    ['ViewDirection', ['']],
+    ['RenderAggregationSpec', ['', 'by']],
+    ['RenderCameraSpec', ['']],
+    ['ImpactComputeSpec', [
+        '', 'type', 'workspace', 'outputTableName', 'layerType', 'writeBack', 'layers', 'layers.id', 'layers.dataRef', 'layers.afterRef', 'layers.type',
+        'layers.objectIdProperty', 'layers.classProperty', 'viewpoints', 'aggregation', 'limit', 'limit.classes', 'limit.looks', 'limit.pixels', 'camera', 'tileSize',
+    ]],
+    ['ImpactLayerSpec', ['']],
+    ['ImpactLimitSpec', ['']],
     ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
     ['TerrainTileSpec', ['', 'tileSource']],
     ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],
@@ -705,6 +848,8 @@ const newKeys: Array<[string, string[]]> = [
     ]],
     ['BoxPlotSpec', ['', 'mark', 'axis', 'transform']],
     ['HexbinPlotSpec', ['', 'mark', 'axis', 'transform']],
+    ['AxisGroup', ['', 'startsWith', 'domain', 'except']],
+    ['TableColumnGroup', ['', 'startsWith', 'except']],
 ];
 for (const [definition, paths] of newKeys) {
     for (const path of paths) {
