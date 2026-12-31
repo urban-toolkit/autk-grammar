@@ -4,6 +4,8 @@ import { enterWorkspace, tableKey, layerOf } from '../workspace';
 import { Targets, ComputeCache, ComputeLayerTypes, GeoJsonCache } from '../types';
 import { DrawnLayers, LayerExports, exportKey, exportOf, exportOptions, mapIdOf, osmElementsOf } from '../drawn';
 import { givenRows } from '../given-rows';
+import { boxInWorkspace, extentOfRows, lensRefusal } from '../lens';
+import type { Box, LensMap } from '../lens';
 import { propertyPath, setValueAtPath } from '../property-path';
 import { loadWindows, replaceBuildings, valuesHeld, windowValues } from '../windows-layer';
 import { rowKeys } from '../rows';
@@ -13,7 +15,7 @@ import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/
 // A path is read as autk-map reads getFnv: key by key, else as a key with dots in it, such as a join's `<table>.<column>`.
 import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, crsScaleAt, EARTH_RADIUS, isSupportedCrs, lonLatToCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
-import { AutkDb } from '@urban-toolkit/autk-db';
+import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
 import { extentOf } from './data';
 import { checkPointSize, planarPointSize } from '../point-size';
 import { loadFlows } from '../flows';
@@ -386,20 +388,39 @@ function checkLegend(spec: MapSpec, index: number): void {
         throw new Error(hidden);
 }
 
+/** Whether the installed autk-map has a lens, as 5.0.0 does not. */
+const hasLens = (map: object): map is LensMap => typeof (map as Partial<LensMap>).setLens === 'function';
+
 /**
  * Shows the color scale of the layer that sets `legend` in the map's legend, which otherwise shows the last layer whose
- * colors autk-map set. It sets the legend's layer alone, through the map UI's `activeLayer`: autk-map's
- * `changeActiveLayer` would also make that layer the only one of the map that picks. It refuses a layer drawn in one color.
+ * colors autk-map set. On a map left without its lens, neither is a layer in it, since the map draws none of those: the
+ * legend shows the last layer colored by value outside it, or nothing. It sets the legend's layer alone, through the map
+ * UI's `activeLayer`: autk-map's `changeActiveLayer` would also make that layer the only one of the map that picks. It
+ * refuses a layer drawn in one color.
  */
 function showLegendOf(map: AutkMap, spec: MapSpec): void {
-    const layerRef = spec.layerRefs.find((candidate) => candidate.legend === true);
-    if (!layerRef) return;
-    const layerId = layerIdOf(layerRef);
-    const layer = map.layerManager.searchByLayerId(layerId);
-    if (!layer?.layerRenderInfo.isColorMap)
-        throw new Error(`Layer "${layerId}": legend shows the color scale of a layer colored by value, and the layer is drawn in one color.`);
-    map.ui.activeLayer = layer;
+    const scaleOf = (layerRef: MapLayerSpec) => {
+        const layer = map.layerManager.searchByLayerId(layerIdOf(layerRef));
+        return layer?.layerRenderInfo.isColorMap ? layer : null;
+    };
+    const named = spec.layerRefs.find((candidate) => candidate.legend === true);
+    if (named && !scaleOf(named))
+        throw new Error(`Layer "${layerIdOf(named)}": legend shows the color scale of a layer colored by value, and the layer is drawn in one color.`);
+    const isLeftOut = (layerRef: MapLayerSpec) => layerRef.isLens === true && hasLens(map) && map.lens === null;
+    if (named && !isLeftOut(named)) map.ui.activeLayer = scaleOf(named);
+    else if (spec.layerRefs.some(isLeftOut))
+        map.ui.activeLayer = spec.layerRefs.filter((layerRef) => !isLeftOut(layerRef)).map(scaleOf).filter((layer) => layer !== null).pop() ?? null;
+    else return;
     map.ui.refreshLegend(null);
+}
+
+/** Refuses a map's `lens` (see `lensRefusal`), one the installed autk-map cannot draw, and a layer in the lens of a map that has none. */
+function checkLens(spec: MapSpec, index: number): void {
+    const refused = lensRefusal(spec.lens)
+        ?? (spec.lens && !hasLens(AutkMap.prototype) ? 'the installed autk-map has no lens. Take lens out of the map, or install an Autark release that has one.' : undefined);
+    if (refused) throw new Error(`Map ${index}: ${refused}`);
+    const inside = spec.lens ? undefined : spec.layerRefs.find((layerRef) => layerRef.isLens === true);
+    if (inside) throw new Error(`Layer "${layerIdOf(inside)}": isLens draws the layer in the lens of its map, which has none: give the map a lens.`);
 }
 
 /** The layer types that draw each kind of geometry, and how a refusal says so. */
@@ -792,6 +813,12 @@ function drawnRowKeys(map: AutkMap, layerId: string, keys: readonly string[], ke
     });
 }
 
+/** The box a raster covers, in the CRS of its cells, or `undefined` when it comes with none. A box can hold heights too. */
+function rasterBox({ bbox }: FeatureCollection): Box | undefined {
+    const box = bbox?.length === 6 ? [bbox[0], bbox[1], bbox[3], bbox[4]] : bbox?.slice(0, 4);
+    return box?.length === 4 && box.every(Number.isFinite) ? box as Box : undefined;
+}
+
 /**
  * Puts the origin of a map whose first layer is a raster at the middle of the raster, before autk-map loads it, so a
  * map that draws a raster alone, such as a heatmap, draws it. autk-map draws every layer of a map from one origin, the
@@ -802,10 +829,9 @@ function drawnRowKeys(map: AutkMap, layerId: string, keys: readonly string[], ke
  */
 function setRasterOrigin(map: AutkMap, raster: FeatureCollection): void {
     if(map.layerManager.hasOrigin) return;
-    const bbox = raster.bbox;
-    if(!bbox) return;
-    const [west, south, east, north] = bbox.length === 6 ? [bbox[0], bbox[1], bbox[3], bbox[4]] : [bbox[0], bbox[1], bbox[2], bbox[3]];
-    if(![west, south, east, north].every(Number.isFinite)) return;
+    const box = rasterBox(raster);
+    if(!box) return;
+    const [west, south, east, north] = box;
     map.layerManager.initializeOrigin({
         type: 'FeatureCollection',
         features: [{
@@ -926,6 +952,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 throw new Error(`Layer "${layerId}": colorMapCategoryColors colors the categories of a vector layer, and the layer is a raster: color its cells with colorMapInterpolator.`);
             if(type === 'raster')
                 checkRasterDomain(layerRef, layerId);
+            if(layerRef.isLens === true && (type === 'buildings' || type === 'windows'))
+                throw new Error(`Layer "${layerId}": the lens cuts what lies flat, and a layer of ${type} stands up: take isLens out of it.`);
 
             // A layer of windows draws every row its source gave, where autk-db's table can lack those of a wall.
             const given = type === 'windows' ? await givenRows(context, name, spec.workspace, { computed: computeCache, sources, exports }) : undefined;
@@ -1014,6 +1042,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
 
             if(layerRef.isSkip)
                 map.updateRenderInfo(layerId, { isSkip: true });
+
+            // Named in the render state of an autk-map with a lens, which checkLens asked for.
+            if(layerRef.isLens === true)
+                map.updateRenderInfo(layerId, { isLens: true } as Partial<LayerRenderInfo>);
 
             // When catchAllCategory is set, remap features whose property value is not
             // in colorMapDomain to the catch-all label, and extend the domain to include it.
@@ -1128,6 +1160,36 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
         return drawn;
     }
 
+    /**
+     * The extent of the table `name` of `workspace`, which `context` works in, or `undefined` when none of its rows has a shape:
+     * the box a raster comes with, and of any other table the one around its rows as its source gave them (see `givenRows`).
+     * autk-db keeps of each table what lies in the first one it loaded, which can be a part of a region, or none of it.
+     */
+    async function extentOfTable(context: AutkDb, name: string, workspace: string | undefined): Promise<Box | undefined> {
+        const key = tableKey(workspace, name);
+        const table = context.getTablesMetadata().find((candidate) => candidate.name === name);
+        if ((computeTypes?.get(key) ?? table?.type) === 'raster')
+            return rasterBox(computeCache?.get(key) ?? await context.getRaster(name) as unknown as FeatureCollection);
+        // A table of plain rows, such as a CSV one without geometryColumns, which autk-db does not export as a layer.
+        if (table && !isRenderableTable(table) && !computeCache?.has(key)) return undefined;
+        return extentOfRows(context, await givenRows(context, name, workspace, { computed: computeCache, sources, exports }));
+    }
+
+    /** Puts the lens of `spec` on `map` where it starts, unless it is left out, or its table has no shape, which the console says. */
+    async function loadLens(map: AutkMap, context: AutkDb, spec: MapSpec, index: number): Promise<void> {
+        const { lens } = spec;
+        if (typeof lens !== 'object' || lens.isSkip || !hasLens(map)) return;
+        const name = lens.dataRef;
+        const box = name === undefined ? await boxInWorkspace(context, lens.bbox!) : await extentOfTable(context, name, spec.workspace);
+        if (!box) {
+            console.warn(`Map ${index}: the map has no lens, since the table "${name}", where it starts, has no shape.`);
+            return;
+        }
+        if (box[0] >= box[2] || box[1] >= box[3])
+            throw new Error(`the table "${name}", where the lens starts, has no width or no height. A lens needs both.`);
+        map.setLens(box);
+    }
+
     return {
         async resolveMap(context: AutkDb | undefined, spec: MapSpec, index: number = 0, live: () => boolean = () => true): Promise<void> {
             if(!live()) return;
@@ -1160,6 +1222,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if(refusedUi)
                     throw new Error(`Map ${index}: ${refusedUi}`);
                 checkLegend(spec, index);
+                checkLens(spec, index);
                 // Refused before the map is made, so a refused camera leaves nothing on the page.
                 if (spec.camera?.fitBounds && spec.terrain) throw new Error('camera.fitBounds needs a flat map.');
                 if (spec.camera?.standAt && spec.terrain) throw new Error(`Map ${index}: camera.standAt needs a flat map, whose eye stands above z = 0: take terrain out.`);
@@ -1247,6 +1310,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         loadBasemap(map, spec, index);
                     if (spec.regions || spec.flows || spec.flowData)
                         await loadFlows(map, context, spec, live);
+                    await loadLens(map, context, spec, index)
+                        .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                     showLegendOf(map, spec);
                     if (spec.camera?.route) route = prepareRoute(map, spec.camera.route);
                     // The point the camera looks at, in the CRS of the map's workspace, which is current here.

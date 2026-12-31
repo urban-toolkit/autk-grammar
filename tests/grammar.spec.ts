@@ -1001,6 +1001,22 @@ test('selects the tiles of a basemap with isPick when the installed autk-map can
     expect(selection.length).toBeGreaterThan(0);
 });
 
+test('draws a lens when the installed autk-map has one, and refuses it, leaving no map, when it has none', async ({ page }) => {
+    const spec: UrbanSpec = { data: [zones], map: { lens: { dataRef: 'zones' }, layerRefs: [{ dataRef: 'zones', isLens: true }] } };
+    // A map without one draws with any autk-map, whose maps say whether they have a lens.
+    await runSpec(page, { data: [zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
+    const hasLens = await page.evaluate(() => 'setLens' in window.grammar.maps[0]);
+    console.log(`The installed autk-map has ${hasLens ? 'a' : 'no'} lens.`);
+
+    if (!hasLens) {
+        await expect(runSpec(page, spec)).rejects.toThrow('Map 0: the installed autk-map has no lens. Take lens out of the map, or install an Autark release that has one.');
+        expect(await mapsLeft(page)).toEqual({ maps: 0, controls: 0 });
+        return;
+    }
+    await runSpec(page, spec);
+    expect(await page.evaluate(() => (window.grammar.maps[0] as unknown as { lens: number[] | null }).lens)).toHaveLength(4);
+});
+
 test("reports a basemap's picks by its title, with the tiles' numbers as autk-map gives them, a million of them too", async ({ page }) => {
     // The test sends the event autk-map sends, so it runs with any autk-map.
     await serveTiles(page);

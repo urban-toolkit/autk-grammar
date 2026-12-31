@@ -815,6 +815,30 @@ data: [
 map: { terrain: { dataRef: 'elevation' }, camera: { zoom: 13.5, pitch: 60, bearing: 30 }, layerRefs: [{ dataRef: 'neighborhoods' }] },
 ```
 
+### `lens`
+
+A map's `lens` is a rectangle on the ground that people drag over the map, by its inside to move it, and by a side or a corner to resize it. The layers with `isLens: true` are drawn inside it alone, over the layers below them, so a second variable is read in its place without a second map. A drag draws the map again and runs nothing. Escape puts the lens back during a drag. The lens stays on its ground as the view zooms, turns and tilts, and lies on a `terrain`.
+
+```ts
+map: [
+  { id: 'before', lens: { dataRef: 'study_area' }, layerRefs: [{ dataRef: 'rain_before' }, { dataRef: 'humidity_before', isLens: true }] },
+  { id: 'after', lens: 'before', layerRefs: [{ dataRef: 'rain_after' }, { dataRef: 'humidity_after', isLens: true }] },
+]
+```
+
+| `lens` | Effect |
+|---|---|
+| `{ dataRef }` | It starts at the extent of a table, such as a region a person drew or a raster, of the workspace the map reads its layers from. No layer needs to draw the table. A GeoJSON source's table counts whole, also where autk-db cut it to the first one it loaded. Give that source after those of the layers, which autk-db would cut to it. With a table without a shape, the map has no lens, and the console says so. |
+| `{ bbox }` | It starts at a box, `[west, south, east, north]` in degrees (WGS84). The lens is upright in the CRS of the map's workspace, so where parallels slant, as in a UTM zone, it is the rectangle around the box. |
+| `isSkip: true` beside either | The lens is left out, and with it the layers in it. The legend then shows the last layer colored by value outside it. |
+| the `id` of another map | The lens of that map: both show it at one place, and a drag on either moves it on both. Any number of maps can name one map, which gives the lens its place. They read one workspace. |
+
+Any layer that lies flat can be in the lens, a raster, areas, lines or points, and it is picked there alone. A run refuses `isLens` on a layer of buildings or windows, which stand up, and on a map without a `lens`. Where a raster has no value, the layers below it show through: a plain area under it, in the lens too, tells the two apart.
+
+An app finds the lens on the map: `grammar.maps[0].lens` is where it is now, `[minX, minY, maxX, maxY]` in the CRS of the map's workspace, or `null`. `setLens` moves it, on every map that shares it, and autk-map's `MapEvent.LENS` tells of each move.
+
+This needs an autk-map that has a lens. autk-map 5.0.0 has none: with it, a run refuses `lens` before it makes the map.
+
 ### `map.params`
 
 Pass the id of a container in the grammar's `controls` target to mount native controls for a map.

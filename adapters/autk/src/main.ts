@@ -18,6 +18,8 @@ import { basemapTitleOf, layerIdOf, shownPicks } from "./adapters/map";
 import { enterWorkspace, layerOf, tableKey } from "./workspace";
 import { wiredAdapters } from "./compute-steps";
 import { mountParams } from './params';
+import { placedLenses, shareLenses } from './lens';
+import type { LensMap } from './lens';
 import { releaseTour, tourOf } from "./camera";
 import type { CameraTour } from "./camera";
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache, ComputeLayerTypes, GrammarEventEmitter } from "./types";
@@ -379,6 +381,7 @@ export class AutkGrammar {
         checkViewIds(spec);
         for (const plot of asList(spec.plot)) checkPlotKeys(plot);
         const plotColors = plotColorsOf(asList(spec.plot));
+        const lenses = placedLenses(asList(spec.map));
 
         this.destroy();
         // The generation this run draws its plots for, until destroy(), or the next run, moves it on.
@@ -394,7 +397,8 @@ export class AutkGrammar {
         // refuses calls no destroy(), so a run still loading then stays live.
         const live = () => this.grammarEngine === engine;
         const engine = createEngine({
-            spec,
+            // A map whose lens is another map's is handed the place that map's lens starts at.
+            spec: lenses.shared.length > 0 ? { ...spec, map: lenses.maps } : spec,
             adapters: {
                 // A run that was let go loads no more sources and runs no more passes: they would work in the next
                 // run's caches.
@@ -436,6 +440,7 @@ export class AutkGrammar {
             return map && mapSpec.basemap ? [{ map, mapIndex, mapId: mapIdOf(mapSpec, mapIndex), layerId: basemapTitleOf(mapSpec) }] : [];
         });
         this._wireLinks(spec);
+        this._handlerCleanups.push(...shareLenses(this._maps as unknown as LensMap[], lenses.shared));
         // The plots show their first selections in the run's colors too, though another run drew its plots since.
         if (this._plotRegistry.size > 0) setPlotColors(plotColors);
         this._pickFromTheStart(spec);

@@ -8,9 +8,9 @@ CI (`.github/workflows/e2e.yml`) runs them on every pull request to `main` and e
 
 - **locked**: the Autark versions in `package-lock.json`.
 - **latest**: the newest `@urban-toolkit/autk-*` releases on npm. A failure here while `locked` passes means a new Autark release broke the grammar.
-- **vendored**: the locked versions, with the autk-map and the autk-compute packed in `tests/vendor` in place of npm's, which can do what none on npm can yet. This leg runs the three test files that need them, and that fail with npm's: `tests/basemap-tiles.spec.ts` selects the tiles of a basemap and asks for them by their edges, `tests/impact.spec.ts` renders each row's own looks, counts by class, and compares two cities building by building, and `tests/shade.spec.ts` measures where buildings cast shade, and which of them do. The leg and the folder go once Autark releases the changes (see [`vendor/README.md`](vendor/README.md)).
+- **vendored**: the locked versions, with the autk-map and the autk-compute packed in `tests/vendor` in place of npm's, which can do what none on npm can yet. This leg runs the four test files that need them, and that fail with npm's: `tests/basemap-tiles.spec.ts` selects the tiles of a basemap and asks for them by their edges, `tests/lens.spec.ts` drags a map's lens and compares what it cuts, `tests/impact.spec.ts` renders each row's own looks, counts by class, and compares two cities building by building, and `tests/shade.spec.ts` measures where buildings cast shade, and which of them do. The leg and the folder go once Autark releases the changes (see [`vendor/README.md`](vendor/README.md)).
 
-The workflow names the set in the environment variable `AUTARK`. When it is `vendored`, `tests/playwright.config.ts` collects these three files alone, and otherwise every other test file.
+The workflow names the set in the environment variable `AUTARK`. When it is `vendored`, `tests/playwright.config.ts` collects these four files alone, and otherwise every other test file.
 
 ## Running locally
 
@@ -26,7 +26,7 @@ To run them as the `vendored` leg does, put the two packed packages in place of 
 ```sh
 rm -rf node_modules/.vite node_modules/@urban-toolkit/autk-map node_modules/@urban-toolkit/autk-compute
 mkdir node_modules/@urban-toolkit/autk-map node_modules/@urban-toolkit/autk-compute
-tar -xzf tests/vendor/urban-toolkit-autk-map-5.0.0-curio.2.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-map
+tar -xzf tests/vendor/urban-toolkit-autk-map-5.0.0-curio.6.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-map
 tar -xzf tests/vendor/urban-toolkit-autk-compute-5.0.0-curio.2.tgz --strip-components=1 -C node_modules/@urban-toolkit/autk-compute
 AUTARK=vendored npm run test:e2e
 ```
@@ -44,7 +44,7 @@ The DuckDB that autk-db runs in the page fetches its extensions from extensions.
 
 `tests/app/main.ts` sets `window.pageReady` last, once every helper is defined, so a new helper goes above that line. Each test opens the page with `openTestPage` (`tests/test-page.ts`), which waits for the flag. A page that loaded without it is opened again, at most twice, only when a request failed and no page error was seen; otherwise the test fails with an error that names the page error.
 
-`tests/test-page.ts` holds what more than one test file uses, since a test file cannot import another. It registers no hook, so each test file has its own `beforeEach` and `afterEach`. For the picks of a map, `runListening(page, spec)` runs a spec and keeps its `map:picking` events in `window.pickings`, and `pickMiddle(page, canvasId)` double-clicks the middle of a map and gives the event it sends. `serveTiles(page)` answers every tile a basemap of the source `exampleTiles` asks for, so no test asks a tile server. `colorsAt(page, points, name)` gives the color of a map at places of its workspace. A scene worked out by hand is laid out in meters around one place: `scene(name, rows, layerType?)` makes a source of it, `block(west, east, south, north)` a rectangle and `eye(x, y, z)` a point, `ground` is loaded first so that autk-db cuts nothing, and `workspaces: inMeters` keeps a meter on the ground as long as one of height.
+`tests/test-page.ts` holds what more than one test file uses, since a test file cannot import another. It registers no hook, so each test file has its own `beforeEach` and `afterEach`. For the picks of a map, `runListening(page, spec)` runs a spec and keeps its `map:picking` events in `window.pickings`, and `pickMiddle(page, canvasId)` double-clicks the middle of a map and gives the event it sends. `serveTiles(page)` answers every tile a basemap of the source `exampleTiles` asks for, so no test asks a tile server. `colorsAt(page, points, name, canvasId?)` gives the color of a map at places of its workspace. A scene worked out by hand is laid out in meters around one place: `scene(name, rows, layerType?)` makes a source of it, `block(west, east, south, north)` a rectangle and `eye(x, y, z)` a point, `ground` is loaded first so that autk-db cuts nothing, and `workspaces: inMeters` keeps a meter on the ground as long as one of height.
 
 `recordedImpact()` gives a scene another program measured, from `tests/data/recorded-impact.json`: 120 buildings of a city, three designs for one lot, what eight eyes in a landmark see of each building in 36 directions, and the sky over five points in the street, all before and with each design. It is the smallest part of the recorded scene that gives the recorded numbers: the buildings that change, every one on the same bearing from the eyes, and every one within 45 degrees of the vertical from the street. The numbers are percent, of 288 looks and their pixels and of 4,096 pixels of sky. The buildings are from OpenStreetMap, © OpenStreetMap contributors, under the Open Database License.
 

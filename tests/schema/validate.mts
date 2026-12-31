@@ -599,6 +599,23 @@ expect('basemap pickedComps of a negative number', basemap({ isPick: true, picke
 expect('basemap pickedComps of a number between two', basemap({ isPick: true, pickedComps: [1.5] }), false);
 expect('basemap pickedComps as strings', basemap({ isPick: true, pickedComps: ['1'] }), false);
 expect('basemap pickedComps as a number', basemap({ isPick: true, pickedComps: 1 }), false);
+const lens = (value: unknown, inside: object = { isLens: true }) => ({ map: { layerRefs: [{ dataRef: 't' }, { dataRef: 'inside', ...inside }], lens: value } });
+expect('lens at a box in degrees', lens({ bbox: [-71.09, 42.34, -71.06, 42.36] }), true);
+expect('lens at the extent of a table', lens({ dataRef: 'region' }), true);
+expect('lens left out', lens({ dataRef: 'region', isSkip: true }), true);
+expect("lens of another map", lens('before'), true);
+expect('lens without a layer in it', lens({ dataRef: 'region' }, {}), true);
+expect('lens without a place', lens({}), false);
+expect('lens left out without a place', lens({ isSkip: true }), false);
+expect('lens at two places', lens({ bbox: [-71.09, 42.34, -71.06, 42.36], dataRef: 'region' }), false);
+expect('lens of a map without a name', lens(''), false);
+expect('lens at the extent of no table', lens({ dataRef: '' }), false);
+expect('lens with a key of another name', lens({ dataRef: 'region', bounds: [0, 0, 1, 1] }), false);
+expect('lens at three edges', lens({ bbox: [-71.09, 42.34, -71.06] }), false);
+expect('lens past a pole', lens({ bbox: [-71.09, 42.34, -71.06, 95] }), false);
+expect('lens isSkip as a string', lens({ dataRef: 'region', isSkip: 'yes' }), false);
+expect('lens as true', lens(true), false);
+expect('layer isLens as a string', lens({ dataRef: 'region' }, { isLens: 'yes' }), false);
 expect('layer buildingsZeroHeight', layer({ buildingsZeroHeight: true }), true);
 expect('layer buildingsZeroHeight as a string', layer({ buildingsZeroHeight: 'yes' }), false);
 expect('layer skippedComps', layer({ skippedComps: [2, 5] }), true);
@@ -846,6 +863,9 @@ const newKeys: Array<[string, string[]]> = [
         'plot.series', 'plot.scales', 'plot.scales.x', 'plot.scales.y', 'plot.scales.dimensions', 'plot.scales.x.domain',
         'plot.filter', 'plot.topK', 'plot.topK.k', 'plot.topK.others', 'plot.annotations',
     ]],
+    ['MapLayerSpec', ['isLens']],
+    ['UrbanSpec', ['map.lens', 'map.lens.bbox', 'map.lens.dataRef', 'map.lens.isSkip']],
+    ['LensSpec', ['']],
     ['UrbanSpec', ['map.camera.standAt']],
     ['CameraStand', ['', 'dataRef', 'key', 'picked', 'direction', 'direction.bearing', 'direction.pitch', 'direction.vector', 'fov']],
     ['StandingDirection', ['']],
