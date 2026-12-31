@@ -1,12 +1,12 @@
 import { PlotAdapter, PlotSpec, PlotMark } from '@urban-toolkit/the-urban-grammar';
-import { enterWorkspace, tableKey, layerOf } from '../workspace';
+import { enterWorkspace, plainRowsOf, tableKey, layerOf } from '../workspace';
 import { Targets, PlotRegistry, GeoJsonCache, ComputeCache } from '../types';
 import { addPlotLink, checkLinkedRows, exportKey, exportOf, exportOptions, osmElementsOf } from '../drawn';
 import type { DrawnLayer, DrawnLayers, LayerExports, PlotCollections, PlotLinks, PlotRows } from '../drawn';
 import { rowKeys, translateIds } from '../rows';
 import { checkPlotSelection, openAxis, plotKey, plotOptions, plotSize } from '../plot-options';
 import type { PlotColors } from '../plot-options';
-import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
+import { AutkDb } from '@urban-toolkit/autk-db';
 import { AutkPlot, PlotEvent as AutkPlotEvent, PlotStyle } from '@urban-toolkit/autk-plot';
 import type { PlotEventData, PlotType, PlotTransformConfig } from '@urban-toolkit/autk-plot';
 import type { ColorHEX } from '@urban-toolkit/autk-core';
@@ -101,13 +101,7 @@ export function linkPlotToLayer(plot: AutkPlot, rows: () => readonly string[], e
  * geometry. autk-plot reads only the features' properties.
  */
 async function tableRows(db: AutkDb, name: string, key: string, exports?: LayerExports, osmElements?: boolean): Promise<FeatureCollection> {
-    const table = db.getTablesMetadata().find((candidate) => candidate.name === name);
-    if (table && !isRenderableTable(table)) {
-        const rows = await db.getTable(name);
-        // A feature without a geometry, which GeoJSON allows and the plot does not read.
-        return { type: 'FeatureCollection', features: rows.map((properties) => ({ type: 'Feature', geometry: null, properties })) } as unknown as FeatureCollection;
-    }
-    return exportOf(exports, exportKey(key, osmElements), () => layerOf(db, name, exportOptions(osmElements)));
+    return await plainRowsOf(db, name) ?? exportOf(exports, exportKey(key, osmElements), () => layerOf(db, name, exportOptions(osmElements)));
 }
 
 /**

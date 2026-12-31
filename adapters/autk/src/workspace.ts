@@ -1,4 +1,4 @@
-import { AutkDb, DEFAULT_WORKSPACE_NAME } from '@urban-toolkit/autk-db';
+import { AutkDb, DEFAULT_WORKSPACE_NAME, isRenderableTable } from '@urban-toolkit/autk-db';
 import type { FeatureCollection } from 'geojson';
 
 /**
@@ -21,6 +21,18 @@ export async function enterWorkspace(db: AutkDb, workspace?: string): Promise<vo
  */
 export async function layerOf(db: AutkDb, name: string, options?: Parameters<AutkDb['getLayer']>[1]): Promise<FeatureCollection> {
     return await db.getLayer(name, options) as FeatureCollection;
+}
+
+/**
+ * The rows of the table `name` when it has no geometry, such as a CSV or JSON table loaded without `geometryColumns`, which
+ * autk-db does not export as a layer: each is a feature without a geometry, which GeoJSON allows and its types do not.
+ * `undefined` for a layer, and for a table the database does not know.
+ */
+export async function plainRowsOf(db: AutkDb, name: string): Promise<FeatureCollection | undefined> {
+    const table = db.getTablesMetadata().find((candidate) => candidate.name === name);
+    if (!table || isRenderableTable(table)) return undefined;
+    const rows = await db.getTable(name);
+    return { type: 'FeatureCollection', features: rows.map((properties) => ({ type: 'Feature', geometry: null, properties })) } as unknown as FeatureCollection;
 }
 
 /**

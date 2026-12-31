@@ -2036,7 +2036,7 @@ type GpgpuComputeBase = {
 }
 
 /**
- * Where a GPGPU or clusters pass writes its result. A render, impact or windows pass declares its own `outputTableName`,
+ * Where a GPGPU or clusters pass writes its result. A render, impact, shade or windows pass declares its own `outputTableName`,
  * `layerType` and `writeBack`.
  */
 type ComputeOutput = {
@@ -2389,6 +2389,238 @@ export type ImpactComputeSpec = {
 }
 
 /**
+ * A layer of buildings that cast shade in a shade pass. Their heights and bases are read from the tags autk-core draws a
+ * building by, as it reads them: a piece without a height casts no shade, and one without a base stands on the ground.
+ * @propertyNames {"enum": ["id", "dataRef", "type", "objectIdProperty", "heightScale"]}
+ */
+export type ShadeLayerSpec = {
+    /**
+     * Name given to the layer in the pass. Letters, digits and underscores, not starting with a digit.
+     * @pattern ^[A-Za-z_][A-Za-z0-9_]*$
+     */
+    id: string,
+    /**
+     * Name of the table of the buildings.
+     * @minLength 1
+     */
+    dataRef: string,
+    /** Only buildings cast shade. */
+    type: 'buildings',
+    /**
+     * Property that holds the id of each row's building. Rows that share an id are the pieces of one building. Ids are
+     * compared as text. Without it, each row is a building. A run refuses a row without an id.
+     * @minLength 1
+     */
+    objectIdProperty?: string,
+    /**
+     * Factor the heights are multiplied by, for a city twice as tall, for example. Bases stay as they are, so that a taller
+     * city never gives a street more sun. With the strategy `surfaces`, a run asks for `objectIdProperty` beside it. Defaults
+     * to 1.
+     * @exclusiveMinimum 0
+     */
+    heightScale?: number,
+}
+
+/**
+ * The steps of the sun a shade pass measures: a table with a row for each, in the order of time. Its columns are
+ * `azimuth`, `elevation`, `minutes` and `day`, and a key of one of these names says another column, by its dot path. The
+ * rows are read in the order their source gave them.
+ * @propertyNames {"enum": ["dataRef", "workspace", "tolerance", "azimuth", "elevation", "minutes", "day"]}
+ */
+export type SunStepsSpec = {
+    /**
+     * Name of the table of the steps.
+     * @minLength 1
+     */
+    dataRef: string,
+    /** Workspace of that table, where it is not the pass's own. `autk` names the default one. */
+    workspace?: WorkspaceName,
+    /**
+     * Degrees within which the sun's directions count as one, so that a year takes few pictures. Each step then has its
+     * shade from the middle of its group. Within 2 degrees a point is about 2 minutes a day off, and within 5 about 8.
+     * Defaults to 0, each direction its own.
+     * @minimum 0
+     */
+    tolerance?: number,
+    /**
+     * Column of the sun's compass bearing at the middle of a step, in degrees clockwise from true north. Defaults to `azimuth`.
+     * @minLength 1
+     */
+    azimuth?: string,
+    /**
+     * Column of the sun's angle above the horizon there, in degrees. At 0 or below, the sun is down, and the step counts as
+     * neither shade nor sun. Defaults to `elevation`.
+     * @minLength 1
+     */
+    elevation?: string,
+    /**
+     * Column of a step's length, in minutes above 0. Defaults to `minutes`.
+     * @minLength 1
+     */
+    minutes?: string,
+    /**
+     * Column of the day a step is on, by which the minutes of a day are averaged, and at whose end a run of shade ends. The
+     * rows of a day come together. Defaults to `day`.
+     * @minLength 1
+     */
+    day?: string,
+}
+
+/**
+ * Where a shade pass measures on the rows of its receivers.
+ *
+ * - `cells`: on the ground of areas, in the middle of each square cell of `spacing` meters. The result is one raster over
+ *   their box, without a value in a cell outside the areas or under a building.
+ * - `inside`: in the same cells, area by area. The result is the areas, each with the mean of its open ground.
+ * - `along`: on the ground along lines, in the middles of equal pieces, none longer than `spacing`.
+ * - `points`: at each row's own point, at its own height.
+ * - `surfaces`: on the walls and roofs of buildings, by the `objectIdProperty` of the receivers. The result has a row for
+ *   each building.
+ *
+ * A `spacing` beside `points` is let be, so that one document can take any strategy.
+ * @if { "type": "object", "properties": { "type": { "enum": ["cells", "inside", "along"] } } }
+ * @then { "required": ["spacing"], "not": { "required": ["normal"] } }
+ * @else { "not": { "required": ["normal"], "properties": { "type": { "const": "surfaces" } } } }
+ * @propertyNames {"enum": ["type", "spacing", "normal"]}
+ */
+export type ShadeStrategySpec = {
+    /** How the points lie on the rows. */
+    type: 'cells' | 'inside' | 'along' | 'points' | 'surfaces',
+    /**
+     * Meters between points. For `surfaces`, each triangle of a wall or a roof is halved until no side is longer than twice
+     * that, and without it each has one point, in its middle.
+     * @exclusiveMinimum 0
+     */
+    spacing?: number,
+    /**
+     * For `points`, column of the way each point faces, a direction `[x, y, z]` along east, north and up, such as the
+     * `normal` of a windows table. A point the sun is behind is in shade. Without it, a point faces up.
+     * @minLength 1
+     */
+    normal?: string,
+}
+
+/**
+ * The rows whose shade a shade pass measures. Each keeps its shape and its columns in the result.
+ * @if { "type": "object", "properties": { "strategy": { "type": "object", "properties": { "type": { "const": "surfaces" } } } } }
+ * @then { "required": ["objectIdProperty"] }
+ * @propertyNames {"enum": ["dataRef", "objectIdProperty", "strategy"]}
+ */
+export type ShadeReceiversSpec = {
+    /**
+     * Name of their table.
+     * @minLength 1
+     */
+    dataRef: string,
+    /**
+     * Property that holds the id of each building, for the strategy `surfaces`, which needs it: rows that share an id are the
+     * pieces of one building, and a building stands as high as in the layer that has its id. Any other strategy lets it be.
+     * @minLength 1
+     */
+    objectIdProperty?: string,
+    /** Where the points are on each row. */
+    strategy: ShadeStrategySpec,
+}
+
+/** A column a shade pass measures for each row, under `compute`, or the band of it in a raster. */
+export type ShadeMeasure = 'shade_minutes' | 'longest_shade_minutes' | 'sun_minutes' | 'shade_share';
+
+/**
+ * Counts, in place of minutes for each receiver, who casts the shade on the open ground of its areas.
+ * @propertyNames {"enum": ["type", "rule", "points"]}
+ */
+export type ShadeCastersSpec = {
+    /** Counts the buildings that cast the shade. */
+    type: 'casters',
+    /**
+     * Who is credited where several buildings stand between a point and the sun: `overlap`, all of them, the default, or
+     * `nearest`, the first one from the point.
+     */
+    rule?: 'overlap' | 'nearest',
+    /**
+     * The most cells to ask from: every k-th open one is, so that no more are. Defaults to 2,000.
+     * @minimum 1
+     * @multipleOf 1
+     */
+    points?: number,
+}
+
+/**
+ * Where buildings cast shade, and for how long, by pictures of the city taken from the sun, one a direction. Its result is
+ * stored as the table `outputTableName`, with four measures under `compute`: `shade_minutes`, the minutes in shade a day,
+ * on average over the days, `longest_shade_minutes`, the longest unbroken shade on any one day, on average over the points
+ * of a row, `sun_minutes`, the other minutes with the sun up, and `shade_share`, the part in shade, from 0 to 1. A row
+ * nothing measures holds `null`. Beside them, `sun_tolerance` says the tolerance the sun's directions were merged with,
+ * `open_ground` the square meters measured of an area, and `faces` those of a building's walls and roofs.
+ *
+ * With the aggregation `casters`, it has a row for each building that shades the open ground of the areas instead, with
+ * `shade_area`, the square meters it shades, on average over the time the sun is up, `shade_minutes`, `share`, its part of
+ * all the shade there, and `rank`, 1 for the most.
+ *
+ * The pass measures in meters: tables in degrees, feet or a Mercator are moved to the UTM zone of the receivers' middle to
+ * be measured, and the rows go out with the shapes they came with. Every row a GeoJSON source gave is read whole. With the
+ * autk-compute of Autark 5.0.0, which takes no such pictures, a run refuses the pass. Read by the Autark adapter only.
+ * @if { "type": "object", "required": ["aggregation"] }
+ * @then { "type": "object", "not": { "anyOf": [{ "required": ["by"] }, { "required": ["measures"] }, { "required": ["resolution"] }, { "required": ["receivers"], "properties": { "receivers": { "type": "object", "required": ["strategy"], "properties": { "strategy": { "type": "object", "required": ["type"], "properties": { "type": { "not": { "const": "inside" } } } } } } } }, { "required": ["layers"], "properties": { "layers": { "type": "array", "contains": { "type": "object", "not": { "required": ["objectIdProperty"] } } } } }] } }
+ * @propertyNames {"enum": ["type", "workspace", "outputTableName", "layerType", "writeBack", "layers", "sun", "receivers", "by", "measures", "aggregation", "resolution"]}
+ */
+export type ShadeComputeSpec = {
+    /** Selects a shade pass. */
+    type: 'shade',
+    /** Workspace of the tables the pass reads and writes. */
+    workspace?: WorkspaceName,
+    /**
+     * Name of the table that receives the result. Later passes, maps and plots read it by this name.
+     * @minLength 1
+     */
+    outputTableName: string,
+    /**
+     * How the map draws the new table. Defaults to the type of the receivers' table, to `buildings` for `surfaces` and
+     * `casters`, and for `cells` it is `raster`, which no other type takes the place of.
+     */
+    layerType?: LayerType,
+    /**
+     * Also keep the result in autk-db as the table `outputTableName`, in the pass's workspace, so the sources that run
+     * after compute (`after: 'compute'`) read it there, as a render pass's. A run refuses it for the raster of `cells`, and
+     * for the rows of several values of `by`, which have no shape.
+     */
+    writeBack?: boolean,
+    /**
+     * The buildings that cast shade.
+     * @minItems 1
+     */
+    layers: ShadeLayerSpec[],
+    /** When the sun stands where. */
+    sun: SunStepsSpec,
+    /** Where shade is measured. */
+    receivers: ShadeReceiversSpec,
+    /**
+     * Column of the sun's table, by its dot path, whose values are measured apart, such as a month, a day or an hour. The
+     * result then has a row for each receiver and value, with that value and each column of the sun's table that has one
+     * value there, and a raster a band for each measure and value, such as `shade_minutes_7`, for 31 values at most. Rows of
+     * several values have no shape. Without it, all steps are measured together.
+     * @minLength 1
+     */
+    by?: string,
+    /**
+     * The measures to give. Defaults to all four, and for a raster to `shade_minutes` and `longest_shade_minutes`.
+     * @minItems 1
+     * @uniqueItems true
+     */
+    measures?: ShadeMeasure[],
+    /** Set to `{ "type": "casters" }`, a row for each building that casts the shade, in place of minutes. It takes `inside`. */
+    aggregation?: ShadeCastersSpec,
+    /**
+     * Pixels a side of the sun's pictures. Defaults to 4096, or to 2048, 1024 or 512 where a pixel is then still 25
+     * centimeters or less.
+     * @minimum 8
+     * @maximum 8192
+     * @multipleOf 1
+     */
+    resolution?: number,
+}
+
+/**
  * Buildings' windows as a table of their own: one point a window, placed along each building's facades as a render
  * pass's `building-windows` viewpoints are, at the middle of the window. Each point is a feature whose id is the
  * window's, with `properties` that name its building (`sourceFeatureIndex`, the building's row in `dataRef`), its
@@ -2459,10 +2691,11 @@ export type ClustersComputeSpec = ComputeOutput & {
 
 /**
  * One entry of `compute`: a {@link GpgpuComputeSpec} without a `type` or with `type: 'gpgpu'`, a {@link RenderComputeSpec}
- * with `type: 'render'`, an {@link ImpactComputeSpec} with `type: 'impact'`, a {@link WindowsComputeSpec} with
- * `type: 'windows'`, or a {@link ClustersComputeSpec} with `type: 'clusters'`.
+ * with `type: 'render'`, an {@link ImpactComputeSpec} with `type: 'impact'`, a {@link ShadeComputeSpec} with
+ * `type: 'shade'`, a {@link WindowsComputeSpec} with `type: 'windows'`, or a {@link ClustersComputeSpec} with
+ * `type: 'clusters'`.
  */
-export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | ImpactComputeSpec | WindowsComputeSpec | ClustersComputeSpec
+export type ComputeSpec = GpgpuComputeSpec | RenderComputeSpec | ImpactComputeSpec | ShadeComputeSpec | WindowsComputeSpec | ClustersComputeSpec
 
 /**
  * How the maps and plots of a specification are arranged on the page.

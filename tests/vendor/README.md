@@ -19,13 +19,14 @@ Once Autark releases the changes of a package, its tarball goes and `tests/playw
 
 SHA-256: `6a3d72c6796973c95b0ae60862ac93044d2c677cfe01d3f97c382e0673db6465`
 
-## An autk-compute that takes the looks themselves, and counts classes and pixels
+## An autk-compute that takes the looks themselves, counts classes and pixels, and takes pictures from the sun
 
-`urban-toolkit-autk-compute-5.0.0-curio.1.tgz` is autk-compute 5.0.0 with changes that no autk-compute on npm has yet. `tests/impact.spec.ts` needs it, whose render passes look each row's own way and count by class, and whose impact passes count each building's pixels. With npm's, a run refuses them, which `tests/grammar.spec.ts` shows.
+`urban-toolkit-autk-compute-5.0.0-curio.2.tgz` is autk-compute 5.0.0 with changes that no autk-compute on npm has yet. `tests/impact.spec.ts` needs it, whose render passes look each row's own way and count by class, and whose impact passes count each building's pixels, and so does `tests/shade.spec.ts`, whose passes measure shade. With npm's, a run refuses them, which `tests/grammar.spec.ts` shows.
 
 - A pass can take its looks one by one, `viewpoints.samples`, in place of a strategy and a sampling.
 - A layer can count under a name of its own, `countAs`, in place of its type.
 - A count of objects can add up each one's pixels, `coverage: 'tile-pixels'`, as Autark's main does.
 - A pass hands the GPU its work in smaller pieces, so a long one does not hang the page. The numbers stay the same.
+- `ComputeRender` takes pictures of a mesh from given directions, such as the sun's, and says which points it hides from each, and `ComputeRaycast` follows rays through it, as both do on Autark's main. `GpuWorkspace` keeps their answers on the graphics card for the next kernel.
 
-SHA-256: `c37ceec65eb6213203d7a8b7b85dfba736bf931761e2aa48217ff5407113081c`
+SHA-256: `5ccc696caa6ef08a63cff09d2e21286ee9896efba0df2c2765a4910342bc2b9e`

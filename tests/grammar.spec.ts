@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { PNG } from 'pngjs';
 import type {
     BasemapSpec, CameraMotionStep, CameraSpec, ColorMapInterpolator, ComputeSpec, CustomDataSourceSpec, DataSourceSpec, GeoTiffDataSourceSpec,
-    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, TerrainSpec, UrbanSpec,
+    HeatmapSourceSpec, ImpactComputeSpec, MapLayerSpec, MapSpec, PlotSpec, RenderComputeSpec, ShadeComputeSpec, TerrainSpec, UrbanSpec,
 } from '@urban-toolkit/the-urban-grammar';
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
@@ -3522,6 +3522,24 @@ test("refuses an impact pass that compares nothing or looks from nowhere, and on
     const refused = await attempt({ aggregation: { type: 'objects' } }).then(() => undefined, (error: Error) => error.message);
     if (refused === undefined) expect(await computedOf(page, 'x')).toMatchObject([{ after_looks: 1, after_pixels: 0.5, stands: 'after' }]);
     else expect(refused).toContain("Impact pass \"x\": the installed autk-compute cannot count each building's pixels over all looks. Count classes, or install an Autark release that can.");
+});
+
+test('measures shade, or refuses the pass when the installed autk-compute takes no pictures from the sun', async ({ page }) => {
+    // An eye on the ground 30 m behind a tower 60 m tall, and the sun 45 degrees up on the other side.
+    const attempt = (fields: Partial<ShadeComputeSpec> = {}) => runSpec(page, {
+        workspaces: inMeters,
+        data: [
+            ground, scene('city', [[block(-20, 20, -10, 10), { height: 60 }]], 'buildings'), scene('eyes', [[eye(0, 40, 0)]]),
+            { type: 'json', outputTableName: 'sun', jsonObject: [{ azimuth: 180, elevation: 45, minutes: 60, day: 1 }] },
+        ],
+        compute: [{ type: 'shade', outputTableName: 'x', layers: [{ id: 'city', dataRef: 'city', type: 'buildings' }], sun: { dataRef: 'sun' }, receivers: { dataRef: 'eyes', strategy: { type: 'points' } }, ...fields }],
+    });
+    // Refused by every autk-compute, before it is asked.
+    await expect(attempt({ resolution: 3 })).rejects.toThrow('Shade pass "x": resolution must be a whole number of pixels from 8 to 8192, not 3.');
+    // Autark 5.0.0's autk-compute takes none. One that does, as that of tests/vendor (see shade.spec.ts), finds the eye in shade.
+    const refused = await attempt().then(() => undefined, (error: Error) => error.message);
+    if (refused === undefined) expect(await computedOf(page, 'x')).toMatchObject([{ shade_minutes: 60, sun_minutes: 0 }]);
+    else expect(refused).toContain('Shade pass "x": the installed autk-compute cannot take pictures from the sun. Install an Autark release that can.');
 });
 
 test('draws the windows of a building-windows render pass as points', async ({ page }) => {

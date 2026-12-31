@@ -255,6 +255,44 @@ expect('impact pass from the windows of buildings, by sampling', impactPass({ vi
 expect('impact pass with a name for the background it counts', impactPass({ aggregation: { type: 'classes', includeBackground: true, backgroundLayerType: 'sky' } }), true);
 expect('impact pass with a name for a background it does not count', impactPass({ aggregation: { type: 'classes', backgroundLayerType: 'sky' } }), false);
 expect('impact pass, each row its own way and by sampling', impactPass({ viewpoints: { dataRef: 'eyes', direction: { bearing: 'bearing' }, sampling: { directions: 4 } } }), false);
+const shadeLayer = { id: 'city', dataRef: 'city', type: 'buildings', objectIdProperty: 'building_id' };
+const shadePass = (fields: Record<string, unknown> = {}) => ({ compute: [{ type: 'shade', outputTableName: 'shade', layers: [shadeLayer], sun: { dataRef: 'sun' }, receivers: { dataRef: 'area', strategy: { type: 'inside', spacing: 4 } }, ...fields }] });
+const shadeOn = (strategy: unknown, receivers: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => shadePass({ receivers: { dataRef: 'area', strategy, ...receivers }, ...fields });
+const shadeLayers = (fields: Record<string, unknown>, more: Record<string, unknown> = {}) => shadePass({ layers: [{ ...shadeLayer, ...fields }], ...more });
+const shadeSun = (fields: Record<string, unknown>) => shadePass({ sun: { dataRef: 'sun', ...fields } });
+const shadeCasters = (fields: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => shadePass({ aggregation: { type: 'casters', ...fields }, ...more });
+expect('shade pass', shadePass(), true);
+expect('shade pass with all it takes', shadePass({ workspace: 'west', layerType: 'polygons', writeBack: true, by: 'month', measures: ['shade_minutes', 'longest_shade_minutes', 'sun_minutes', 'shade_share'], resolution: 1024 }), true);
+expect('shade pass with a sun of other columns, in another workspace', shadeSun({ workspace: 'autk', tolerance: 2, azimuth: 'sun.bearing', elevation: 'sun.up', minutes: 'length', day: 'date' }), true);
+for (const strategy of [{ type: 'cells', spacing: 4 }, { type: 'inside', spacing: 0.5 }, { type: 'along', spacing: 5 }, { type: 'points' }, { type: 'points', spacing: 4, normal: 'normal' }, { type: 'surfaces' }, { type: 'surfaces', spacing: 8 }])
+    expect(`shade pass on ${JSON.stringify(strategy)}, with an id beside`, shadeOn(strategy, { objectIdProperty: 'building_id' }), true);
+for (const strategy of [{ type: 'cells' }, { type: 'inside' }, { type: 'along' }, { type: 'cells', spacing: 0 }, { type: 'surfaces', spacing: '4' }, { type: 'cells', spacing: 4, normal: 'normal' }, { type: 'surfaces', normal: 'normal' }, { type: 'points', normal: '' }, { type: 'grid', spacing: 4 }, { type: 'cells', space: 4 }, 'cells', undefined])
+    expect(`shade pass on ${JSON.stringify(strategy)}`, shadeOn(strategy, { objectIdProperty: 'building_id' }), false);
+expect('shade pass on surfaces without the column of their ids', shadeOn({ type: 'surfaces' }), false);
+expect('shade pass on receivers with a misspelled key', shadeOn({ type: 'points' }, { data: 'x' }), false);
+expect('shade pass on receivers without a table', shadeOn({ type: 'points' }, { dataRef: undefined }), false);
+expect('shade pass without receivers', shadePass({ receivers: undefined }), false);
+expect('shade pass without a sun', shadePass({ sun: undefined }), false);
+expect('shade pass with a sun as text', shadePass({ sun: 'sun' }), false);
+expect('shade pass with a tolerance below 0', shadeSun({ tolerance: -1 }), false);
+expect('shade pass with a bearing of its own', shadeSun({ azimuth: 180 }), false);
+expect('shade pass with a misspelled key of its sun', shadeSun({ altitude: 'elevation' }), false);
+expect('shade pass without layers', shadePass({ layers: [] }), false);
+expect('shade pass with a layer of roads', shadeLayers({ type: 'roads' }), false);
+expect('shade pass with a layer twice as tall', shadeLayers({ heightScale: 2 }), true);
+expect('shade pass with a layer of no height', shadeLayers({ heightScale: 0 }), false);
+expect('shade pass with a misspelled key of a layer', shadeLayers({ scale: 2 }), false);
+expect('shade pass without a table to write', shadePass({ outputTableName: undefined }), false);
+expect('shade pass with a misspelled key', shadePass({ groupBy: 'month' }), false);
+expect('shade pass by a column without a name', shadePass({ by: '' }), false);
+for (const measures of [[], ['shade'], ['shade_share', 'shade_share'], 'shade_share']) expect(`shade pass of measures ${JSON.stringify(measures)}`, shadePass({ measures }), false);
+for (const resolution of [4, 8193, 512.5, '512']) expect(`shade pass with a resolution of ${JSON.stringify(resolution)}`, shadePass({ resolution }), false);
+expect('shade pass of casters', shadeCasters({ rule: 'nearest', points: 500 }, { writeBack: true }), true);
+expect('shade pass of casters by their defaults', shadeCasters(), true);
+for (const fields of [{ rule: 'first' }, { points: 0 }, { points: 2.5 }, { rays: 5 }, { type: 'minutes' }]) expect(`shade pass of casters with ${JSON.stringify(fields)}`, shadeCasters(fields), false);
+for (const more of [{ by: 'month' }, { measures: ['shade_share'] }, { resolution: 512 }]) expect(`shade pass of casters with ${Object.keys(more)}`, shadeCasters({}, more), false);
+expect('shade pass of casters on cells', shadeOn({ type: 'cells', spacing: 4 }, {}, { aggregation: { type: 'casters' } }), false);
+expect('shade pass of casters without the column of their ids', shadeLayers({ objectIdProperty: undefined }, { aggregation: { type: 'casters' } }), false);
 const windowsPass = { type: 'windows', dataRef: 'b', floors: 3, outputTableName: 'w' };
 expect('windows pass', { compute: [windowsPass] }, true);
 expect('windows pass drawn as polygons, in a workspace', { compute: [{ ...windowsPass, layerType: 'polygons', workspace: 'west' }] }, true);
@@ -282,7 +320,7 @@ expect('clusters pass with outputColumnName as a number', { compute: [{ ...clust
 expect('clusters pass with an unknown layer type', { compute: [{ ...clustersPass, outputTableName: 'blocks', layerType: 'blocks' }] }, false);
 // writeBack keeps a pass's result in autk-db. Keys the schema does not name are allowed, so each refused form is valid
 // until the key is typed.
-for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['impact', impactPass().compute[0]], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
+for (const [kind, pass] of [['gpgpu', gpgpu], ['render', render], ['impact', impactPass().compute[0]], ['shade', shadePass().compute[0]], ['windows', windowsPass], ['clusters', clustersPass]] as const) {
     expect(`${kind} pass with writeBack`, { compute: [{ ...pass, writeBack: true }] }, true);
     expect(`${kind} pass with writeBack false`, { compute: [{ ...pass, writeBack: false }] }, true);
     expect(`${kind} pass with writeBack as a string`, { compute: [{ ...pass, writeBack: 'yes' }] }, false);
@@ -842,6 +880,13 @@ const newKeys: Array<[string, string[]]> = [
     ]],
     ['ImpactLayerSpec', ['']],
     ['ImpactLimitSpec', ['']],
+    ['ShadeComputeSpec', ['', 'type', 'workspace', 'outputTableName', 'layerType', 'writeBack', 'layers', 'sun', 'receivers', 'by', 'measures', 'aggregation', 'resolution']],
+    ['ShadeLayerSpec', ['', 'id', 'dataRef', 'type', 'objectIdProperty', 'heightScale']],
+    ['SunStepsSpec', ['', 'dataRef', 'workspace', 'tolerance', 'azimuth', 'elevation', 'minutes', 'day']],
+    ['ShadeReceiversSpec', ['', 'dataRef', 'objectIdProperty', 'strategy']],
+    ['ShadeStrategySpec', ['', 'type', 'spacing', 'normal']],
+    ['ShadeCastersSpec', ['', 'type', 'rule', 'points']],
+    ['ShadeMeasure', ['']],
     ['CameraRoute', ['', 'path', 'bbox', 'driveSeconds', 'turnSeconds', 'riseSeconds', 'eyeHeight', 'lookAhead']],
     ['TerrainTileSpec', ['', 'tileSource']],
     ['MapLayerSpec', ['widthScale', 'pointSizeUnits', 'rgbBands']],
