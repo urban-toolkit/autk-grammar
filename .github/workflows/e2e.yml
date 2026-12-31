@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'tmp/map-lens-3']
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ permissions:
 # The GPU runner on `utk` is shared with curio and runs one job at a time.
 # Never cancel a running job there (same rule as curio's workflows).
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: e2e-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -123,7 +123,7 @@ jobs:
         run: npm run test:e2e
 
       - name: Upload test report
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report-${{ matrix.autark }}
