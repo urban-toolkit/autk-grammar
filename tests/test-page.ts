@@ -1,4 +1,4 @@
-import { expect, type Page, type Request, type Response } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response } from '@playwright/test';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { PNG } from 'pngjs';
@@ -81,6 +81,20 @@ export function mapLayers(page: Page, canvasId = 'map0'): Promise<LayerState[]> 
 
 export async function layerById(page: Page, canvasId = 'map0'): Promise<Record<string, LayerState>> {
     return Object.fromEntries((await mapLayers(page, canvasId)).map((layer) => [layer.id, layer]));
+}
+
+/** The color of the map on #canvasId at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
+export async function colorsAt(page: Page, points: number[][], name: string, canvasId = 'map0'): Promise<number[][]> {
+    await page.waitForTimeout(1500);
+    const dataUrl = await page.evaluate((id) => window.readMap(id), canvasId);
+    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
+    const png = PNG.sync.read(image);
+    const { width } = (await page.locator(`#${canvasId}`).boundingBox())!;
+    return (await page.evaluate(([id, places]) => window.onCanvas(id, places), [canvasId, points] as const)).map(([x, y]) => {
+        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
+        return [...png.data.subarray(pixel, pixel + 3)];
+    });
 }
 
 /**

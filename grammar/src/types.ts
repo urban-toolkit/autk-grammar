@@ -596,8 +596,8 @@ export type MapLayerSpec = {
     /**
      * Show this layer's color scale in the map's legend, which otherwise shows the last layer whose colors autk-map set,
      * about the last layer colored by value. One layer of a map at most; a layer colored by value, or a raster, whose
-     * legend it shows; and a map that shows its legend. The layers pick as their `isPick` says. Read by the Autark
-     * adapter; the deck.gl adapter ignores it.
+     * legend it shows; and a map that shows its legend. The layers pick as their `isPick` says. While the map's `lens` is
+     * left out, the legend shows no layer in it. Read by the Autark adapter; the deck.gl adapter ignores it.
      */
     legend?: boolean,
     /**
@@ -707,6 +707,14 @@ export type MapLayerSpec = {
     buildingsZeroHeight?: boolean,
     /** Load the layer without drawing it. */
     isSkip?: boolean,
+    /**
+     * Draw the layer inside the map's `lens` alone, over the layers below it there. It is picked there alone too, and
+     * around the lens the map draws as it does without the layer. The map needs a `lens`. A run refuses it on a layer of
+     * buildings or windows, which stand up, where the lens cuts what lies flat. Where a raster has no value, the layers
+     * below show through: a plain area under it, in the lens too, tells the two apart. Read by the Autark adapter; the
+     * deck.gl adapter ignores it.
+     */
+    isLens?: boolean,
     /**
      * Allow picking features on this layer. autk-map lets one layer of a map pick: the last layer that sets it, unless a
      * link or a plot's `mapRef` makes another layer of the map pick.
@@ -1317,6 +1325,40 @@ export type BuildingAnalysisSpec = {
 }
 
 /**
+ * A lens: a rectangle on the ground, outlined on the map, that people drag, by its inside to move it and by a side or a
+ * corner to resize it. The map draws its layers with `isLens` inside the lens alone, so a second variable is read in its
+ * place without a second map. A drag draws the map again and runs nothing. The lens stays on its ground as the view
+ * zooms, turns and tilts, and lies on a `terrain`. A run refuses it with an autk-map that has no lens, such as 5.0.0.
+ * @if { "type": "object", "required": ["bbox"] }
+ * @then { "not": { "required": ["dataRef"] } }
+ * @else { "required": ["dataRef"] }
+ * @propertyNames {"enum": ["bbox", "dataRef", "isSkip"]}
+ */
+export type LensSpec = {
+    /**
+     * Where the lens starts, as `[west, south, east, north]` in degrees (WGS84), with west less than east and south less
+     * than north. The lens is upright in the CRS of the map's workspace: in one where parallels slant, such as a UTM zone,
+     * it is the rectangle around the box. Not with `dataRef`.
+     */
+    bbox?: [west: Longitude, south: Latitude, east: Longitude, north: Latitude],
+    /**
+     * Name of the table whose extent the lens starts at, such as a region a person drew or a raster, in the workspace the
+     * map reads its layers from. No layer needs to draw it. A GeoJSON source's table counts whole, also where autk-db cut
+     * it to the first one it loaded. With a table without a shape, the map has no lens. Not with `bbox`.
+     * @minLength 1
+     */
+    dataRef?: string,
+    /** Leave the lens out, and with it the layers in it. Defaults to `false`. */
+    isSkip?: boolean,
+}
+
+/**
+ * The `id` of a map.
+ * @minLength 1
+ */
+type MapName = string;
+
+/**
  * A map view.
  */
 export type MapSpec = {
@@ -1394,6 +1436,13 @@ export type MapSpec = {
      * adapter ignores it.
      */
     basemap?: BasemapSpec,
+    /**
+     * A lens people drag over the map, which shows the layers with `isLens`: where it starts, or the `id` of another map
+     * of the specification, whose lens it is too. Maps that share a lens show it at one place, and a drag on any of them
+     * moves it on all. They read one `workspace`, and the map named gives the lens its place. Read by the Autark adapter;
+     * the deck.gl adapter ignores it.
+     */
+    lens?: LensSpec | MapName,
     /** Layers to draw, bottom first. Each names a table with `dataRef`. */
     layerRefs: MapLayerSpec[]
 }

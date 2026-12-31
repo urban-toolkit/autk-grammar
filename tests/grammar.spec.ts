@@ -7,8 +7,8 @@ import type {
 import type { CameraView, DrawnMark, MapInitHold, PaneBox, RunSummary, TerrainState } from './app/main';
 import { serveExtensions, type ExtensionRequests } from './duckdb-extensions';
 import {
-    at, block, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec, scene,
-    serveTiles, tileAt, tileOf, type SceneRow,
+    at, block, colorsAt, DESIGNS, exampleTiles, eye, ground, inMeters, layerById, mapLayers, openTestPage, pickMiddle, recordedImpact, runListening, runSpec,
+    scene, serveTiles, tileAt, tileOf, type SceneRow,
 } from './test-page';
 import { spec as interactionExternal } from '../gallery/src/examples/interaction-external';
 import { spec as heatmapGeojson } from '../gallery/src/examples/heatmap-vis-geojson';
@@ -999,6 +999,22 @@ test('selects the tiles of a basemap with isPick when the installed autk-map can
     const { layerId, selection } = await pickMiddle(page);
     expect(layerId).toBe('Basemap');
     expect(selection.length).toBeGreaterThan(0);
+});
+
+test('draws a lens when the installed autk-map has one, and refuses it, leaving no map, when it has none', async ({ page }) => {
+    const spec: UrbanSpec = { data: [zones], map: { lens: { dataRef: 'zones' }, layerRefs: [{ dataRef: 'zones', isLens: true }] } };
+    // A map without one draws with any autk-map, whose maps say whether they have a lens.
+    await runSpec(page, { data: [zones], map: { layerRefs: [{ dataRef: 'zones' }] } });
+    const hasLens = await page.evaluate(() => 'setLens' in window.grammar.maps[0]);
+    console.log(`The installed autk-map has ${hasLens ? 'a' : 'no'} lens.`);
+
+    if (!hasLens) {
+        await expect(runSpec(page, spec)).rejects.toThrow('Map 0: the installed autk-map has no lens. Take lens out of the map, or install an Autark release that has one.');
+        expect(await mapsLeft(page)).toEqual({ maps: 0, controls: 0 });
+        return;
+    }
+    await runSpec(page, spec);
+    expect(await page.evaluate(() => (window.grammar.maps[0] as unknown as { lens: number[] | null }).lens)).toHaveLength(4);
 });
 
 test("reports a basemap's picks by its title, with the tiles' numbers as autk-map gives them, a million of them too", async ({ page }) => {
@@ -3592,20 +3608,6 @@ test("places buildings' windows in a table of their own, the points a building-w
 // house's id.
 const house = scene('house', [[block(0, 30, 0, 12), { height: 10, building_id: 'h1' }]], 'buildings');
 const facades: ComputeSpec = { type: 'windows', dataRef: 'house', rowHeight: 3.5, columns: ['building_id'], indexColumnName: 'window', outputTableName: 'facades' };
-
-/** The color of the map on #map0 at each of `points` of its workspace, `[r, g, b]`. The image is attached to the test as `<name>.png`. */
-async function colorsAt(page: Page, points: number[][], name: string): Promise<number[][]> {
-    await page.waitForTimeout(1500);
-    const dataUrl = await page.evaluate(() => window.readMap('map0'));
-    const image = Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
-    await test.info().attach(`${name}.png`, { body: image, contentType: 'image/png' });
-    const png = PNG.sync.read(image);
-    const { width } = (await page.locator('#map0').boundingBox())!;
-    return (await page.evaluate((places) => window.onCanvas('map0', places), points)).map(([x, y]) => {
-        const pixel = 4 * (Math.floor(y * png.width / width) * png.width + Math.floor(x * png.width / width));
-        return [...png.data.subarray(pixel, pixel + 3)];
-    });
-}
 
 test("draws each window of a windows pass upright on its wall, in the color of its value, in the place of its building, and picks it", async ({ page }) => {
     // Each window is colored red, green or blue by its number, over the house, whose own walls and roof are gray.
