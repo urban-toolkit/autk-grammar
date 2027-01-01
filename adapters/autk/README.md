@@ -206,6 +206,41 @@ data: [
 ],
 ```
 
+### When a run needs autk-db
+
+A document that only draws GeoJSON layers asks nothing else of a database, so its run keeps them in memory and starts none. Any other run goes through autk-db, which is DuckDB in a worker of the page, and costs:
+
+- **A download:** DuckDB, 36 MB of WebAssembly, and its `spatial` extension, 24 MB that DuckDB fetches from `extensions.duckdb.org`.
+- **One to three seconds a run,** which starts a database of its own, and the time to load each layer into it and read it back.
+- **A limit of 100 MB of GeoJSON a layer,** some 280,000 streets with nine columns each.
+
+A run needs autk-db in these cases:
+
+| When | Since |
+|---|---|
+| The document has `compute` passes, a source of another type than `geojson`, `workspaces`, or a `workspace` other than the default one. | autk-db loads, joins and keeps those tables. |
+| It draws no map and no plot. | Its tables are what it is run for. |
+| A source gives a `boundingBox`. | autk-db cuts the source to it. |
+| A map has [`flowData`](#named-regions-and-flows), a layer of [windows](#windows-as-a-layer) or a [`camera.standAt`](#camerastandat), or its `camera.center` is a pole. | These are read or placed through autk-db. |
+| A host wraps the data adapter, or runs the sources itself (see [For hosts](#for-hosts)). | The host has the run's database, and may ask it anything. |
+| A layer's `coordinateFormat` is a CRS autk-core does not know, such as `EPSG:2263`. | autk-db transforms any EPSG CRS (see [`workspaces`](#workspaces-1)). |
+| A layer has no row with a shape, two rows of one id, a second source of its name, a `layerType` that is not one of points, lines or areas, or a position with no place on the map. | autk-db says what is wrong with it, or keeps it as it always did. |
+| A layer after the first has a row with no corner in the first layer, or holds lines or areas over a first layer of areas. A first layer of areas counts by the areas themselves, and any other by the box around it. | autk-db drops or cuts such rows (see [Extent and crop layer](#extent-and-crop-layer)). |
+| A layer of points or buildings, after a first layer of areas, has too many corners to compare with theirs in half a second: more than some 27,000 points within the 38 neighborhoods of Manhattan, which have 9,199 corners. | autk-db has an index for it. |
+
+The last four are known only as each layer comes. The run then starts autk-db, loads into it the layers it kept so far, in their order, and goes on with it, and fetches no file again. So a document of several layers stays in memory when the first one covers the others, and holds lines or points, or areas with only points or buildings within them.
+
+A layer comes out of memory with the rows, order, ids, properties and box autk-db gives it, so links, picks and `grammar.data` are the same, though `grammar.data` gives the run's own layer then and not a copy of it: read it, and change nothing in it. The shapes are the source's own, moved to World Mercator, where autk-db changes a little of them: it puts each corner on a grid of a centimeter, up to 0.71 cm from where it lies, may start an area's ring at another corner and turn it the other way, gives a corner without a height 0 in a shape that has some, and keeps no fourth number of a corner. And autk-db refuses a whole layer for one shape that grid spoils, such as a line of a millimeter or an area that crosses itself, where memory draws the layer.
+
+Memory works on the page's own thread, where autk-db has a worker: 300,000 streets take it about a second. A page that shows that a run is under way lets the browser draw a frame before it calls `run()`.
+
+A layer that is too large is refused, by the map that would draw it or by autk-db:
+
+| Limit | What the run says |
+|---|---|
+| What a buffer of the graphics card holds, 256 MB unless autk-map asks for more: 3,355,443 corners in a layer of lines, or of buildings drawn from memory, and 22,369,621 in one of points or areas. Buildings from autk-db are not counted, since those without a height take none. | `Layer "streets" is too large for a map: its rows have 3,600,000 corners, and a map draws at most 3,355,443 in a layer of polylines. Give it fewer rows, or draw them as several layers.` |
+| 100 MB of GeoJSON, for a layer autk-db loads. | `Failed to load GeoJSON layer "streets": its 300,000 rows are 115 MB of GeoJSON, and autk-db takes 100 MB a layer. The run needs autk-db, since the document has compute passes. Give it fewer rows, or fewer properties in each.` |
+
 ## OpenStreetMap areas
 
 An `osm` source's `queryArea` names the area to load in one of two ways, never both:
@@ -1582,6 +1617,7 @@ const counts = await db.getTable('largest_blocks');
 
 - **Each function is called once, as the grammar is made,** with the grammar's own adapter, already wired to the grammar's caches, so the maps and plots read what the host's adapters run.
 - **Each call of a data adapter takes the run's database,** undefined until the workspaces or the first source make one, and returns the database the run goes on with. Each run starts with none, so its first call is handed none.
+- **A grammar made with `wrapDataAdapter` runs every document on autk-db,** one that only draws its layers too, since the host has the run's database and may ask it anything (see [When a run needs autk-db](#when-a-run-needs-autk-db)). A host that wants autk-db for every run and nothing else returns the adapter it is given: `wrapDataAdapter: (adapter) => adapter`.
 - **A run let go reaches them no more:** once `destroy()`, or the next run, lets a run go (see [Lifecycle](#lifecycle)), the run ends at its next source or pass, before the host's adapter. A call of the host's adapter already under way goes on, and one that calls the given adapter only once the next run has started, as it can after a wait such as `await newDb()` below, works in the next run's caches, where that run's maps and plots can read the table it loads or the pass's result. It can also take the next run's own entries out of them: a source takes each table it writes out of the compute adapter's caches, and a `sql`, `drop` or `update` source can take its table out of the data adapter's `cache`, so the next run's maps and plots read autk-db's table of that name instead.
 - **A function that returns an adapter without those calls is refused** as the grammar is made. A grammar made without the options runs as before.
 

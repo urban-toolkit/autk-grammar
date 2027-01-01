@@ -1,14 +1,15 @@
 import { AutkGrammar, applyCamera, playCameraMotion } from '@urban-toolkit/autk-grammar';
 // The whole entry, for the exports a test reads at its call (runOnHostDb), so the page loads with a grammar that lacks one.
 import * as grammarEntry from '@urban-toolkit/autk-grammar';
-import type { AutkGrammarOptions, CameraTour, Targets } from '@urban-toolkit/autk-grammar';
-import type { CameraMotionStep, CameraSpec, UrbanSpec } from '@urban-toolkit/the-urban-grammar';
+import type { AutkGrammarOptions, CameraTour, GrammarPickingEvent, Targets } from '@urban-toolkit/autk-grammar';
+import type { CameraMotionStep, CameraSpec, DataSourceSpec, UrbanSpec } from '@urban-toolkit/the-urban-grammar';
 import { ColorMap } from '@urban-toolkit/autk-core';
 import type { ColorMapInterpolator, ColorRGB } from '@urban-toolkit/autk-core';
 import { AutkDb } from '@urban-toolkit/autk-db';
 import { AutkMap } from '@urban-toolkit/autk-map';
 import { PlotStyle } from '@urban-toolkit/autk-plot';
 import type { FeatureCollection, Geometry } from 'geojson';
+import type { Compared, Kind } from './both-ways.mts';
 
 export type TableSummary = { features: number; properties: string[] };
 export type RunSummary = { tables: Record<string, TableSummary>; plotSvgs: number };
@@ -93,6 +94,9 @@ export type PastAnother = { firstRun: string | null; secondMap: boolean; secondC
 /** A map's `init()` held by `window.holdNextMapInit`: settles once the map waits in it, and lets it go on. */
 export type MapInitHold = { reached: Promise<void>; release: () => void };
 
+/** A run of `window.runStreets`: how long it took until its map had drawn a frame, in milliseconds, and how often it fetched its file. */
+export type StreetsRun = { ms: number; fetched: number };
+
 const examples = import.meta.glob<{ spec: UrbanSpec }>('../../gallery/src/examples/*.ts');
 
 function element(tag: 'canvas' | 'div', id: string): HTMLElement {
@@ -125,6 +129,10 @@ declare global {
         runWrapped: (spec: UrbanSpec) => Promise<WrappedRun>;
         runWrappedAgain: (spec: UrbanSpec) => Promise<WrappedRun>;
         runPastAnother: (first: UrbanSpec, second: UrbanSpec, plotId: string) => Promise<PastAnother>;
+        bothWays: (kind: Kind) => Promise<Record<string, Compared>>;
+        cutToTheFirst: () => ReturnType<typeof import('./both-ways.mts')['cutToTheFirst']>;
+        runStreets: (count: number, how: 'inline' | 'url', camera?: CameraSpec, first?: DataSourceSpec) => Promise<StreetsRun>;
+        largestBuffer: (spec: UrbanSpec) => Promise<number>;
         holdNextMapInit: (at?: 'start' | 'end') => MapInitHold;
         drawnCount: (canvasId: string, layerId: string) => number | undefined;
         handedToLayer: (canvasId: string, dataRef: string, layerId: string) => boolean;
@@ -565,6 +573,64 @@ window.runPastAnother = async (first: UrbanSpec, second: UrbanSpec, plotId: stri
         secondCollection: grammar.plotCollection(plotId) === made.collection,
         addedHandlers: handlers() - made.handlers,
     };
+};
+
+/**
+ * Loads the made-up layers of a kind, and one of the gallery, as a run that only draws them and into autk-db, and compares
+ * each; and what autk-db does to the layers after the first (tests/app/both-ways.mts). Loaded here, since they read the
+ * adapter's own source, so only the tests that ask for them depend on it.
+ */
+window.bothWays = async (kind) => (await import('./both-ways.mts')).bothWays(kind, async (file) => (await fetch(`/data/${file}`)).json());
+window.cutToTheFirst = async () => (await import('./both-ways.mts')).cutToTheFirst();
+
+/**
+ * Draws the first `count` streets of tests/app/streets.ts, made here since they are too many to hand to the page, with a
+ * pick on their layer, `streets`: given inline, or by the URL of a file of them. `first` is loaded before them and not
+ * drawn. Every map:picking event goes to `window.pickings`, as `runListening` (tests/test-page.ts) keeps them. The time
+ * ends once the graphics card has drawn the map's first frame.
+ */
+window.runStreets = async (count, how, camera, first) => {
+    const { streets } = await import('./streets');
+    const collection = streets(count);
+    const file = how === 'url' ? URL.createObjectURL(new Blob([JSON.stringify(collection)])) : undefined;
+    const source = { type: 'geojson', outputTableName: 'streets', ...(file ? { geojsonFileUrl: file } : { geojsonObject: collection }) } as DataSourceSpec;
+    const spec: UrbanSpec = { data: first ? [first, source] : [source], map: { ...(camera && { camera }), layerRefs: [{ dataRef: 'streets', isPick: true, width: 6 }] } };
+    const pickings: GrammarPickingEvent[] = [];
+    const { fetch } = window;
+    let fetched = 0;
+    window.fetch = (...request) => { if (request[0] === file) fetched += 1; return fetch(...request); };
+    try {
+        const grammar = new AutkGrammar(freshStage(spec, 'one'));
+        window.grammar = grammar;
+        grammar.interactions.on('map:picking', (event) => pickings.push(event));
+        Object.assign(window, { pickings });
+        const from = performance.now();
+        await grammar.run(spec);
+        const [map] = grammar.maps;
+        map.requestRender();
+        await new Promise((drawn) => requestAnimationFrame(drawn));
+        await map.renderer.device.queue.onSubmittedWorkDone();
+        return { ms: Math.round(performance.now() - from), fetched };
+    } finally {
+        window.fetch = fetch;
+        if (file) URL.revokeObjectURL(file);
+    }
+};
+
+/** The bytes of the largest buffer a run makes on the graphics card for what it draws, those the page reads back left out. */
+window.largestBuffer = async (spec: UrbanSpec) => {
+    const { createBuffer } = GPUDevice.prototype;
+    let largest = 0;
+    GPUDevice.prototype.createBuffer = function (this: GPUDevice, descriptor) {
+        if (!(descriptor.usage & GPUBufferUsage.MAP_READ)) largest = Math.max(largest, descriptor.size);
+        return createBuffer.call(this, descriptor);
+    };
+    try {
+        await window.runSpec(spec);
+        return largest;
+    } finally {
+        GPUDevice.prototype.createBuffer = createBuffer;
+    }
 };
 
 /**

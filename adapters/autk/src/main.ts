@@ -17,6 +17,8 @@ import type { PlotColors } from "./plot-options";
 import { basemapTitleOf, layerIdOf, shownPicks } from "./adapters/map";
 import { enterWorkspace, layerOf, tableKey } from "./workspace";
 import { wiredAdapters } from "./compute-steps";
+import type { HeldLayers, RunDatabase } from "./adapters/data";
+import { LayersInMemory, whyDatabase } from "./layers-in-memory";
 import { mountParams } from './params';
 import { placedLenses, shareLenses } from './lens';
 import type { LensMap } from './lens';
@@ -71,6 +73,12 @@ function hostComputeAdapter(adapter: ComputeAdapter | undefined): ComputeAdapter
     return adapter;
 }
 
+/** The database of a run of `spec`: the layers themselves, in memory, when the document only draws them, else autk-db. */
+function databaseOf(spec: UrbanSpec): RunDatabase {
+    const why = whyDatabase(spec);
+    return why === undefined ? { inMemory: () => new LayersInMemory() as unknown as AutkDb & HeldLayers } : { why };
+}
+
 /** Ends a run `AutkGrammar` let go at its next source or pass (see {@link whileLive}), which its `run` catches. */
 class RunLetGo extends Error {}
 
@@ -107,7 +115,8 @@ function whileLive(data: DataAdapter, compute: ComputeAdapter, live: () => boole
 }
 
 export class AutkGrammar {
-    private dataAdapter?: DataAdapter;
+    /** The data adapter of a run of a spec: a host's, on autk-db, else the grammar's own, on the database the spec needs. */
+    private dataAdapter?: (spec: UrbanSpec) => DataAdapter;
     private mapAdapter?: AutkMapAdapter;
     private plotAdapter?: AutkPlotAdapter;
     private computeAdapter?: ComputeAdapter;
@@ -177,8 +186,11 @@ export class AutkGrammar {
         this._controls = targets?.controls;
         // The data and compute adapters share the run's caches as a host's compute steps share theirs (createComputeSteps).
         // Each call takes the caches the grammar holds as it starts, so one that outlives its run keeps to its run's.
-        const { data, compute } = wiredAdapters(targets, () => ({ sources: this._geojsonCache, cache: this._computeCache, types: this._computeTypes }));
-        this.dataAdapter = options?.wrapDataAdapter ? hostDataAdapter(options.wrapDataAdapter(data)) : data;
+        const wired = (run: RunDatabase) => wiredAdapters(targets, () => ({ sources: this._geojsonCache, cache: this._computeCache, types: this._computeTypes }), run);
+        const { data, compute } = wired({ why: 'the page wraps the data adapter (wrapDataAdapter)' });
+        // A host's data adapter gets the run's database back and may ask it anything, so its runs are always on autk-db.
+        const host = options?.wrapDataAdapter && hostDataAdapter(options.wrapDataAdapter(data));
+        this.dataAdapter = (spec) => host ?? wired(databaseOf(spec)).data;
         this.computeAdapter = options?.wrapComputeAdapter ? hostComputeAdapter(options.wrapComputeAdapter(compute)) : compute;
         // So does each map and each plot: its adapter is made on the caches as its call starts.
         this.mapAdapter = {
@@ -402,7 +414,7 @@ export class AutkGrammar {
             adapters: {
                 // A run that was let go loads no more sources and runs no more passes: they would work in the next
                 // run's caches.
-                ...whileLive(this.dataAdapter, this.computeAdapter, live),
+                ...whileLive(this.dataAdapter(spec), this.computeAdapter, live),
                 // Nor does it make a map or draw a plot: the next run's are in their place.
                 map: { resolveMap: (context, map, index) => mapAdapter.resolveMap(context as AutkDb | undefined, map, index, live) },
                 // Each plot of width 'auto' this run draws follows its element, unless the generation has moved on

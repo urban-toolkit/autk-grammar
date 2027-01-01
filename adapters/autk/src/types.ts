@@ -45,6 +45,9 @@ export interface AutkGrammarOptions {
      * database made once and handed to every run would hold the last run's tables, extent and crop, and autk-db refuses
      * an OpenStreetMap source once the workspace holds another table.
      *
+     * Every run of a grammar made with it is on autk-db. Without it, a run whose document only draws GeoJSON layers keeps
+     * them in memory, and starts none.
+     *
      * The adapter it returns needs `resolveSource` and `resolveWorkspaces`, which a run calls and the grammar checks for
      * as it is made. Any other call `DataAdapter` has is optional in it, as in `DataAdapter`, so a call a later release
      * adds there asks nothing new of a host's adapter.
@@ -70,9 +73,10 @@ export interface GrammarMapLayer {
     layerId: string;
     /**
      * What the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order,
-     * as the run read them (a pass's result, an OpenStreetMap table's elements, or autk-db's export); for a raster, its
-     * one feature. A layer of windows gives the rows it was built from: a pass's, those a GeoJSON source gave, in the
-     * source's CRS, or autk-db's. It is the collection itself, not a copy: read it, and change nothing in it.
+     * as the run read them (a pass's result, an OpenStreetMap table's elements, autk-db's export, or the run's own layer in
+     * memory); for a raster, its one feature. A layer of windows gives the rows it was built from: a pass's, those a
+     * GeoJSON source gave, in the source's CRS, or autk-db's. It is the collection itself, not a copy: read it, and change
+     * nothing in it.
      */
     readonly collection: FeatureCollection;
 }

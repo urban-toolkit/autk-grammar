@@ -16,7 +16,8 @@ import type { LayerRenderInfo, MapStyleShape, TileSource } from '@urban-toolkit/
 import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUnit, crsScaleAt, EARTH_RADIUS, isSupportedCrs, lonLatToCrs, valueAtPath } from '@urban-toolkit/autk-core';
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
-import { extentOf } from './data';
+import { extentOf, isInMemory } from './data';
+import { pastTheMap } from '../layer-size';
 import { checkPointSize, planarPointSize } from '../point-size';
 import { loadFlows } from '../flows';
 import { basemapPickRefusal } from '../basemap-picks';
@@ -990,6 +991,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     setRasterOrigin(map, data);
                     map.loadCollection(layerId, { collection: data, type: 'raster', property: rgbIds ?? band });
                 } else {
+                    // autk-map draws nothing, and says nothing, of a layer whose buffers its graphics device refuses. Buildings
+                    // are counted at their most, so autk-db's, many of which may have no height and take none, are not.
+                    const tooLarge = type === 'buildings' && !isInMemory(context) ? undefined : pastTheMap(data.features, type, map.renderer.device?.limits.maxBufferSize);
+                    if (tooLarge) throw new Error(`Layer "${layerId}" is too large for a map: ${tooLarge}`);
                     // autk-map leaves out a building part without a height, unless it is told to give each a random one.
                     const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
                     map.loadCollection(layerId, { collection: data, type: type as LayerType, ...(zeroHeight ? { loadConfig: { buildingsZeroHeight: true } } : {}) });
