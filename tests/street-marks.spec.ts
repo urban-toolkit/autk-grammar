@@ -187,6 +187,25 @@ test('a pick of a mark selects its row in a linked plot, and a row lights all it
     expect([await lit(), await selected()]).toEqual([[[3], [2]], [2]]);
 });
 
+test('numbers marks as the map draws them, without one that is too short for it', async ({ page }) => {
+    // The ends of the first bristle are one place to a graphics card, so autk-map draws the other two alone.
+    await runSpec(page, {
+        workspaces: inMeters, data: [scene('streets', [street(0, { name: 'short', n: 1e-9 }), street(40, { name: 'long', n: 10 }), street(80, { name: 'longer', n: 20 })])],
+        map: { id: 'map', layerRefs: [{ dataRef: 'streets', getFnv: 'n', mark: { orientation: 'perpendicular', height: 'n', width: 'n' } }] },
+        plot: { id: 'list', dataRef: 'streets', mark: 'table', axis: ['name'], events: ['click'] },
+        links: [{ source: 'list', target: 'map' }],
+    });
+    expect(await page.evaluate(() => [window.drawnCount('map0', 'streets'), window.grammar.mapLayer('streets')!.collection.features.map(({ properties }) => properties?.name)])).toEqual([3, ['long', 'longer']]);
+    const lit: unknown[] = [];
+    for (const row of [0, 1, 2]) {
+        await page.evaluate((id) => window.grammar.setPlotSelection('list', [id]), row);
+        lit.push((await layerById(page)).streets.highlightedIds);
+    }
+    expect(lit).toEqual([[], [0], [1]]);
+    // Each has its own width: half of 9 m for half of the greatest value, and 9 m.
+    expect((await layerById(page)).streets.polylinesWidthByComponent!.map((width) => Math.round(width * 10) / 10)).toEqual([4.5, 9]);
+});
+
 test('stands upright marks on the ground as high as their value, and takes them for no building', async ({ page }) => {
     const house = scene('house', [[block(0, 30, 0, 12), { height: 10, building_id: 'h1' }]], 'buildings');
     const walls = scene('walls', [[line([0, -10], [30, -10]), { building_id: 'h1', n: 10 }], [line([0, 30], [30, 30]), { building_id: 'h1', n: 20 }]]);
@@ -226,7 +245,7 @@ test('draws each kind of mark a document asks for, and leaves out a layer withou
     const warnings: string[] = [];
     page.on('console', (message) => { if (message.type() === 'warning') warnings.push(message.text()); });
     const none: MapLayerSpec = { dataRef: 'blocks', title: 'none', getFnv: 'n', mark: { width: 'none' } };
-    const map = (...layerRefs: MapLayerSpec[]) => ({ workspaces: inMeters, data: [plot, blocks, crossings], map: { showUi: false, camera: { zoom: 18.5 }, layerRefs: [{ dataRef: 'plot', color: '#eeeeee' }, ...layerRefs] } });
+    const map = (...layerRefs: MapLayerSpec[]) => ({ workspaces: inMeters, data: [plot, blocks, crossings], map: { camera: { zoom: 18.5 }, layerRefs: [{ dataRef: 'plot', color: '#eeeeee' }, ...layerRefs] } });
     await runSpec(page, map(...Object.entries(ofStreets).map(([title, [mark]]) => ({ dataRef: 'blocks', title, mark, color: '#54278f' })), none, { dataRef: 'crossings', title: 'circle', color: '#000000', mark: { width: 'a' } }));
     const layers = await layerById(page);
     for (const [title, [, type, count]] of Object.entries({ ...ofStreets, circle: [{}, 'polygons', 3] as const }))

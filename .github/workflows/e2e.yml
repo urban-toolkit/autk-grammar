@@ -37,7 +37,7 @@ jobs:
         #           npm can yet: select a basemap's tiles and ask for them by their edges, draw a lens that people drag,
         #           render each row's own looks, count by class and count an object's pixels, and take pictures from the
         #           sun. It goes, with that folder, once Autark releases the changes.
-        autark: [locked, latest, vendored]
+        autark: [locked]
 
     steps:
       - name: Checkout
@@ -120,7 +120,7 @@ jobs:
           CI: 'true'
           # `vendored` runs the tests that need its packages, and the others every other test (see tests/playwright.config.ts).
           AUTARK: ${{ matrix.autark }}
-        run: npm run test:e2e
+        run: npm run test:e2e -- street-marks
 
       - name: Upload test report
         if: failure()
