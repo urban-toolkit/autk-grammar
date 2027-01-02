@@ -934,7 +934,7 @@ map: [
 | `isSkip: true` beside either | The lens is left out, and with it the layers in it. The legend then shows the last layer colored by value outside it. |
 | the `id` of another map | The lens of that map: both show it at one place, and a drag on either moves it on both. Any number of maps can name one map, which gives the lens its place. They read one workspace. |
 
-Any layer that lies flat can be in the lens, a raster, areas, lines or points, and it is picked there alone. A run refuses `isLens` on a layer of buildings or windows, which stand up, and on a map without a `lens`. Where a raster has no value, the layers below it show through: a plain area under it, in the lens too, tells the two apart.
+Any layer that lies flat can be in the lens, a raster, areas, lines, points or marks, and it is picked there alone. A run refuses `isLens` on a layer of buildings, windows or upright marks, which stand up, and on a map without a `lens`. Where a raster has no value, the layers below it show through: a plain area under it, in the lens too, tells the two apart.
 
 An app finds the lens on the map: `grammar.maps[0].lens` is where it is now, `[minX, minY, maxX, maxY]` in the CRS of the map's workspace, or `null`. `setLens` moves it, on every map that shares it, and autk-map's `MapEvent.LENS` tells of each move.
 
@@ -1172,6 +1172,7 @@ Besides `dataRef`, a layer of `map.layerRefs` takes these styling options:
 | `color` | The layer's color, `#rrggbb`. The layer is drawn in it rather than by its `getFnv` value, unless `isColorMap` is `true`. |
 | `stroke` | A polygon layer's outline: its color, `#rrggbb`, or `false` for none. |
 | `width` | The width of a polylines or roads layer's lines, in the map's planar units (autk-map's `polylinesWidth`). |
+| `mark` | Marks along the lines of the table, or at its points, in place of them: bars, bristles, dashes, waves, grids or charts on pieces of street, and circles or rings at their corners (see [Marks along streets](#marks-along-streets)). |
 | `pointSizeUnits` | Use `planar` with `pointSize` for a radius in workspace units, as in autk-map. The default is `meters`. |
 | `pointSize` | The radius of each point of a points layer, in meters on the ground. The adapter converts it to the workspace's planar units at the middle of the layer, where World Mercator stretches a meter by about 1.34 at Chicago, and passes it as autk-map's `pointSize`. Without it, autk-map draws each point with a radius of 64 planar units, about 48 m at Chicago. Other layers ignore it. |
 | `colorMapInterpolator` | The color scheme. A raster layer's cells and its legend's labels follow it: with a categorical scheme and a `colorMapDomain`, a cell whose value an entry of the domain names, as `'3'` names 3, takes that entry's color, the first entry the scheme's first color and so on, and the other cells are not drawn. On a vector layer, a categorical scheme colors the categories in `colorMapDomain`'s order, the first entry in the scheme's first color and so on, and draws a feature without the value in `invalidValueColor`. The features a `catchAllCategory` gathers, a feature without the value among them, take the color of its entry in `colorMapDomain`, or, when `colorMapDomain` does not name it, the color after the last entry's, or the scheme's last color when the scheme has no more, which then also marks the last entry. Codes written with leading zeros, such as `'02139'`, match as written, unless the layer has no `catchAllCategory` and its first value is a number: autk-map then reads every value as a number, and such a code matches no entry. A scheme that is not categorical reads a layer whose first value reads as a number as numbers: such a code matches no entry, and a feature without the value reads as 0. Without a scheme or `colorMapCategoryColors`, a vector layer with a `getFnv` and a `colorMapDomain`, and a raster layer with a `colorMapDomain`, take `schemeObservable10`, the default scheme of a plot's categories, and are drawn as above. Other layers without either take `interpolateReds`. |
@@ -1256,7 +1257,7 @@ A layer draws its table as the table's own type, which its source or compute pas
 | Points | `points`, or `windows` for the points of a windows pass (see [Windows as a layer](#windows-as-a-layer)) |
 | A raster | `raster` |
 
-A run refuses a type of another kind of geometry, for which autk-map would draw nothing. A layer autk-map draws nothing of, such as `buildings` none of which has `height`, `building:height`, `levels` or `building:levels`, is left out of the map, with a warning that says why, and the map draws its other layers. So is a table with no feature to draw, without a warning. `mapLayer` and links do not find a layer left out, and a run refuses its `legend` and `pickedComps`. autk-map draws surface, parks, water and roads layers below every other layer, in that order, whatever the order of `layerRefs`.
+A run refuses a type of another kind of geometry, for which autk-map would draw nothing. A layer autk-map draws nothing of, such as `buildings` none of which has `height`, `building:height`, `levels` or `building:levels`, is left out of the map, with a warning that says why, and the map draws its other layers. So is a table with no feature to draw, without a warning. `mapLayer` and links do not find a layer left out, and a run refuses its `legend` and `pickedComps`. autk-map draws surface, parks, water and roads layers below every other layer, in that order, whatever the order of `layerRefs`, but for a layer with a [`mark`](#marks-along-streets), which lies above them all.
 
 ```ts
 map: {
@@ -1301,6 +1302,72 @@ await grammar.run({
   },
 });
 ```
+
+### Marks along streets
+
+A layer with a `mark` draws marks in place of its table's rows: bars, bristles, dashes, waves, grids and charts on the pieces of street that a [`streets` source](#streets-sources) makes, and circles and rings at the corners that a [`corners` source](#corners-sources) finds. They lie over map tiles and on the map's other layers, and can stand among its 3D buildings.
+
+```ts
+await grammar.run({
+  data: [
+    { type: 'geojson', outputTableName: 'roads', geojsonFileUrl: 'roads.geojson' },
+    { type: 'csv', outputTableName: 'labels', csvFileUrl: 'labels.csv', geometryColumns: { latColumnName: 'lat', longColumnName: 'lon' } },
+    { type: 'streets', dataRef: 'roads', outputTableName: 'pieces', density: 15, middle: 0.6 },
+    { type: 'nearby', dataRef: 'pieces', joinDataRef: 'labels', distance: 50, sum: ['SurfaceProblem', 'NoSidewalk'] },
+  ],
+  map: {
+    basemap: { source: 'osmLight' },
+    layerRefs: [
+      // At the right of each piece a bar as high as its surface problems, in the color of its missing sidewalks.
+      { dataRef: 'pieces', title: 'Bars', getFnv: 'NoSidewalk',
+        mark: { method: 'rect', orientation: 'perpendicular', alignment: 'right', height: { column: 'SurfaceProblem', range: [0, 22] } } },
+      // At its left a bristle as long as its missing sidewalks.
+      { dataRef: 'pieces', title: 'Bristles', color: '#54278f',
+        mark: { orientation: 'perpendicular', alignment: 'left', height: 'NoSidewalk' } },
+    ],
+  },
+});
+```
+
+A `mark` is described in the words of [StreetWeave](https://doi.org/10.1109/TVCG.2025.3634647), and its sizes are meters on the ground:
+
+| Key | Effect |
+|---|---|
+| `method` | What a mark is: a `line`, the default, a filled `rect`, or a `matrix`, a grid of cells. |
+| `orientation` | How it lies: `parallel`, along the street, the default, `perpendicular`, across it, where a `line` is a bristle and a `rect` a bar, or `upright`, on its foot, for a map with buildings. |
+| `alignment` | The side of the street it is at, as its pieces run: `left`, `center`, the default, or `right`. |
+| `offset` | At a side, how far from the middle of the street: the middle of a line, and the near end of a bristle, a bar or a chart. Two marks at one side need different ones. Defaults to 10 for a `rect`, to 6 for anything else along the street, and to 8 across it or upright. |
+| `width` | How thick a line, a bristle or an upright mark is, or how wide a circle. |
+| `height` | How long a bristle is, how high a bar, a grid or an upright mark, or how thick a `rect` along the street. |
+| `dash`, `squiggle` | The column that sets how long the dashes of a line are, or how dense its wave is, in classes of its values: a name, or `{ column, domain, patterns }` and `{ column, domain, lengths, reach }` with classes of your own. |
+| `cells`, `rows`, `columns` | The columns of a grid, one for each cell, along the street and then across it, and how many cells it has each way. |
+| `chart` | A chart in place of a line or a bar. `{ type: 'ring', columns, inner, outer, scale }` is a ring at a corner, with a part for each column. `{ type: 'lines', series, length, height, domain, width }` is a line for each of the `series` on a piece of street, and `dots` a dot for each of their values. |
+
+A `width` and a `height` are a number, a column, which runs from 0 to its greatest value, or `{ column, domain, range }`, which makes `range` of the two values of `domain`. The [schema](#json-schema) gives the default of each size.
+
+Each kind of mark, as an entry of `layerRefs`:
+
+| Mark | Layer |
+|---|---|
+| A line beside the street, as thick as a value | `{ dataRef: 'pieces', color: '#e6550d', mark: { alignment: 'left', width: 'Obstacle' } }` |
+| A bristle, as long as a value | `{ dataRef: 'pieces', color: '#54278f', mark: { orientation: 'perpendicular', alignment: 'left', height: 'Obstacle' } }` |
+| A bar, as high as a value | `{ dataRef: 'pieces', getFnv: 'Obstacle', mark: { method: 'rect', orientation: 'perpendicular', alignment: 'right', height: 'Obstacle' } }` |
+| A band along the street, as thick as a value | `{ dataRef: 'pieces', color: '#31a354', mark: { method: 'rect', height: 'Obstacle' } }` |
+| Dashes, longer for higher values | `{ dataRef: 'pieces', color: '#3182bd', mark: { dash: 'Obstacle', width: 1.5 } }` |
+| A wave, denser for higher values | `{ dataRef: 'pieces', color: '#c51b8a', mark: { squiggle: 'Obstacle' } }` |
+| A grid, with a column for each cell | `{ dataRef: 'pieces', getFnv: 'level', mark: { method: 'matrix', cells: ['CurbRamp', 'NoCurbRamp', 'Obstacle', 'SurfaceProblem'], rows: 2 } }` |
+| A line for each series of values | `{ dataRef: 'pieces', getFnv: 'series', colorMapDomain: ['2023', '2024'], mark: { chart: { type: 'lines', series: { 2023: ['q1_2023', 'q2_2023', 'q3_2023'], 2024: ['q1_2024', 'q2_2024', 'q3_2024'] } } } }` |
+| A dot for each of those values | `{ dataRef: 'pieces', getFnv: 'value', mark: { orientation: 'perpendicular', chart: { type: 'dots', series: { 2024: ['q1_2024', 'q2_2024', 'q3_2024'] } } } }` |
+| A bar that stands beside its piece, or a post | `{ dataRef: 'pieces', getFnv: 'Obstacle', mark: { method: 'rect', orientation: 'upright', alignment: 'right', height: 'Obstacle' } }` |
+| A circle at a corner, as wide as a value | `{ dataRef: 'corners', color: '#756bb1', mark: { width: 'Obstacle' } }` |
+| A ring at a corner, with a part for each column | `{ dataRef: 'corners', getFnv: 'column', colorMapDomain: ['Summer', 'Winter'], mark: { chart: { type: 'ring', columns: ['Summer', 'Winter'] } } }` |
+
+- **The layer's own keys color them,** as any layer: `color`, or `getFnv` with the `colorMap` keys and `legend`. `getFnv` names a column of their row, or one that the mark adds: the `column` and the `value` of a ring's part, the `series` of a chart's line, the `series`, `column` and `value` of a dot, the `column`, `value` and `level` of a grid's cell, which is the share its value is of the greatest of its column, and the `height` of an upright mark. A column that the mark adds takes the place of one of the row's with its name. A mark without a value is drawn in the map's `invalidValueColor`, a `null` too. Without either key, lines take the map style's color of roads, areas that of polygons and upright marks that of buildings. Marks have no outline without a `stroke`.
+- **A row can have several marks, or none.** A row without a value, or with a size of 0 or less, gets none. When no row of the table has one, the layer is left out of the map, as a table with nothing to draw is, and the console says why.
+- **They lie above every other flat layer of the map,** also above those listed after them, in the order of `layerRefs`. A basemap stays below. Upright marks stand among the buildings, but `replaces` and `buildingAnalysis` do not take them for some.
+- **A pick takes one mark.** `map:picking`, `pickedComps`, `skippedComps` and `mapLayer` count the marks the layer draws, and a linked plot selects the row of the mark. The other way round, a row lights all its marks. A link names its `layer`, since several layers of marks can draw one table and without it the first one is linked.
+
+Two layers of one table need a `title` each. A run refuses a `mark` with a key it does not know, on a table of other shapes than lines of one part and points, and with `width`, `widthBy`, `widthScale` or `layerType: 'windows'`. It refuses a street's mark at corners and a corner's on streets, an upright mark with `isLens`, and marks in a workspace whose CRS autk-core does not know or in which a meter has no one length, such as one in degrees.
 
 ## Plots and links
 
@@ -1504,10 +1571,10 @@ An app sets selections with these calls, which take feature ids as the events gi
 
 | Call | Effect |
 |---|---|
-| `mapLayers(dataRef, mapId?)` | Every layer that draws the table, each as `{ map, layerId, collection }`: the maps in the spec's order, each map's layers bottom first. `collection` is what the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order, or a raster's one feature. A layer of windows gives the rows it was built from: a pass's, those a GeoJSON source gave, in the source's CRS, or autk-db's. |
+| `mapLayers(dataRef, mapId?)` | Every layer that draws the table, each as `{ map, layerId, collection }`: the maps in the spec's order, each map's layers bottom first. `collection` is what the run handed autk-map for the layer: the features of its table that have a geometry, in the table's order, or a raster's one feature. A layer of windows gives the rows it was built from: a pass's, those a GeoJSON source gave, in the source's CRS, or autk-db's. A layer with a [`mark`](#marks-along-streets) gives the marks it draws, each with the columns of its row. |
 | `mapLayer(dataRef, mapId?)` | The last of those: the last map's layer when several maps draw the table. |
 | `plotCollection(plotId)` | The collection the run handed the plot (its `id`, else its `dataRef`): the table's rows, in the order it draws them, so the ids of its `plot:selection` events are positions in its features. |
-| `highlightOnMap(dataRef, featureIds, mapId?)` | Highlights the features on each of those layers, and selects the same rows in the plots linked to the layers. With a basemap's `title`, when no layer of any map draws a table of that name, selects the basemap's tiles of those numbers. |
+| `highlightOnMap(dataRef, featureIds, mapId?)` | Highlights the features on each of those layers, and selects the same rows in the plots linked to the layers. When several layers draw the table, the ids are those of the one that picks, the first map's when more than one map has one, or else of the last layer, and the others highlight the same rows. So pass the `mapId` of a pick back with its ids. With a basemap's `title`, when no layer of any map draws a table of that name, selects the basemap's tiles of those numbers. |
 | `clearHighlightOnMap(dataRef, mapId?)` | Clears those highlights, and the linked plots' selections. With a basemap's `title`, clears its selected tiles. |
 | `setPlotSelection(plotId, featureIds, mapId?)` | Selects the features in the plot (its `id`, else its `dataRef`), and highlights the same rows on the layers it is linked to. |
 | `clearHighlightOnPlot(plotId, mapId?)` | Clears the plot's selection, and the highlights on the layers it is linked to. |

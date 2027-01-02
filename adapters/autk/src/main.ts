@@ -502,7 +502,10 @@ export class AutkGrammar {
      * cannot be selected, such as 5.0.0.
      *
      * @param dataRef The table's name, or a basemap's `title`.
-     * @param featureIds The features to highlight: their positions among those the layer draws. For a basemap, the
+     * @param featureIds The features to highlight: their positions among those the layer draws. When several layers draw the
+     * table, the positions are those of the one that picks, the first map's when more than one map has one, or else of the
+     * last layer, and each other layer highlights the same rows, of which one with a `mark` can have several marks, or none.
+     * So pass the `mapId` of a `map:picking` event back with its positions. For a basemap, the
      * numbers of the tiles to select, as a `map:picking` event gives them (see {@link GrammarPickingEvent}): a number no
      * tile has is ignored, and more than 1,048,576 tiles leave the selection as it is, with a warning in the console.
      * @param mapId The map to highlight on, by its {@link MapId}: a string names a map by its `id`, a number by its
@@ -521,12 +524,17 @@ export class AutkGrammar {
             return;
         }
         const layers = this._layersOf(dataRef, mapId);
-        for (const { map, layerId } of layers) {
-            map.setSelection(layerId, featureIds);
+        const named = layers.find(({ map, layerId }) => map.activeClickLayer?.layerInfo.id === layerId) ?? layers[layers.length - 1];
+        if (!named) return;
+        for (const layer of layers) {
+            const { map, layerId } = layer;
+            // A layer of marks can have several of one row, or none, so each layer is lit at its own positions of the rows.
+            const ids = layer === named ? featureIds : translateIds(featureIds, named.rows, layer.rows);
+            map.setSelection(layerId, ids);
             const analysis = this._analyses.get(map);
-            if (analysis?.id === layerId) analysis.select(featureIds);
+            if (analysis?.id === layerId) analysis.select(ids);
         }
-        this._selectInLinkedPlots(layers, featureIds);
+        this._selectInLinkedPlots(layers, featureIds, named);
     }
 
     /**
@@ -578,16 +586,13 @@ export class AutkGrammar {
     }
 
     /**
-     * Applies a selection made on `layers`, by their positions `featureIds`, to every plot linked to one of them, at the
-     * plot's own positions of the selected rows.
+     * Applies a selection made on `layers`, by the positions `featureIds` of one of them, `named`, to every plot linked to any
+     * of them, at the plot's own positions of the selected rows.
      */
-    private _selectInLinkedPlots(layers: DrawnLayer[], featureIds: number[]): void {
+    private _selectInLinkedPlots(layers: DrawnLayer[], featureIds: number[], named: DrawnLayer): void {
         for (const [plotId, linked] of this._plotLinks) {
-            const selected = linked.filter((layer) => layers.includes(layer));
-            if (selected.length === 0) continue;
-            const rows = this._plotRows.get(plotId) ?? [];
-            const ids = new Set(selected.flatMap((layer) => translateIds(featureIds, layer.rows, rows)));
-            this._plotRegistry.get(plotId)?.setSelection([...ids]);
+            if (!linked.some((layer) => layers.includes(layer))) continue;
+            this._plotRegistry.get(plotId)?.setSelection(translateIds(featureIds, named.rows, this._plotRows.get(plotId) ?? []));
         }
     }
 
@@ -669,7 +674,7 @@ export class AutkGrammar {
                         throw new Error(`Layer "${layerId}": pickedComps and the selection of plot "${plotId}", which is linked to it, both set what the two show: set one of them.`);
                 }
                 layer.map.setSelection(layerId, layerRef.pickedComps);
-                this._selectInLinkedPlots([layer], layerRef.pickedComps);
+                this._selectInLinkedPlots([layer], layerRef.pickedComps, layer);
             }
         });
         for (const { map, mapIndex, layerId } of this._basemaps) {

@@ -648,9 +648,164 @@ export type RasterTransferFunction = {
 }
 
 /**
+ * A size of a mark: a number of meters on the ground, a column of the layer's table, which runs from 0 to its greatest value, or
+ * a column with a `domain` or a `range` of its own.
+ */
+export type MarkSize = number | string | ColumnScale;
+
+/**
+ * A column that sets how long the dashes of a line are, in equal classes of its values, the lowest first.
+ * @propertyNames {"enum": ["column", "domain", "patterns"]}
+ */
+export type DashScale = {
+    /**
+     * The column, by its name or its dot path.
+     * @minLength 1
+     */
+    column: string,
+    /** The values at which the classes begin and end. Defaults to 0 and the greatest value of the rows. */
+    domain?: [low: number, high: number],
+    /**
+     * For each class, the length of a dash and of the gap after it, in meters on the ground. Defaults to three classes, 2.2
+     * and 1.3, 3.1 and 2.2, and 5.3 and 3.6.
+     * @minItems 1
+     */
+    patterns?: Array<[dash: number, gap: number]>,
+}
+
+/**
+ * A column that sets how dense a wave is, in equal classes of its values, the lowest first.
+ * @propertyNames {"enum": ["column", "domain", "lengths", "reach"]}
+ */
+export type SquiggleScale = {
+    /**
+     * The column, by its name or its dot path.
+     * @minLength 1
+     */
+    column: string,
+    /** The values at which the classes begin and end. Defaults to 0 and the greatest value of the rows. */
+    domain?: [low: number, high: number],
+    /**
+     * For each class, how long a swing of the wave is along the street, in meters on the ground: the shorter, the denser.
+     * Defaults to four classes, 26.6, 17.7, 8.9 and 2.2.
+     * @minItems 1
+     */
+    lengths?: number[],
+    /** How far a swing reaches from the middle of the wave, in meters on the ground. Defaults to 5.5. */
+    reach?: number,
+}
+
+/**
+ * A ring at each corner, with a part for each column: as wide an angle as its share of their sum, reaching out with its value.
+ * Each part is a mark, with its `column` and its `value`.
+ * @propertyNames {"enum": ["type", "columns", "inner", "outer", "scale"]}
+ */
+export type RingChart = {
+    type: 'ring',
+    /**
+     * The columns, clockwise from north.
+     * @minItems 1
+     */
+    columns: string[],
+    /** From the corner to the inner edge of the ring, in meters on the ground. Defaults to 4.5. */
+    inner?: number,
+    /** From the corner to the edge of the part with the greatest value, in meters on the ground. Defaults to 9. */
+    outer?: number,
+    /** Whose greatest value reaches `outer`: that of `all` rings, the default, so that they compare, or of `each`. */
+    scale?: 'all' | 'each',
+}
+
+/**
+ * A chart on each piece of street, read from west to east or from north to south: a line for each series, a mark with its
+ * `series`, or a dot for each value of one, a mark with its `series`, its `column` and its `value`.
+ * @propertyNames {"enum": ["type", "series", "length", "height", "domain", "width"]}
+ */
+export type SeriesChart = {
+    type: 'lines' | 'dots',
+    /** The name of each series, and its columns from its first point to its last, two or more. Every series has as many. */
+    series: Record<string, string[]>,
+    /** How long the chart is, in meters on the ground. Defaults to 55. */
+    length?: number,
+    /** How high it is, in meters on the ground. Defaults to 18. */
+    height?: number,
+    /** The values at its foot and at its top. Defaults to 0 and the greatest value of all the rows. */
+    domain?: [low: number, high: number],
+    /** How thick a line is, or how wide a dot, in meters on the ground. Defaults to 0.5 for a line and 1.4 for a dot. */
+    width?: number,
+}
+
+/**
+ * The chart of a mark. Its `type` selects which fields apply.
+ * @discriminator type
+ */
+export type MarkChart = RingChart | SeriesChart;
+
+/**
+ * What the marks of a layer look like, in the words of StreetWeave. Sizes are in meters on the ground, whatever the units of the
+ * workspace. Lines are marked along the street, and points, which are its corners, with a circle or a ring.
+ * @propertyNames {"enum": ["method", "orientation", "alignment", "offset", "width", "height", "dash", "squiggle", "cells", "rows", "columns", "chart"]}
+ */
+export type MarkSpec = {
+    /** What a mark is: a `line`, the default, a filled `rect`, or a `matrix`, which is a grid of `cells`. */
+    method?: 'line' | 'rect' | 'matrix',
+    /**
+     * How it lies: `parallel`, the default, along its piece of street, or `perpendicular`, across it, where a `line` is a
+     * bristle in its middle and a `rect` a bar as wide as the piece. `upright`, they stand on the ground, for a map with 3D
+     * buildings.
+     */
+    orientation?: 'parallel' | 'perpendicular' | 'upright',
+    /**
+     * The side of the street it is at, as its pieces run: `left`, `center`, the default, or `right`. The pieces of a `streets`
+     * source all run the same way along a street.
+     */
+    alignment?: 'left' | 'center' | 'right',
+    /**
+     * At a side, how far from the middle of the street, in meters on the ground: the middle of a line, and the near end of a
+     * bristle, a bar or a chart. Two marks at one side need different ones. Defaults to 10 for a `rect`, 6 for what lies along
+     * the street, and 8 for what lies across it or stands.
+     */
+    offset?: number,
+    /**
+     * How thick a line, a bristle or an upright bar is, or how wide the circle at a corner. Defaults to 1, to 2 for an upright
+     * bar and to 6 for a circle. The `range` of a column defaults to `[0, 9]`, `[0, 2]` upright and `[2, 13]` for a circle.
+     */
+    width?: MarkSize,
+    /**
+     * How long a bristle is, how high a bar, a grid or what stands upright, or how thick a `rect` along the street. Defaults to
+     * 1, to 11 for a grid and to 10 upright. The `range` of a column defaults to `[0, 15]` across the street, `[0, 9]` along
+     * it, `[0, 11]` for a grid and `[0, 40]` upright.
+     */
+    height?: MarkSize,
+    /** Draws a line along the street in dashes, longer for higher values of a column. */
+    dash?: string | DashScale,
+    /** Draws a line along the street as a wave, denser for higher values of a column. */
+    squiggle?: string | SquiggleScale,
+    /**
+     * The columns of a grid, one for each cell, along the street and then across it. Each cell is a mark with its `column`, its
+     * `value`, and its `level`, the share that it is of the greatest value of its column.
+     * @minItems 1
+     */
+    cells?: string[],
+    /**
+     * How many cells a grid has across the street. Defaults to 1.
+     * @minimum 1
+     * @multipleOf 1
+     */
+    rows?: number,
+    /**
+     * How many cells a grid has along the street. Defaults to as many as its `cells` need.
+     * @minimum 1
+     * @multipleOf 1
+     */
+    columns?: number,
+    /** A chart in place of a line or a bar: a `ring` at each corner, or `lines` or `dots` on each piece of street. */
+    chart?: MarkChart,
+}
+
+/**
  * One layer drawn by a map.
  * @if { "type": "object" }
- * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }, { "if": { "required": ["replaces"] }, "then": { "required": ["layerType"], "not": { "properties": { "layerType": { "not": { "const": "windows" } } } } } }] }
+ * @then { "allOf": [{ "if": { "required": ["colorMapRange"] }, "then": { "not": { "required": ["colorMapDomain"] } } }, { "if": { "required": ["pickedComps"] }, "then": { "required": ["isPick"], "not": { "properties": { "isPick": { "const": false } } } } }, { "if": { "required": ["widthScale"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }] } } }, { "if": { "required": ["widthBy"] }, "then": { "not": { "required": ["width"] } } }, { "if": { "required": ["colorMapCategoryColors"] }, "then": { "required": ["colorMapDomain"], "not": { "required": ["colorMapInterpolator"] } } }, { "if": { "required": ["replaces"] }, "then": { "required": ["layerType"], "not": { "properties": { "layerType": { "not": { "const": "windows" } } } } } }, { "if": { "required": ["mark"] }, "then": { "not": { "anyOf": [{ "required": ["width"] }, { "required": ["widthBy"] }, { "required": ["widthScale"] }, { "required": ["layerType"], "properties": { "layerType": { "const": "windows" } } }, { "required": ["isLens"], "properties": { "isLens": { "const": true }, "mark": { "type": "object", "required": ["orientation"], "properties": { "orientation": { "const": "upright" } } } } }] } } }] }
  */
 export type MapLayerSpec = {
     /** Name of the table to draw, as produced by a data source or a compute pass. */
@@ -795,7 +950,8 @@ export type MapLayerSpec = {
      * `building:height`, `levels` or `building:levels`; a buildings layer none of whose features has one is left out of
      * the map, with a warning, unless `buildingsZeroHeight` raises them), a table of lines as `polylines` or `roads`, a
      * table of points as `points`, or as `windows` when a windows pass placed them, and a raster as `raster`. autk-map
-     * draws surface, parks, water and roads layers below the others, in that order, whatever the order of `layerRefs`.
+     * draws surface, parks, water and roads layers below the others, in that order, whatever the order of `layerRefs`, but
+     * for a layer with a `mark`, which lies above them all.
      * Read by the Autark adapter; the deck.gl adapter ignores it.
      *
      * `windows` draws each window of a windows pass's table upright on its wall, at its size, with a roof over the walls
@@ -813,6 +969,21 @@ export type MapLayerSpec = {
      */
     replaces?: string,
     /**
+     * Draw marks along the lines of the table, or at its points, in place of them: bars, bristles, dashes, waves, grids or
+     * charts on pieces of street, as a `streets` source makes them, and circles or rings at their corners, as a `corners`
+     * source does. A row can have one mark or several, each with the row's columns and those the mark adds, or none, without a
+     * value or with a size of 0 or less.
+     *
+     * The layer's own keys color them, by any of those columns with `getFnv`: `color`, the `colorMap` keys and `legend`. A mark
+     * without a value is drawn in the map's `invalidValueColor`. Marks lie above every other flat layer of the map, in the
+     * order of `layerRefs`, over its basemap too, and upright ones stand among its buildings. A pick takes one mark, and
+     * `pickedComps`, `skippedComps` and a `map:picking` event count marks, while a linked plot selects their rows.
+     *
+     * A run refuses it on a table of other shapes, and with `width`, `widthBy`, `widthScale` or `layerType: 'windows'`, and an
+     * upright mark with `isLens`. Read by the Autark adapter; the deck.gl adapter refuses it.
+     */
+    mark?: MarkSpec,
+    /**
      * Draw the parts of a buildings layer that have no height, each with a random height of 3 to 7 floors of 3.4 m (10.2
      * to 23.8 m), rather than leave them out: autk-map's `buildingsZeroHeight`. A part has no height when it has none of
      * `height`, `building:height`, `levels` and `building:levels`; a part with one of them whose height is not above its
@@ -825,9 +996,9 @@ export type MapLayerSpec = {
     /**
      * Draw the layer inside the map's `lens` alone, over the layers below it there. It is picked there alone too, and
      * around the lens the map draws as it does without the layer. The map needs a `lens`. A run refuses it on a layer of
-     * buildings or windows, which stand up, where the lens cuts what lies flat. Where a raster has no value, the layers
-     * below show through: a plain area under it, in the lens too, tells the two apart. Read by the Autark adapter; the
-     * deck.gl adapter ignores it.
+     * buildings, windows or upright marks, which stand up, where the lens cuts what lies flat. Where a raster has no value,
+     * the layers below show through: a plain area under it, in the lens too, tells the two apart. Read by the Autark
+     * adapter; the deck.gl adapter ignores it.
      */
     isLens?: boolean,
     /**
@@ -854,6 +1025,7 @@ export type MapLayerSpec = {
     osmElements?: boolean,
     /**
      * Dot path to the thematic value, relative to `feature.properties` (for example `tags.highway` or `compute.result`).
+     * On a layer with a `mark`, a column of a mark's row or one that the mark adds, such as the `level` of a grid's cell.
      * On a raster layer, the band to draw, by its id (`band_1`, ...) or its label (`count.noise` for a heatmap band labeled
      * `count_noise`), the first band without it; on a raster of several bands, one that names none of them is refused.
      */

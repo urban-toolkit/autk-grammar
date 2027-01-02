@@ -159,6 +159,19 @@ test('cuts a raster, areas, lines and points where the lens ends, seen from abov
     }
 });
 
+test('draws marks with isLens in the lens alone, over the other layers in it, and refuses upright ones there', async ({ page }) => {
+    // A street from west to east, with a mark 150 m north of it on the whole map, and one 150 m south of it in the lens.
+    const data = [...sources, scene('street', [[{ type: 'LineString', coordinates: [at(-900, 0), at(900, 0)] }]])];
+    const mark = (title: string, fields: Partial<MapLayerSpec>): MapLayerSpec => ({ dataRef: 'street', title, mark: { width: 60, offset: 150, alignment: 'left' }, ...fields });
+    const everywhere = mark('everywhere', { color: '#0000c8' }), inside = mark('inside', { color: '#00a000', isLens: true, mark: { width: 60, offset: 150, alignment: 'right' } });
+    const map = (...marks: MapLayerSpec[]) => mapOf([gray, ...marks, red], { camera: { zoom: 15 }, lens: { dataRef: 'region' } });
+    await runSpec(page, { workspaces: inMeters, data, map: map(everywhere, inside) });
+    const [BLUE, GREEN] = [[0, 0, 200], [0, 160, 0]];
+    expect(await colorsOf(page, [[-250, 150], [-250, 0], [-250, -150], [500, 150], [500, -150]], 'marks and a lens')).toEqual([BLUE, RED, GREEN, BLUE, GRAY]);
+    await expect(runSpec(page, { workspaces: inMeters, data, map: map(mark('posts', { isLens: true, mark: { orientation: 'upright' } })) }))
+        .rejects.toThrow('Layer "posts": the lens cuts what lies flat, and an upright mark stands up: take isLens out of the layer, or give the mark another orientation.');
+});
+
 test('starts and cuts over layers drawn from memory as over those of autk-db', async ({ page }) => {
     // A document that only draws GeoJSON layers, in no workspace of its own, starts no autk-db. In degrees: a street around
     // 600 m by 600, trees 100 m apart, and the edge of a plaza from 250 to 450 m east and north, where the lens starts.
