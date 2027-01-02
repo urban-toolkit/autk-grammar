@@ -203,7 +203,7 @@ export function windowsMesh(windows: readonly PlacedWindow[], points: readonly P
  * The rows autk-map colors a layer of windows by, one for each component of its mesh: each window's value at the path
  * `path` of its row in `collection`, then a row without one for each roof. autk-map would read a `null` and an empty
  * text as the number 0, so a window that has no value has none here, and is drawn in the map's `invalidValueColor`, as
- * the roofs are.
+ * the roofs are. So it goes for a layer of marks, which has no roofs.
  */
 export function windowValues(collection: FeatureCollection<Geometry | null>, path: string, roofs: number): FeatureCollection {
     const row = (value: unknown) => ({ type: 'Feature', geometry: null, properties: value === null || value === '' ? {} : setValueAtPath({}, path, value) });

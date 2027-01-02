@@ -660,6 +660,26 @@ expect('replaces on a layer of no type', layer({ replaces: 'building_id' }), fal
 expect('replaces on a layer of points', layer({ layerType: 'points', replaces: 'building_id' }), false);
 expect('replaces with an empty name', layer({ layerType: 'windows', replaces: '' }), false);
 expect('replaces as true', layer({ layerType: 'windows', replaces: true }), false);
+const marked = (mark: unknown, more: Record<string, unknown> = {}) => layer({ mark, ...more });
+for (const mark of [
+    {}, { width: 'n', alignment: 'left', offset: 6 }, { orientation: 'perpendicular', height: { column: 'n', domain: [0, 5], range: [0, 9] }, width: 1 },
+    { method: 'rect', orientation: 'upright', height: 'n' }, { dash: 'n' }, { dash: { column: 'n', domain: [0, 5], patterns: [[1, 2], [3, 4]] } },
+    { squiggle: 'n' }, { squiggle: { column: 'n', lengths: [20, 5], reach: 4 } }, { method: 'matrix', cells: ['a', 'b'], rows: 2, columns: 1, height: 11 },
+    { chart: { type: 'ring', columns: ['a', 'b'], inner: 4, outer: 9, scale: 'each' } },
+    { chart: { type: 'lines', series: { a: ['x', 'y'] }, length: 50, height: 10, domain: [0, 5], width: 1 } }, { chart: { type: 'dots', series: { a: ['x', 'y'] } } },
+]) expect(`layer with the mark ${JSON.stringify(mark)}`, marked(mark), true);
+for (const mark of [
+    'bar', { heigth: 'n' }, { color: 'n' }, { method: 'bar' }, { orientation: 'vertical' }, { alignment: 'middle' }, { offset: '6' }, { height: true }, { height: { column: 'n', rnage: [0, 1] } },
+    { width: { range: [0, 1] } }, { width: { column: 'n', domain: [1] } }, { dash: 3 }, { dash: { column: 'n', patterns: [[1]] } }, { dash: { column: 'n', range: [0, 1] } },
+    { squiggle: { lengths: [20] } }, { squiggle: { column: 'n', lengths: [] } }, { cells: 'a' }, { cells: [] }, { rows: 0.5 }, { columns: 0 },
+    { chart: 'ring' }, { chart: { type: 'pie', columns: ['a'] } }, { chart: { columns: ['a'] } }, { chart: { type: 'ring' } }, { chart: { type: 'ring', columns: ['a'], series: { a: ['b'] } } },
+    { chart: { type: 'ring', columns: ['a'], scale: 'some' } }, { chart: { type: 'lines' } }, { chart: { type: 'dots', series: { a: 'b' } } }, { chart: { type: 'lines', series: { a: ['b', 'c'] }, inner: 4 } },
+]) expect(`layer with the mark ${JSON.stringify(mark)}`, marked(mark), false);
+for (const more of [{ width: 3 }, { widthBy: 'lanes' }, { widthScale: 2 }, { layerType: 'windows' }]) expect(`mark with ${JSON.stringify(more)}`, marked({}, more), false);
+expect('mark on roads, colored by one of its columns', marked({ method: 'matrix', cells: ['a'] }, { layerType: 'roads', getFnv: 'level', legend: true, stroke: '#ffffff' }), true);
+expect('flat mark in the lens', marked({ orientation: 'perpendicular' }, { isLens: true }), true);
+expect('upright mark in the lens', marked({ orientation: 'upright' }, { isLens: true }), false);
+expect('upright mark out of the lens', marked({ orientation: 'upright' }, { isLens: false }), true);
 expect('a geojson source of windows, which only a layer draws', { data: [{ type: 'geojson', outputTableName: 'g', geojsonFileUrl: 'g.json', layerType: 'windows' }] }, false);
 expect('map without its controls', { map: { ...layers, showUi: false } }, true);
 expect('map showUi as a string', { map: { ...layers, showUi: 'no' } }, false);
@@ -939,6 +959,15 @@ const newKeys: Array<[string, string[]]> = [
     ['NearbySourceSpec', ['', 'workspace', 'dataRef', 'joinDataRef', 'distance', 'nearest', 'around', 'sum', 'mean', 'min', 'max']],
     ['CornersSourceSpec', ['', 'dataRef', 'mean']],
     ['ColumnScale', ['', 'column', 'domain', 'range']],
+    ['MapLayerSpec', ['mark']],
+    ['MarkSpec', [
+        '', 'method', 'orientation', 'alignment', 'offset', 'width', 'width.column', 'height', 'dash', 'squiggle', 'cells', 'rows', 'columns',
+        'chart', 'chart.columns', 'chart.series',
+    ]],
+    ['DashScale', ['', 'column', 'domain', 'patterns']],
+    ['SquiggleScale', ['', 'column', 'domain', 'lengths', 'reach']],
+    ['RingChart', ['', 'columns', 'inner', 'outer', 'scale']],
+    ['SeriesChart', ['', 'series', 'length', 'height', 'domain', 'width']],
 ];
 for (const [definition, paths] of newKeys) {
     for (const path of paths) {

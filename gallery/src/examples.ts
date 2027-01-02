@@ -410,4 +410,16 @@ export const EXAMPLES: Record<string, ExampleMeta> = {
         supportedAdapters: ['autk'],
         load: () => import('./examples/largest-blocks'),
     },
+    'street-marks': {
+        title: 'Marks: Crimes along the Streets of River North',
+        layout: 'map',
+        supportedAdapters: ['autk'],
+        load: () => import('./examples/street-marks'),
+    },
+    'street-marks-3d': {
+        title: 'Marks: Crimes along the Streets, among the Buildings',
+        layout: 'map',
+        supportedAdapters: ['autk'],
+        load: () => import('./examples/street-marks-3d'),
+    },
 };

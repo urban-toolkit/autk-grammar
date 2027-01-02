@@ -8,6 +8,7 @@ import { boxInWorkspace, lensRefusal } from '../lens';
 import type { Box, LensMap } from '../lens';
 import { propertyPath, setValueAtPath } from '../property-path';
 import { loadWindows, replaceBuildings, valuesHeld, windowValues } from '../windows-layer';
+import { markedTableRefusal, markRefusal, marksOf } from '../street-marks';
 import { rowKeys } from '../rows';
 import { AutkMap } from '@urban-toolkit/autk-map';
 import { TILE_SOURCES, TERRAIN_TILE_SOURCES } from '@urban-toolkit/autk-map';
@@ -17,7 +18,7 @@ import { ColorMap, ColorMapDomainStrategy, ColorMapInterpolator, crsMetresPerUni
 import type { ColorHEX, ColorMapConfig, ColorRGB, LayerType, TransferFunction } from '@urban-toolkit/autk-core';
 import { AutkDb, isRenderableTable } from '@urban-toolkit/autk-db';
 import { extentOf, isInMemory } from './data';
-import { pastTheMap } from '../layer-size';
+import { anyCorner, pastTheMap } from '../layer-size';
 import { checkPointSize, planarPointSize } from '../point-size';
 import { loadFlows } from '../flows';
 import { basemapPickRefusal } from '../basemap-picks';
@@ -30,6 +31,9 @@ import { metresPerUnitAt } from '../workspace-unit';
 
 /** How a map draws a layer: as one of autk-map's types, or as windows, which autk-map draws as a mesh of buildings. */
 type DrawnType = LayerType | 'windows';
+
+/** Whether a layer draws windows or marks in place of its table's rows, which autk-map can hold as buildings though they are none. */
+const standsIn = ({ layerType, mark }: MapLayerSpec): boolean => layerType === 'windows' || mark !== undefined;
 
 /** The id a layer has in its map: its `title`, else its `dataRef`. */
 export function layerIdOf(layerRef: MapLayerSpec): string {
@@ -142,12 +146,12 @@ function hexColor(value: string, key: string, layerId: string): ColorRGB {
     return ColorMap.hexToRgb(value as ColorHEX);
 }
 
-/** What `color`, `stroke` and `width` set on the layer's autk-map render info. */
+/** What `color`, `stroke` and `width` set on the layer's autk-map render info. Marks have no outline without a `stroke`. */
 function styleRenderInfo(layerRef: MapLayerSpec, layerId: string): Partial<LayerRenderInfo> {
     const renderInfo: Partial<LayerRenderInfo> = {};
     if (layerRef.color != null)
         renderInfo.color = hexColor(layerRef.color, 'color', layerId);
-    if (layerRef.stroke === false)
+    if (layerRef.stroke === false || (layerRef.stroke == null && layerRef.mark !== undefined))
         renderInfo.showBorders = false;
     else if (layerRef.stroke != null)
         renderInfo.strokeColor = hexColor(layerRef.stroke, 'stroke', layerId);
@@ -379,6 +383,28 @@ function applyWidthBy(map: AutkMap, layerId: string, path: string, type: DrawnTy
     map.updateRenderInfo(layerId, { polylinesWidthByComponent: widths });
 }
 
+/**
+ * Refuses marks on a map whose workspace is in a CRS autk-core does not know: autk-streets measures them in meters on the
+ * ground with autk-core's transforms.
+ */
+function checkMarksCrs(spec: MapSpec, crs: string): void {
+    const marked = spec.layerRefs.find(({ mark }) => mark !== undefined);
+    if (marked && !isSupportedCrs(crs))
+        throw new Error(`Layer "${layerIdOf(marked)}": autk-core does not know ${crs}, the CRS of the map's workspace, so the sizes of its marks have no length in it: set the workspace's coordinateFormat to a CRS autk-core knows, such as EPSG:3395, autk-db's default, or a WGS 84 UTM zone, EPSG:326xx or EPSG:327xx.`);
+}
+
+/**
+ * Puts the flat marks of a map above its other flat layers, in the order of `layerRefs`, once every layer is loaded, its
+ * basemap too: autk-map would draw those that are lines, which it takes for roads, below every area. Each of the others is
+ * listed, since autk-map moves a listed layer past the fewest others, and so are the trips, whose layers come and go.
+ */
+function raiseMarks(map: AutkMap, spec: MapSpec): void {
+    const marks = spec.layerRefs.filter(({ mark }) => mark !== undefined && mark.orientation !== 'upright').map(layerIdOf);
+    if (marks.length === 0) return;
+    const others = map.layerManager.layers.map(({ layerInfo }) => layerInfo.id).filter((id) => !marks.includes(id));
+    map.setLayerOrder([...others, ...(spec.flowData ? ['flow-origins', 'flow-destinations'] : []), ...marks]);
+}
+
 /** Refuses `legend` on two layers of a map, which shows one legend, and on a map whose `showUi` hides its legend. */
 function checkLegend(spec: MapSpec, index: number): void {
     const legends = spec.layerRefs.filter((layerRef) => layerRef.legend === true).map(layerIdOf);
@@ -445,14 +471,16 @@ function drawnType(layerRef: MapLayerSpec, tableType: LayerType | undefined, lay
 }
 
 /**
- * Why the map has no layer of a layer of the spec, autk-map having been handed `count` features for it: autk-map makes
- * no layer of them (4.1.1 logged it, and 5 throws, which the map adapter catches) and the run goes on without it. autk-core 4.1.1 raises a building part only from `height`, `building:height`,
+ * Why the map has no layer of a layer of the spec, whose table has `count` features for autk-map, or for marks: autk-map
+ * makes no layer of them (4.1.1 logged it, and 5 throws, which the map adapter catches) and the run goes on without it. autk-core 4.1.1 raises a building part only from `height`, `building:height`,
  * `levels` or `building:levels`, to a height above the part's minimum (`TriangulatorBuildings.computeBuildingHeights`),
  * and autk-map makes no buildings layer of features it raises no part of.
  */
 function layerNotMade(layerRef: MapLayerSpec, type: DrawnType | undefined, count: number): string {
     if (count === 0) return `the table "${layerRef.dataRef}" has no feature to draw, so the map has no layer of it.`;
     const features = `${count} feature${count === 1 ? '' : 's'}`;
+    if (layerRef.mark !== undefined)
+        return `none of the ${features} of the table "${layerRef.dataRef}" has a mark to draw, so the map has no layer of them: one without a value, or with a size of 0, has none.`;
     if (type === 'buildings') {
         const remedy = layerRef.buildingsZeroHeight === true
             ? 'Each part has one of them, with a height not above its minimum.'
@@ -800,18 +828,15 @@ async function loadTerrain(map: AutkMap, context: AutkDb, terrain: TerrainSpec, 
 }
 
 /**
- * The key of the row a vector layer draws at each of its positions. autk-map draws each feature it is handed as one
- * component, in order, and none for a feature with nothing to draw; a component names its feature by its index among
- * those handed (`featureIndex`). `kept` gives the table row of each feature handed, and `keys` each table row's key.
+ * Which of the `count` features a vector layer was handed it draws at each of its positions. autk-map draws each feature it
+ * is handed as one component, in order, and none for a feature with nothing to draw; a component names its feature by its
+ * index among those handed (`featureIndex`).
  */
-function drawnRowKeys(map: AutkMap, layerId: string, keys: readonly string[], kept: readonly number[]): string[] {
+function drawnFeatures(map: AutkMap, layerId: string, count: number): number[] {
     const layer = map.layerManager.searchByLayerId(layerId) as unknown as { components?: Array<{ featureIndex?: number }> } | null;
     const components = layer?.components;
-    if (!Array.isArray(components)) return kept.map((row) => keys[row] ?? '');
-    return components.map((component, position) => {
-        const handed = Number.isInteger(component?.featureIndex) ? component.featureIndex! : position;
-        return keys[kept[handed]] ?? '';
-    });
+    if (!Array.isArray(components)) return Array.from({ length: count }, (_, at) => at);
+    return components.map((component, position) => (Number.isInteger(component?.featureIndex) ? component.featureIndex! : position));
 }
 
 /** The box a raster covers, in the CRS of its cells, or `undefined` when it comes with none. A box can hold heights too. */
@@ -902,7 +927,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const layerId = layerIdOf(other);
                 const collection = drawn[index]?.collection;
                 const typed = map.layerManager.searchByLayerId(layerId)?.layerInfo.typeLayer === 'buildings';
-                return collection && typed && other.layerType !== 'windows' && valuesHeld(collection, propertyPath(column)).size > 0 ? [{ layerId, collection }] : [];
+                return collection && typed && !standsIn(other) && valuesHeld(collection, propertyPath(column)).size > 0 ? [{ layerId, collection }] : [];
             });
             if (buildings.length === 0) {
                 const unseen = leftOut.find(({ collection }) => valuesHeld(collection, propertyPath(column)).size > 0);
@@ -932,7 +957,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const key      = tableKey(spec.workspace, name);
             // With osmElements, a table a pass changed in place is drawn from autk-db's elements, as autk-db types it.
             const elements = layerRef.osmElements === true && computeCache?.has(key) ? await osmElementsOf(context, name, key, exports) : undefined;
-            const type     = drawnType(layerRef, ((elements ? undefined : computeTypes?.get(key)) ?? tableToTypeMap[name]) as LayerType | undefined, layerId);
+            let type       = drawnType(layerRef, ((elements ? undefined : computeTypes?.get(key)) ?? tableToTypeMap[name]) as LayerType | undefined, layerId);
+            const { mark } = layerRef;
+            const unmarked = mark && markedTableRefusal(name, type);
+            if (unmarked) throw new Error(`Layer "${layerId}": ${unmarked}`);
             const getFnv   = layerRef.getFnv;
             const rgb = layerRef.rgbBands;
             if (rgb !== undefined) {
@@ -964,10 +992,22 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             const elsewhere = type === 'raster' ? rasterElsewhere(rawData, context.getWorkspaceConfiguration().crs) : undefined;
             if (elsewhere) throw new Error(`Layer "${layerId}": ${elsewhere}`);
             // Raster tables (e.g. heatmaps) are a single feature with no geometry, so keep them as-is. A vector layer
-            // is handed the rows with a geometry: `kept` holds the table row of each.
+            // is handed the rows with a geometry: `kept` holds the table row of each. Marks need one with a corner.
             const rows = rawData.features ?? [];
-            const kept = type === 'raster' ? [] : rows.flatMap((feature, row) => (feature?.geometry != null ? [row] : []));
-            const data = type === 'raster' ? rawData : { ...rawData, features: kept.map((row) => rows[row]) };
+            let kept = type === 'raster' ? [] : rows.flatMap((feature, row) => (mark ? anyCorner(feature?.geometry, () => true) : feature?.geometry != null) ? [row] : []);
+            let data = type === 'raster' ? rawData : { ...rawData, features: kept.map((row) => rows[row]) };
+            const count = data.features?.length ?? 0;
+            // Marks take the place of the rows from here on, each with the row it is of in `kept`.
+            if (mark) {
+                try {
+                    const marks = marksOf(name, mark, data.features, context.getWorkspaceConfiguration().crs);
+                    type = marks.type;
+                    kept = marks.rows.map((at) => kept[at]);
+                    data = { ...data, features: marks.features };
+                } catch (error) {
+                    throw new Error(`Layer "${layerId}": ${error instanceof Error ? error.message : String(error)}`);
+                }
+            }
             const band = type === 'raster'
                 ? rasterBand(data, getFnv, (message) => new Error(`Layer "${layerId}": getFnv ${message}`))
                 : '';
@@ -993,7 +1033,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 } else {
                     // autk-map draws nothing, and says nothing, of a layer whose buffers its graphics device refuses. Buildings
                     // are counted at their most, so autk-db's, many of which may have no height and take none, are not.
-                    const tooLarge = type === 'buildings' && !isInMemory(context) ? undefined : pastTheMap(data.features, type, map.renderer.device?.limits.maxBufferSize);
+                    const tooLarge = type === 'buildings' && !mark && !isInMemory(context) ? undefined : pastTheMap(data.features, type, map.renderer.device?.limits.maxBufferSize);
                     if (tooLarge) throw new Error(`Layer "${layerId}" is too large for a map: ${tooLarge}`);
                     // autk-map leaves out a building part without a height, unless it is told to give each a random one.
                     const zeroHeight = type === 'buildings' && layerRef.buildingsZeroHeight === true;
@@ -1003,8 +1043,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 if (!(error instanceof Error && error.message.startsWith(`Layer "${layerId}" was not created:`))) throw error;
             }
             if(!map.layerManager.searchByLayerId(layerId)) {
-                const cause = leaveOut(layerRef, layerId, type, data.features?.length ?? 0);
-                if(type === 'buildings') leftOut.push({ collection: data, cause });
+                const cause = leaveOut(layerRef, layerId, type, count);
+                if(type === 'buildings' && !mark) leftOut.push({ collection: data, cause });
                 drawn.push(undefined);
                 continue;
             }
@@ -1016,8 +1056,10 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             if(Object.keys(style).length > 0)
                 map.updateRenderInfo(layerId, style);
 
-            if(layerRef.widthBy !== undefined)
-                applyWidthBy(map, layerId, layerRef.widthBy, type, data);
+            // Each mark that is a line comes with its width, in the units of the map.
+            const widthBy = mark && type === 'roads' ? 'mark_width' : layerRef.widthBy;
+            if(widthBy !== undefined)
+                applyWidthBy(map, layerId, widthBy, type, data);
             const factor = layerRef.widthScale;
             if (factor !== undefined) {
                 const widths = map.layerManager.searchByLayerId(layerId)?.layerRenderInfo.polylinesWidthByComponent;
@@ -1145,11 +1187,13 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
             if(getFnv && type !== 'raster') {
                 const property = getFnv.startsWith('properties.') ? getFnv : `properties.${getFnv}`;
                 // The roofs of a layer of windows are parts of it too, with no value.
-                map.updateThematic(layerId, { collection: given ? windowValues(thematicData, propertyPath(getFnv), roofs) : thematicData, property });
+                map.updateThematic(layerId, { collection: given || mark ? windowValues(thematicData, propertyPath(getFnv), roofs) : thematicData, property });
             }
 
             // A layer of windows draws a roof at each position past its last row's, which is no row's.
-            const drawnRows = type === 'raster' ? [] : drawnRowKeys(map, layerId, rowKeys(rows), kept).slice(0, given ? kept.length : undefined);
+            const places = type === 'raster' ? [] : drawnFeatures(map, layerId, kept.length).slice(0, given ? kept.length : undefined);
+            const keys = rowKeys(rows);
+            const drawnRows = places.map((at) => keys[kept[at]] ?? '');
             // The run highlights pickedComps once the plots and links exist (see AutkGrammar).
             if(layerRef.pickedComps)
                 checkDrawnPositions(layerRef.pickedComps, 'pickedComps', layerId, type, drawnRows.length);
@@ -1159,7 +1203,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 // every type of layer.
                 map.layerManager.searchByLayerId(layerId)?.setSkipped(layerRef.skippedComps);
             }
-            drawn.push({ rows: drawnRows, collection: data });
+            // autk-map draws no mark that is too short for it, so the marks are kept as it numbers them.
+            drawn.push({ rows: drawnRows, collection: mark ? { ...data, features: places.map((at) => data.features[at]) } : data });
         }
         hideReplaced(map, spec, drawn, leftOut);
         return drawn;
@@ -1219,6 +1264,8 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         checkPositions(layerRef.skippedComps, 'skippedComps', layerIdOf(layerRef));
                     checkWidthBy(layerRef, layerIdOf(layerRef));
                     checkReplaces(layerRef, layerIdOf(layerRef));
+                    const refusedMark = markRefusal(layerRef);
+                    if (refusedMark) throw new Error(`Layer "${layerIdOf(layerRef)}": ${refusedMark}`);
                 }
                 checkPickedComps(spec);
                 checkBasemapPicks(spec, index);
@@ -1254,6 +1301,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                 const crs = context.getWorkspaceConfiguration().crs;
                 // Refused before the map is made, so a refused basemap or terrain leaves nothing on the page.
                 checkBasemapCrs(spec, crs, index);
+                checkMarksCrs(spec, crs);
                 if ((spec.flowData || spec.regions?.length || spec.flows?.length) && !isSupportedCrs(crs))
                     throw new Error('Named regions and flows need a CRS supported by autk-core.');
                 if (spec.camera?.route && (spec.terrain || !isSupportedCrs(crs)))
@@ -1315,6 +1363,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                         loadBasemap(map, spec, index);
                     if (spec.regions || spec.flows || spec.flowData)
                         await loadFlows(map, context, spec, live);
+                    raiseMarks(map, spec);
                     await loadLens(map, context, spec, index)
                         .catch((error: Error) => { throw new Error(`Map ${index}: ${error.message}`); });
                     showLegendOf(map, spec);
@@ -1340,7 +1389,7 @@ export function createMapAdapter(targets?: Targets, layers?: DrawnLayers, comput
                     const loaded = drawn[at];
                     if(loaded) layers?.push({
                         map, mapIndex: index, mapId, layerId: layerIdOf(layerRef), dataRef: layerRef.dataRef,
-                        rows: loaded.rows, collection: loaded.collection, ofWindows: layerRef.layerType === 'windows',
+                        rows: loaded.rows, collection: loaded.collection, standsIn: standsIn(layerRef),
                     });
                 });
 

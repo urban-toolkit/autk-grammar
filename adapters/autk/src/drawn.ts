@@ -20,10 +20,13 @@ export interface DrawnLayer {
     dataRef: string;
     /** The key of the row the layer draws at each of its positions (see `rowKeys`); empty for a raster. */
     rows: readonly string[];
-    /** The collection the map adapter handed autk-map for the layer: the table's features with a geometry, or a raster's one. */
+    /**
+     * The collection the map adapter handed autk-map for the layer: the table's features with a geometry, or a raster's one, or
+     * the marks the map draws of a layer with a `mark`.
+     */
     collection: FeatureCollection;
-    /** Whether its rows are windows, which autk-map holds as a layer of buildings. */
-    ofWindows?: boolean;
+    /** Whether it draws windows or marks in place of its rows, which autk-map can hold as a layer of buildings. */
+    standsIn?: boolean;
 }
 
 /** Every layer the maps of the last run draw, one entry per layer of each map: the maps in order, layers bottom first. */

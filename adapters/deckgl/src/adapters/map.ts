@@ -130,6 +130,11 @@ function buildTileLayer(): TileLayer {
 export function createMapAdapter(targets?: Targets, registry?: DeckRegistry): MapAdapter {
     return {
         async resolveMap(context: unknown, spec: MapSpec, index: number = 0): Promise<void> {
+            // Drawn without its mark, such a layer would show the plain rows in place of what they stand for.
+            const marked = spec.layerRefs.find(({ mark }) => mark !== undefined);
+            if (marked)
+                throw new Error(`Layer "${marked.dataRef}": mark is read by the Autark adapter only; the deck.gl adapter does not support it.`);
+
             if (!targets?.map || !context) return;
 
             const targetId = Array.isArray(targets.map) ? targets.map[index] : targets.map;
