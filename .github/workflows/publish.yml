@@ -1,5 +1,6 @@
 name: Publish to npm
 
+# npm knows this repository and this file's name as the package's trusted publisher, so no token is stored.
 on:
   workflow_run:
     workflows: [CI]
@@ -13,7 +14,7 @@ jobs:
   publish:
     name: Publish changed package versions
     # Only a green CI run of a push to this repository's main publishes. head_branch alone is not enough: a pull
-    # request from a fork's own branch named main reports it too, and this job runs with the npm token.
+    # request from a fork's own branch named main reports it too, and this job may publish to npm.
     if: >-
       ${{ github.event.workflow_run.conclusion == 'success' &&
           github.event.workflow_run.event == 'push' &&
@@ -32,7 +33,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Trusted publishing needs npm 11.5.1 or later, which comes with Node 24.
+          node-version: 24
           cache: npm
           cache-dependency-path: package-lock.json
           registry-url: https://registry.npmjs.org
@@ -44,10 +46,9 @@ jobs:
         run: make build
 
       - name: Publish new package versions
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NODE_AUTH_TOKEN }}
         run: |
           set -euo pipefail
+          echo "npm $(npm --version)"
           package_dirs=(adapters/autk)
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
