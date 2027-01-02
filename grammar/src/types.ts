@@ -491,10 +491,125 @@ export interface DropSourceSpec {
 }
 
 /**
+ * A column of numbers, and what its values become: what lies between the two values of `domain` runs over `range`.
+ * @propertyNames {"enum": ["column", "domain", "range"]}
+ */
+export type ColumnScale = {
+    /**
+     * The column, by its name or its dot path. Its numbers can be texts, as all are on OpenStreetMap.
+     * @minLength 1
+     */
+    column: string,
+    /** Two values of the column. Defaults to 0 and the greatest value of the rows. A value past them goes on past `range`. */
+    domain?: [low: number, high: number],
+    /** What those two values become. Its default is that of the key that takes the scale. */
+    range?: [low: number, high: number],
+}
+
+/**
+ * Cuts the streets of a table into pieces: where they meet, and then, with a `density`, by length. It makes a new table of
+ * lines, each with the columns of its street, and its `piece_id`, `street_id`, `bearing` in degrees clockwise from north, and
+ * `length`. All pieces of a street run the same way, so what lies at the left of one lies at the left of the next. Lengths are
+ * in meters on the ground, whatever the units of the workspace. Read by the Autark adapter only.
+ */
+export interface StreetsSourceSpec extends TableSourceBase {
+    type: 'streets';
+    /** Table of streets: lines, such as the roads of an OpenStreetMap source, or pieces, which are cut again and stay of their street. */
+    dataRef: string;
+    /**
+     * Where a street is cut first: where it meets another, so that a piece is a block with its bends (`corners`, the
+     * default), or at each of its own points too (`bends`).
+     */
+    at?: 'corners' | 'bends';
+    /**
+     * Pieces for each 200 m on the ground: a number, or a column of the streets, whose greatest value gives 100 unless a
+     * `range` says otherwise. A street with 0, or without a value, gets no piece. Without a density, each block is one piece.
+     */
+    density?: number | string | ColumnScale;
+    /**
+     * How the pieces of a block share it, with a `density`: all as long, the whole number of them nearest to what it asks for
+     * (`even`, the default), or each as long as it asks for, and the last one what is left (`exact`).
+     */
+    lengths?: 'even' | 'exact';
+    /**
+     * Share of each block that its pieces take, around its middle. Defaults to 1, the whole block. With 0.6, marks keep off
+     * the corners.
+     * @exclusiveMinimum 0
+     * @maximum 1
+     */
+    middle?: number;
+    /**
+     * Bearing at which the left and the right of a street change over, in degrees. At 135, the default, the left of a street
+     * that runs north and south is its west, and the left of one that runs east and west is its north.
+     */
+    turnAt?: number;
+}
+
+/**
+ * Adds up what lies near each row of a table, or averages it, or takes its least or greatest. It changes `dataRef` in place,
+ * as a join does, but writes each column under its own name, and measures in meters on the ground, whatever the units of the
+ * workspace, which those of a join's `near.distance` are. Read by the Autark adapter only.
+ * @if { "type": "object" }
+ * @then { "allOf": [{ "oneOf": [{ "required": ["distance"] }, { "required": ["nearest"] }] }, { "anyOf": [{ "required": ["sum"] }, { "required": ["mean"] }, { "required": ["min"] }, { "required": ["max"] }] }] }
+ */
+export interface NearbySourceSpec {
+    type: 'nearby';
+    /** Workspace of the two tables. */
+    workspace?: WorkspaceName;
+    /** Run it after the compute passes. */
+    after?: SourcePhase;
+    /** Table that gets the columns, such as pieces of street. A column it has of the same name is replaced. */
+    dataRef: string;
+    /**
+     * Table of the points. Every point of a GeoJSON, CSV or JSON source counts, also one just past the last street, which
+     * autk-db cuts from its own table when the streets are loaded first. Once another source changes the table, autk-db's own
+     * rows count.
+     */
+    joinDataRef: string;
+    /**
+     * Take the points within this many meters on the ground. Not with `nearest`.
+     * @exclusiveMinimum 0
+     */
+    distance?: number;
+    /**
+     * Take this many points, the nearest ones. Not with `distance`.
+     * @minimum 1
+     * @multipleOf 1
+     */
+    nearest?: number;
+    /**
+     * What the distance is measured from: the `middle` of a street, halfway along it, where its marks stand, the default, or
+     * the `street` itself, along its whole length.
+     */
+    around?: 'middle' | 'street';
+    /** Columns of the points to add up. A row with no point near it gets 0. */
+    sum?: string[];
+    /** Columns of the points to average. A row with no point near it gets no value, here, in `min` and in `max`. */
+    mean?: string[];
+    /** Columns of the points to take the least value of. */
+    min?: string[];
+    /** Columns of the points to take the greatest value of. */
+    max?: string[];
+}
+
+/**
+ * Makes a point for each corner where pieces of street meet, or a street ends, as a new table, with its `corner_id`, how many
+ * `pieces` meet there, and the means asked for. Where two pieces of one street only follow each other there is no corner.
+ * Read by the Autark adapter only.
+ */
+export interface CornersSourceSpec extends TableSourceBase {
+    type: 'corners';
+    /** Table of pieces a `streets` source made over the whole length of each street, so without its `middle`. */
+    dataRef: string;
+    /** Columns of the pieces to give each corner the mean of, over the pieces that meet there and have a value. */
+    mean?: string[];
+}
+
+/**
  * One entry of `data`. The `type` field selects which fields apply.
  * @discriminator type
  */
-export type DataSourceSpec = OsmDataSourceSpec | CsvDataSourceSpec | JsonDataSourceSpec | CustomDataSourceSpec | GeoTiffDataSourceSpec | HeatmapSourceSpec | JoinSourceSpec | SqlSourceSpec | UpdateSourceSpec | DropSourceSpec;
+export type DataSourceSpec = OsmDataSourceSpec | CsvDataSourceSpec | JsonDataSourceSpec | CustomDataSourceSpec | GeoTiffDataSourceSpec | HeatmapSourceSpec | JoinSourceSpec | SqlSourceSpec | UpdateSourceSpec | DropSourceSpec | StreetsSourceSpec | NearbySourceSpec | CornersSourceSpec;
 
 /**
  * A color as `#rrggbb`.

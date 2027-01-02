@@ -383,6 +383,24 @@ expect('update without dataRef', { data: [{ type: 'update', strategy: 'replace',
 expect('update with no rows in jsonObject', { data: [{ ...rows, jsonObject: [] }] }, false);
 expect('update with an empty id column', { data: [{ ...rows, strategy: 'update', idColumn: '' }] }, false);
 expect('update with a FeatureCollection of no features', { data: [{ type: 'update', dataRef: 'g', strategy: 'replace', geojsonObject: { type: 'FeatureCollection', features: [] } }] }, false);
+const streets = { type: 'streets', dataRef: 'roads', outputTableName: 'pieces' };
+const nearby = { type: 'nearby', dataRef: 'pieces', joinDataRef: 'labels', distance: 50, sum: ['n'] };
+const corners = { type: 'corners', dataRef: 'pieces', outputTableName: 'corners' };
+expect('streets', { data: [osm, streets] }, true);
+expect('streets with every key', { data: [{ ...streets, at: 'bends', density: 15, lengths: 'exact', middle: 0.6, turnAt: 180, workspace: 'west' }] }, true);
+for (const density of ['lanes', { column: 'lanes' }, { column: 'lanes', domain: [0, 4], range: [0, 20] }])
+    expect(`streets with a density of ${JSON.stringify(density)}`, { data: [{ ...streets, density }] }, true);
+for (const density of [true, {}, { range: [0, 20] }, { column: '' }, { column: 'lanes', range: [20] }, { column: 'lanes', rnage: [0, 20] }])
+    expect(`streets with a density of ${JSON.stringify(density)}`, { data: [{ ...streets, density }] }, false);
+for (const fields of [{ dataRef: undefined }, { outputTableName: undefined }, { at: 'ends' }, { lengths: 'equal' }, { middle: 0 }, { middle: 1.1 }, { turnAt: 'north' }])
+    expect(`streets with ${Object.entries(fields)}`, { data: [JSON.parse(JSON.stringify({ ...streets, ...fields }))] }, false);
+for (const fields of [{}, { distance: undefined, nearest: 3 }, { around: 'street', mean: ['m'], min: ['o'], max: ['p'], workspace: 'west' }, { sum: undefined, mean: ['m'] }])
+    expect(`nearby with ${Object.entries(fields)}`, { data: [JSON.parse(JSON.stringify({ ...nearby, ...fields }))] }, true);
+for (const fields of [{ nearest: 3 }, { distance: undefined }, { sum: undefined }, { sum: 'n' }, { distance: 0 }, { distance: '50' }, { distance: undefined, nearest: 0 }, { distance: undefined, nearest: 1.5 }, { around: 'corner' }, { joinDataRef: undefined }, { dataRef: undefined }])
+    expect(`nearby with ${Object.entries(fields)}`, { data: [JSON.parse(JSON.stringify({ ...nearby, ...fields }))] }, false);
+expect('corners', { data: [corners, { ...corners, mean: ['n'], workspace: 'west' }] }, true);
+expect('corners with a mean of no list', { data: [{ ...corners, mean: 'n' }] }, false);
+expect('corners without a table', { data: [{ type: 'corners', outputTableName: 'corners' }] }, false);
 // after: 'compute' runs a source after the compute passes. Keys the schema does not name are allowed, so each refused
 // form is valid until the key is typed.
 const afterSources: Array<[string, Record<string, unknown>]> = [
@@ -391,6 +409,7 @@ const afterSources: Array<[string, Record<string, unknown>]> = [
     ['geotiff', { type: 'geotiff', outputTableName: 'r', geotiffFileUrl: 'r.tif' }],
     ['heatmap', heat], ['join', { type: 'join', dataRef: 't', joinDataRef: 'n' }], ['sql', sql],
     ['update', rows], ['drop', { type: 'drop', dataRef: 'c' }],
+    ['streets', streets], ['nearby', nearby], ['corners', corners],
 ];
 for (const [kind, source] of afterSources) {
     expect(`${kind} source after compute`, { data: [{ ...source, after: 'compute' }] }, true);
@@ -856,7 +875,8 @@ const newKeys: Array<[string, string[]]> = [
     ['ClustersComputeSpec', ['writeBack']],
     ['SourcePhase', ['']],
     ...['OsmDataSourceSpec', 'CsvDataSourceSpec', 'JsonDataSourceSpec', 'CustomDataSourceSpec', 'GeoTiffDataSourceSpec', 'HeatmapSourceSpec',
-        'JoinSourceSpec', 'SqlSourceSpec', 'UpdateSourceSpec', 'DropSourceSpec'].map((definition): [string, string[]] => [definition, ['after']]),
+        'JoinSourceSpec', 'SqlSourceSpec', 'UpdateSourceSpec', 'DropSourceSpec', 'StreetsSourceSpec', 'NearbySourceSpec',
+        'CornersSourceSpec'].map((definition): [string, string[]] => [definition, ['after']]),
     ['UrbanSpec', [
         'map.camera.fitBounds', 'map.camera.route', 'map.terrain.tileSource', 'map.showUi.selection', 'map.params',
         'map.regions', 'map.flows', 'map.flowData', 'map.buildingAnalysis', 'links.action',
@@ -915,6 +935,10 @@ const newKeys: Array<[string, string[]]> = [
     ['HexbinPlotSpec', ['', 'mark', 'axis', 'transform']],
     ['AxisGroup', ['', 'startsWith', 'domain', 'except']],
     ['TableColumnGroup', ['', 'startsWith', 'except']],
+    ['StreetsSourceSpec', ['', 'dataRef', 'at', 'density', 'lengths', 'middle', 'turnAt']],
+    ['NearbySourceSpec', ['', 'workspace', 'dataRef', 'joinDataRef', 'distance', 'nearest', 'around', 'sum', 'mean', 'min', 'max']],
+    ['CornersSourceSpec', ['', 'dataRef', 'mean']],
+    ['ColumnScale', ['', 'column', 'domain', 'range']],
 ];
 for (const [definition, paths] of newKeys) {
     for (const path of paths) {

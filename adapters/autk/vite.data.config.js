@@ -34,7 +34,9 @@ export default defineConfig({
         '@urban-toolkit/autk-db',
         '@urban-toolkit/autk-map',
         '@urban-toolkit/autk-plot',
-        '@urban-toolkit/autk-compute'
+        '@urban-toolkit/autk-compute',
+        '@urban-toolkit/autk-streets',
+        '@urban-toolkit/autk-streets/data'
       ],
     },
     copyPublicDir: false,

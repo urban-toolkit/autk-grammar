@@ -1,5 +1,6 @@
 // Unit tests for the package's `./data` entry, which hosts use to load a spec's tables without a map: it loads in
-// Node with autk-db as its only import, and names tables as the grammar's caches do. Run after `make build`:
+// Node with autk-db and the `./data` entry of autk-streets, which imports nothing, as its only imports, and names tables
+// as the grammar's caches do. Run after `make build`:
 //   npm run test:unit
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -24,6 +25,7 @@ const NOT_IMPORTED = [
     '@urban-toolkit/autk-plot',
     '@urban-toolkit/autk-compute',
     '@urban-toolkit/autk-core',
+    '@urban-toolkit/autk-streets',
     '@urban-toolkit/the-urban-grammar',
 ];
 
@@ -59,12 +61,12 @@ test('both builds load in Node and export createDataAdapter, enterWorkspace and 
     }
 });
 
-test('the built files import autk-db and nothing of autk-map, autk-plot, autk-compute or autk-core', () => {
+test("the built files import autk-db and autk-streets' ./data, and nothing of autk-map, autk-plot, autk-compute or autk-core", () => {
     for (const file of [files.import, files.require, files.types]) {
         const imported = importedPackages(file);
         for (const name of NOT_IMPORTED) assert.ok(!imported.includes(name), `${file} imports ${name}`);
-        // The types also import geojson's; the code imports autk-db alone.
-        if (file !== files.types) assert.deepEqual(imported, ['@urban-toolkit/autk-db'], file);
+        // The types also import geojson's; the code imports these two alone.
+        if (file !== files.types) assert.deepEqual(imported, ['@urban-toolkit/autk-db', '@urban-toolkit/autk-streets/data'], file);
     }
 });
 

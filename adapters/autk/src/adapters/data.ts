@@ -1,9 +1,12 @@
-import { CsvDataSourceSpec, CustomDataSourceSpec, DataAdapter, DataSourceSpec, DropSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec, JoinSourceSpec, JsonDataSourceSpec, OsmDataSourceSpec, SqlSourceSpec, UpdateSourceSpec, WorkspaceSpec } from '@urban-toolkit/the-urban-grammar';
+import { CornersSourceSpec, CsvDataSourceSpec, CustomDataSourceSpec, DataAdapter, DataSourceSpec, DropSourceSpec, GeoTiffDataSourceSpec, HeatmapSourceSpec, JoinSourceSpec, JsonDataSourceSpec, NearbySourceSpec, OsmDataSourceSpec, SqlSourceSpec, StreetsSourceSpec, UpdateSourceSpec, WorkspaceSpec } from '@urban-toolkit/the-urban-grammar';
 import { AutkDb, DEFAULT_WORKSPACE_NAME, isRenderableTable, isVectorTable } from '@urban-toolkit/autk-db';
 import type { HeatmapGroupBy, LoadGeojsonParams, Table } from '@urban-toolkit/autk-db';
+import { addNearby, cutStreets, streetCorners } from '@urban-toolkit/autk-streets/data';
 import type { FeatureCollection, Geometry } from 'geojson';
 import { Targets, GeoJsonCache, ComputeCache, ComputeLayerTypes } from '../types';
 import { enterWorkspace, noteSourceCrs, tableKey, layerOf } from '../workspace';
+import { loadedAlone, pointSources } from '../whole-points';
+import type { WholePoints } from '../whole-points';
 import type { PlanPoint } from '../given-rows';
 import { pastTheDatabase } from '../layer-size';
 import { featureIds } from '../rows';
@@ -316,6 +319,7 @@ function tablesWritten(spec: DataSourceSpec): string[] {
         case 'join':
         case 'update':
         case 'drop':
+        case 'nearby':
             return [spec.dataRef];
         default:
             return [spec.outputTableName];
@@ -329,15 +333,33 @@ function tablesWritten(spec: DataSourceSpec): string[] {
  * CRS and precision grid, before the first source loads, leaves the default workspace current and returns the database.
  *
  * A host calls it to load a spec's tables exactly as the grammar does, for example on a server without a map: the
- * `./data` entry exports it with autk-db as its only import. `targets.db` names an element that lists the tables
- * after each load. `cache`, when given, receives each GeoJSON table and each table a join or an update wrote, under
- * {@link tableKey}, and loses each table a `sql` source replaces or a `drop` source drops. `computeCache` and
- * `computeTypes` are the caches a compute adapter fills (see `createComputeAdapter`): each table a source writes leaves
- * them, so maps, plots and `AutkGrammar.data`, which read them first, read what a source after compute wrote in autk-db.
+ * `./data` entry exports it with autk-db and the database functions of autk-streets as its only imports. `targets.db` names
+ * an element that lists the tables after each load. `cache`, when given, receives each GeoJSON table and each table a join, a
+ * `nearby` source or an update wrote, under {@link tableKey}, and loses each table a `sql`, a `streets` or a `corners` source
+ * replaces or a `drop` source drops. `computeCache` and `computeTypes` are the caches a compute adapter fills (see
+ * `createComputeAdapter`): each table a source writes leaves them, so maps, plots and `AutkGrammar.data`, which read them
+ * first, read what a source after compute wrote in autk-db.
  * A host that runs sources after compute (see `dataPhases`) passes them in, as the grammar does.
  */
 export function createDataAdapter(targets?: Targets, cache?: GeoJsonCache, computeCache?: ComputeCache, computeTypes?: ComputeLayerTypes): Required<DataAdapter> {
     return runDataAdapter({}, targets, cache, computeCache, computeTypes);
+}
+
+/** Runs `work` for a source, which `label` names in what it refuses. */
+async function forSource(label: string, work: () => Promise<unknown>): Promise<void> {
+    try {
+        await work();
+    } catch (err) {
+        throw new Error(`${label}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+}
+
+/** Notes what gives the points of the table `name`, which a source just loaded, whole: once, for all that ask. */
+function notePoints(db: AutkDb, workspace: string | undefined, name: string, give: () => Promise<WholePoints>): void {
+    const [sources, key] = [pointSources(db), tableKey(workspace, name)];
+    let points: Promise<WholePoints> | undefined;
+    if (db.getTablesMetadata().find((table) => table.name === name)?.type === 'points') sources.set(key, () => (points ??= give()));
+    else sources.delete(key);
 }
 
 /** The data adapter of a run on its own database, `run`, as {@link createDataAdapter} makes it for a host, which is always on autk-db. */
@@ -411,14 +433,20 @@ export function runDataAdapter(run: RunDatabase, targets?: Targets, cache?: GeoJ
                     await db.loadOsm(toLoadOsmParams(rest_spec as OsmDataSourceSpec));
                     print(db, targets);
                     return db;
-                case 'csv':
-                    await db.loadCsv(rest_spec as CsvDataSourceSpec);
+                case 'csv': {
+                    const csv = rest_spec as CsvDataSourceSpec;
+                    await db.loadCsv(csv);
+                    notePoints(db, workspace, csv.outputTableName, () => loadedAlone(db, csv.outputTableName, () => db.loadCsv(csv)));
                     print(db, targets);
                     return db;
-                case 'json':
-                    await db.loadJson(rest_spec as JsonDataSourceSpec);
+                }
+                case 'json': {
+                    const json = rest_spec as JsonDataSourceSpec;
+                    await db.loadJson(json);
+                    notePoints(db, workspace, json.outputTableName, () => loadedAlone(db, json.outputTableName, () => db.loadJson(json)));
                     print(db, targets);
                     return db;
+                }
                 case 'geojson': {
                     const geojsonSpec = rest_spec as CustomDataSourceSpec;
                     let geojsonData: FeatureCollection | undefined;
@@ -480,6 +508,10 @@ export function runDataAdapter(run: RunDatabase, targets?: Targets, cache?: GeoJ
                         if (bboxErr instanceof Error && bboxErr.message.includes('bounding box after transform')) throw bboxErr;
                         // getBoundingBoxFromLayer failed (empty table, unsupported layer type, etc.): skip validation
                     }
+                    // autk-db leaves out what lies outside a source's own boundingBox, so those rows are read from it.
+                    notePoints(db, workspace, loadSpec.outputTableName, geojsonData && !geojsonSpec.boundingBox
+                        ? async () => ({ collection: geojsonData, sourceCrs: loadSpec.sourceCrs ?? 'EPSG:4326' })
+                        : () => loadedAlone(db, loadSpec.outputTableName, () => db.loadGeojson(loadSpec)));
                     print(db, targets);
                     return db;
                 }
@@ -608,6 +640,28 @@ export function runDataAdapter(run: RunDatabase, targets?: Targets, cache?: GeoJ
                     print(db, targets);
                     return db;
                 }
+                case 'streets':
+                case 'corners': {
+                    const { dataRef: from, outputTableName: to, ...options } = rest_spec as StreetsSourceSpec | CornersSourceSpec;
+                    await forSource(type === 'streets' ? `Streets source "${to}"` : `Corners source "${to}"`,
+                        () => (type === 'streets' ? cutStreets : streetCorners)(db, { ...options, from, to }));
+                    // It takes the place of any table of its name, whose rows the plots then no longer read.
+                    cache?.delete(tableKey(workspace, to));
+                    print(db, targets);
+                    return db;
+                }
+                case 'nearby': {
+                    const { dataRef: to, joinDataRef, ...options } = rest_spec as NearbySourceSpec;
+                    const key = tableKey(workspace, joinDataRef);
+                    await forSource(`Nearby source "${to}"`, async () => {
+                        // A table a pass changed is read from autk-db, which has the pass's columns too.
+                        const points = computeCache?.has(key) ? undefined : await pointSources(db).get(key)?.();
+                        await addNearby(db, { ...options, to, from: points ? { ...points.collection, name: joinDataRef } : joinDataRef, sourceCrs: points?.sourceCrs });
+                    });
+                    await recache(db, workspace, to);
+                    print(db, targets);
+                    return db;
+                }
                 default:
                     // The schema refuses any other type, but a spec that was not checked against it reaches here. Handing
                     // the engine no database would make the next source start a new one, without the tables before it.
@@ -624,9 +678,12 @@ export function runDataAdapter(run: RunDatabase, targets?: Targets, cache?: GeoJ
             // A table a source writes is autk-db's from then on. Maps, plots and `grammar.data` read the compute
             // adapter's caches first, so a pass's result there, which a source after compute changed, goes.
             const { workspace } = spec as { workspace?: string };
+            const isLoaded = ['csv', 'json', 'geojson'].includes(spec.type);
             for (const name of tablesWritten(spec)) {
                 computeCache?.delete(tableKey(workspace, name));
                 computeTypes?.delete(tableKey(workspace, name));
+                // The points a table was loaded from are no longer its own.
+                if (!isLoaded) pointSources(db).delete(tableKey(workspace, name));
             }
             return db;
         },

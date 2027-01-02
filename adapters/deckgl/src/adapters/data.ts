@@ -289,6 +289,9 @@ export function createDataAdapter(targets?: Targets, cache?: Map<string, Feature
                 case 'sql':
                 case 'update':
                 case 'drop':
+                case 'streets':
+                case 'nearby':
+                case 'corners':
                     throw new Error(`${type} data source is read by the Autark adapter only; the deck.gl adapter does not support it.`);
 
                 default:
