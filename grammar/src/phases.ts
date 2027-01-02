@@ -11,10 +11,13 @@ export type DataPhases = {
 /** The tables a source reads by name, which a compute pass may write: a `sql` source's query is not read. */
 function tablesRead(source: DataSourceSpec): string[] {
     switch (source.type) {
-        case 'join': return [source.dataRef, source.joinDataRef];
+        case 'join':
+        case 'nearby': return [source.dataRef, source.joinDataRef];
         case 'heatmap': return [source.joinDataRef];
         case 'update':
-        case 'drop': return [source.dataRef];
+        case 'drop':
+        case 'streets':
+        case 'corners': return [source.dataRef];
         default: return [];
     }
 }

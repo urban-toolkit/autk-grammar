@@ -46,6 +46,13 @@ test('refuses a source after compute that reads a table a pass writes without wr
     refused({ data: [{ type: 'heatmap', outputTableName: 'h', joinDataRef: 'w', near: { distance: 1 }, grid: { rows: 1, columns: 1 }, ...after } as DataSourceSpec], compute: [w] }, /Data source 0 \(heatmap\)/);
     refused({ data: [{ type: 'update', dataRef: 'w', strategy: 'replace', jsonObject: [{}], ...after } as DataSourceSpec], compute: [w] }, /Data source 0 \(update\)/);
     refused({ data: [{ type: 'drop', dataRef: 'w', ...after } as DataSourceSpec], compute: [w] }, /Data source 0 \(drop\)/);
+    // Streets a pass changed, cut into pieces or read for their corners, and both tables of what lies near them.
+    const roads = clusters('roads');
+    for (const type of ['streets', 'corners'])
+        refused({ data: [{ type, dataRef: 'roads', outputTableName: 'made', ...after } as DataSourceSpec], compute: [roads] }, new RegExp(`Data source 0 \\(${type}\\) runs after compute and reads "roads"`));
+    const nearby = (dataRef: string, joinDataRef: string) => ({ type: 'nearby', dataRef, joinDataRef, distance: 50, sum: ['n'], ...after }) as DataSourceSpec;
+    refused({ data: [nearby('roads', 'pins')], compute: [roads] }, /Data source 0 \(nearby\) runs after compute and reads "roads"/);
+    refused({ data: [nearby('pieces', 'w')], compute: [w] }, /Data source 0 \(nearby\) runs after compute and reads "w"/);
     // A later pass that writes the table again without writeBack, after one with it.
     refused({ data: [join('blocks', 'pins', after)], compute: [clusters('blocks', { writeBack: true }), clusters('blocks', { outputColumnName: 'again' })] },
         /which compute pass 1 writes without writeBack/);
@@ -133,6 +140,14 @@ test('the deck.gl adapter refuses a source after compute, since it runs no compu
     await assert.rejects(createDeckGlDataAdapter().resolveSource(undefined, csv('a', after)), {
         message: 'csv data source: after is read by the Autark adapter only; the deck.gl adapter runs no compute pass for a source to come after.',
     });
+});
+
+test('the deck.gl adapter refuses the sources that cut streets, add up what lies near them and find their corners', async () => {
+    for (const type of ['streets', 'nearby', 'corners']) {
+        await assert.rejects(createDeckGlDataAdapter().resolveSource(undefined, { type, dataRef: 'roads' } as DataSourceSpec), {
+            message: `${type} data source is read by the Autark adapter only; the deck.gl adapter does not support it.`,
+        });
+    }
 });
 
 let failed = 0;

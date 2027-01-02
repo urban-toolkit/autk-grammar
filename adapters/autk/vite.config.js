@@ -19,7 +19,9 @@ export default defineConfig({
         '@urban-toolkit/autk-db',
         '@urban-toolkit/autk-map',
         '@urban-toolkit/autk-plot',
-        '@urban-toolkit/autk-compute'
+        '@urban-toolkit/autk-compute',
+        '@urban-toolkit/autk-streets',
+        '@urban-toolkit/autk-streets/data'
       ],
       output: {
         globals: {
@@ -28,6 +30,8 @@ export default defineConfig({
           '@urban-toolkit/autk-map': 'autkMap',
           '@urban-toolkit/autk-plot': 'autkPlot',
           '@urban-toolkit/autk-compute': 'autkCompute',
+          '@urban-toolkit/autk-streets': 'autkStreets',
+          '@urban-toolkit/autk-streets/data': 'autkStreetsData',
         },
       },
     },

@@ -27,6 +27,8 @@ function fakeDb(tables: FakeTable[] = [], layers: Record<string, FeatureCollecti
     const db = {
         getCurrentWorkspace: () => current,
         setWorkspace: async (name: string, ...rest: unknown[]) => { calls.push(['setWorkspace', name, ...rest]); current = name; },
+        getWorkspaces: () => [DEFAULT_WORKSPACE_NAME],
+        getWorkspaceConfiguration: () => ({ crs: 'EPSG:32618', precisionGrid: 0.01 }),
         getTablesMetadata: () => tables.map((table) => ({ columns: [], ...table })),
         getLayer: async (name: string) => {
             calls.push(['getLayer', name]);
@@ -35,8 +37,10 @@ function fakeDb(tables: FakeTable[] = [], layers: Record<string, FeatureCollecti
         loadOsm: recorded('loadOsm'),
         loadCsv: recorded('loadCsv'),
         loadJson: recorded('loadJson'),
+        loadGeojson: recorded('loadGeojson'),
         buildHeatmap: recorded('buildHeatmap'),
-        rawQuery: recorded('rawQuery'),
+        // Each query finds one row, which says nothing.
+        rawQuery: async (...args: unknown[]) => { calls.push(['rawQuery', ...args]); return [{}]; },
         updateTable: recorded('updateTable'),
         removeLayer: recorded('removeLayer'),
     };
@@ -445,6 +449,100 @@ test('refuses to drop a table the workspace does not hold, naming the table and 
     assert.deepEqual(calls, [['setWorkspace', 'west']]);
 });
 
+// streets, nearby and corners sources, which autk-streets runs as queries: the last one makes the table.
+const streetTables: FakeTable[] = [{ name: 'roads', type: 'roads', columns: geojsonColumns }, { name: 'labels', type: 'points', columns: geojsonColumns }];
+const streets = { type: 'streets', dataRef: 'roads', outputTableName: 'pieces' };
+const corners = { type: 'corners', dataRef: 'roads', outputTableName: 'corners' };
+const nearby = { type: 'nearby', dataRef: 'roads', joinDataRef: 'labels', distance: 50, sum: ['n'] };
+const lastQuery = (calls: Call[]) => calls.filter(([method]) => method === 'rawQuery').at(-1)![1] as { query: string; output: unknown };
+
+test('streets and corners sources make a table of lines and one of points, and a nearby source makes its own table anew', async () => {
+    const made = async (source: object) => lastQuery(await callsFor(source, streetTables)).output;
+    assert.deepEqual(await made(streets), { type: 'CREATE_TABLE', tableName: 'pieces', source: 'user', tableType: 'polylines' });
+    assert.deepEqual(await made(corners), { type: 'CREATE_TABLE', tableName: 'corners', source: 'user', tableType: 'points' });
+    assert.deepEqual(await made(nearby), { type: 'CREATE_TABLE', tableName: 'roads', source: 'user', tableType: 'roads' });
+});
+
+test('hands autk-streets every option of a streets, a nearby and a corners source', async () => {
+    const query = async (source: object) => lastQuery(await callsFor(source, streetTables)).query;
+    /** Each of `options`, added to `source` alone, makes another query of it. */
+    const counts = async (source: object, options: object) => {
+        const plain = await query(source);
+        for (const [key, value] of Object.entries(options)) assert.notEqual(await query({ ...source, [key]: value }), plain, key);
+    };
+    await counts({ ...streets, density: 15 }, { at: 'bends', density: { column: 'lanes', domain: [0, 4], range: [0, 20] }, lengths: 'exact', middle: 0.6, turnAt: 180 });
+    await counts(corners, { mean: ['n'] });
+    await counts(nearby, { distance: 20, around: 'street', sum: ['m'], mean: ['m'], min: ['m'], max: ['m'] });
+    await counts({ ...nearby, distance: undefined, nearest: 3 }, { nearest: 4 });
+});
+
+test("a nearby source takes the points a GeoJSON source gave, those autk-db cut from its table too, until another source changes the table", async () => {
+    const far = { type: 'Feature', geometry: { type: 'Point', coordinates: [583440, 4507440] }, properties: { n: 1, note: 'not asked for' } };
+    const labels = { type: 'geojson', outputTableName: 'labels', coordinateFormat: 'EPSG:32618', geojsonObject: { type: 'FeatureCollection', features: [far] } };
+    /** What a nearby source reads once `before` have run: the rows its query was handed, or the table it names. */
+    const read = async (...before: object[]) => {
+        const { db, calls } = fakeDb(streetTables);
+        for (const source of [...before, nearby]) await createDataAdapter().resolveSource(db, source as DataSourceSpec);
+        const { query } = lastQuery(calls);
+        return query.includes(JSON.stringify([{ geometry: far.geometry, properties: { n: 1 } }])) ? 'given' : query.includes('FROM "autk"."labels"') ? 'table' : 'neither';
+    };
+    assert.equal(await read(labels), 'given');
+    assert.equal(await read(), 'table', 'a table of the host');
+    assert.equal(await read(labels, { type: 'sql', outputTableName: 'labels', query: 'SELECT * FROM labels', layerType: 'points' }), 'table');
+    assert.equal(await read({ type: 'drop', dataRef: 'labels' }, labels), 'given');
+    // The rows of another workspace are those of another table.
+    assert.equal(await read({ ...labels, workspace: 'west' }), 'table');
+});
+
+test('a nearby source loads the points of a CSV or a JSON source once more, in a workspace where no table cuts them, for all that ask', async () => {
+    const whole = { type: 'FeatureCollection' as const, features: [{ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [583440, 4507440] }, properties: { n: 1 } }] };
+    const columns = { latColumnName: 'lat', longColumnName: 'lon' };
+    for (const [load, source] of [['loadCsv', { type: 'csv', csvFileUrl: 'labels.csv' }], ['loadJson', { type: 'json', jsonFileUrl: 'labels.json' }]] as const) {
+        const { db, calls } = fakeDb(streetTables, { labels: whole });
+        const run = (entry: object) => createDataAdapter().resolveSource(db, entry as DataSourceSpec);
+        await run({ ...source, outputTableName: 'labels', geometryColumns: columns });
+        calls.length = 0;
+        await run(nearby);
+        assert.deepEqual(calls.filter(([method]) => method !== 'rawQuery'), [
+            ['setWorkspace', 'autk_grammar_alone_1', { crs: 'EPSG:32618', precisionGrid: 0.01 }],
+            [load, { ...(load === 'loadCsv' ? { csvFileUrl: 'labels.csv' } : { jsonFileUrl: 'labels.json' }), outputTableName: 'labels', geometryColumns: columns }],
+            ['getLayer', 'labels'], ['removeLayer', 'labels'], ['setWorkspace', DEFAULT_WORKSPACE_NAME],
+        ]);
+        assert.ok(lastQuery(calls).query.includes('[583440,4507440]'), load);
+        calls.length = 0;
+        await run({ ...nearby, distance: 20 });
+        assert.deepEqual(calls.filter(([method]) => method !== 'rawQuery'), [], 'the second time');
+        assert.ok(lastQuery(calls).query.includes('[583440,4507440]'), load);
+    }
+});
+
+test('a table that a pass changed is read from autk-db by a nearby source after compute, for the columns of the pass', async () => {
+    const { db, calls } = fakeDb(streetTables);
+    const computed = new Map([['labels', emptyCollection()]]);
+    await createDataAdapter().resolveSource(db, { type: 'geojson', outputTableName: 'labels', geojsonObject: emptyCollection() } as unknown as DataSourceSpec);
+    await createDataAdapter(undefined, undefined, computed).resolveSource(db, { ...nearby, after: 'compute' } as DataSourceSpec);
+    assert.ok(lastQuery(calls).query.includes('FROM "autk"."labels"'));
+});
+
+test('the plots read a table a nearby source changed as autk-db now exports it, and no rows of one a streets or a corners source replaced', async () => {
+    const before = emptyCollection();
+    const cache = new Map([['roads', before], ['pieces', emptyCollection()], ['corners', emptyCollection()]]);
+    const { db } = fakeDb(streetTables);
+    for (const source of [streets, corners, nearby]) await createDataAdapter(undefined, cache).resolveSource(db, source as DataSourceSpec);
+    assert.deepEqual([...cache.keys()], ['roads']);
+    assert.notStrictEqual(cache.get('roads'), before);
+});
+
+test('names the streets, the nearby or the corners source that autk-streets refuses', async () => {
+    const refused = (source: object, message: string) => assert.rejects(callsFor(source, streetTables), { message });
+    await refused({ ...streets, dataRef: 'road' }, 'Streets source "pieces": The database has no table "road". It has: roads, labels.');
+    await refused({ ...streets, dataRef: 'labels' }, 'Streets source "pieces": Streets are lines, and "labels" is a table of points.');
+    await refused({ ...streets, middle: 2 }, 'Streets source "pieces": middle is a share of a street, above 0 and at most 1, not 2.');
+    await refused({ ...corners, dataRef: 'labels' }, 'Corners source "corners": Streets are lines, and "labels" is a table of points.');
+    await refused({ ...nearby, nearest: 3 }, 'Nearby source "roads": Points count within a "distance", or as the "nearest" ones: give one of the two.');
+    await refused({ ...nearby, sum: undefined }, 'Nearby source "roads": A street needs columns to take from the points: give "sum", "mean", "min" or "max" a list of them.');
+});
+
 // A heatmap's bands, each from an entry of groupBy.
 test("a heatmap hands autk-db each band's normalize", async () => {
     const groupBy = [
@@ -483,12 +581,15 @@ test("each table a source writes leaves the compute adapter's caches, and the ot
         [{ type: 'heatmap', outputTableName: 'h', joinDataRef: 'pins', near: { distance: 1 }, grid: { rows: 1, columns: 1 } }, ['h']],
         [{ ...osm, outputTableName: 'box', autoLoadLayers: { layers: ['roads', 'buildings'] }, tagSets }, ['box_roads', 'box_buildings', 'box_cafes_points', 'box_paths_polylines']],
         [{ type: 'join', dataRef: 'blocks', joinDataRef: 'pins', workspace: 'west' }, ['west/blocks']],
+        [{ ...streets, after: 'compute' }, ['pieces']],
+        [{ ...corners, after: 'compute' }, ['corners']],
+        [{ ...nearby, after: 'compute' }, ['roads']],
     ];
-    const names = ['blocks', 'pins', 's', 'h', 'box_roads', 'box_buildings', 'box_cafes_points', 'box_paths_polylines', 'west/blocks'];
+    const names = ['blocks', 'pins', 's', 'h', 'box_roads', 'box_buildings', 'box_cafes_points', 'box_paths_polylines', 'west/blocks', 'pieces', 'corners', 'roads'];
     for (const [source, gone] of written) {
         const computeCache = new Map(names.map((name) => [name, emptyCollection()]));
         const computeTypes = new Map(names.map((name) => [name, 'polygons' as const]));
-        const { db } = fakeDb([{ name: 'blocks', type: 'polygons' }, { name: 'pins', type: 'points' }]);
+        const { db } = fakeDb([{ name: 'blocks', type: 'polygons' }, { name: 'pins', type: 'points' }, ...streetTables]);
         (db as unknown as Record<string, unknown>).spatialQuery = async () => {};
         await createDataAdapter(undefined, undefined, computeCache, computeTypes).resolveSource(db, source as DataSourceSpec);
         const kept = names.filter((name) => !gone.includes(name));

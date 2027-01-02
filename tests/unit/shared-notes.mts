@@ -1,8 +1,9 @@
-// Unit tests for the notes a data adapter keeps on each GeoJSON source it puts in its cache: the CRS of the source's
-// coordinates, which a compute pass checks before it reads a `fromFeature` table from that cache. The package's main
-// entry and its `./data` entry are two bundles, each with its own copy of the code that keeps the notes. These tests
-// load both built entries, as a host does that loads a spec's tables with `./data` and runs its passes with the main
-// entry, and record the parameters a pass hands autk-compute, which they answer without a GPU. Run after `make build`:
+// Unit tests for the notes a data adapter keeps on the sources it loads: the CRS of a GeoJSON source's coordinates, which a
+// compute pass checks before it reads a `fromFeature` table from the cache, and the points a table was loaded from, which a
+// `nearby` source counts. The package's main entry and its `./data` entry are two bundles, each with its own copy of the
+// code that keeps the notes. These tests load both built entries, as a host does that loads a spec's tables with `./data`
+// and runs its passes with the main entry, and record the parameters a pass hands autk-compute, which they answer without
+// a GPU, and the queries a source makes. Run after `make build`:
 //   npm run test:unit
 import assert from 'node:assert/strict';
 import { DEFAULT_WORKSPACE_NAME } from '@urban-toolkit/autk-db';
@@ -14,6 +15,8 @@ import * as dataEntry from '@urban-toolkit/autk-grammar/data';
 import * as mainEntry from '@urban-toolkit/autk-grammar';
 import type { DataSourceSpec, GpgpuComputeSpec } from '@urban-toolkit/autk-grammar';
 
+/** Each query a source made, answered with one row that says nothing. */
+const queries: string[] = [];
 /** The parameters of each dispatch a pass asked autk-compute for, answered with the pass's own table. */
 const dispatched: GpgpuPipelineParams[] = [];
 AutkComputeEngine.prototype.gpgpuPipeline = async function (params: GpgpuPipelineParams) {
@@ -67,7 +70,8 @@ function fakeDb(): AutkDb {
             tables.set(outputTableName, { type: layerType ?? 'points', collection: geojsonObject });
         },
         getBoundingBoxFromLayer: async () => ({ minLon: x0 - 100, minLat: y0 - 200, maxLon: x0 + 200, maxLat: y0 + 100 }),
-        getTablesMetadata: () => [...tables].map(([name, { type }]) => ({ name, type, source: 'geojson', columns: [] })),
+        getTablesMetadata: () => [...tables].map(([name, { type }]) => ({ name, type, source: 'geojson', columns: ['geometry', 'properties'].map((column) => ({ name: column, type: 'JSON' })) })),
+        rawQuery: async ({ query }: { query: string }) => { queries.push(query); return [{}]; },
         getLayer: async (name: string): Promise<FeatureCollection> => {
             const table = tables.get(name);
             if (!table) throw new Error(`no table ${name}`);
@@ -111,6 +115,17 @@ test("and as the main entry's own data adapter loaded it", async () => {
     const { uniforms, uniformArrays } = await runPass(mainEntry);
     assert.equal(uniforms?.num_features, 3);
     assert.deepEqual(uniformArrays?.o, outlines);
+});
+
+test('a nearby source of either entry counts the points as the other one loaded them', async () => {
+    const nearby: DataSourceSpec = { type: 'nearby', dataRef: 'parts', joinDataRef: 'spots', distance: 50, sum: ['w'] };
+    const handed = JSON.stringify(spots.features.map(({ geometry, properties }) => ({ geometry, properties })));
+    for (const [loads, reads] of [[dataEntry, mainEntry], [mainEntry, dataEntry]]) {
+        const db = fakeDb();
+        for (const source of sources) await loads.createDataAdapter().resolveSource(db, source);
+        await reads.createDataAdapter().resolveSource(db, nearby);
+        assert.ok(queries.at(-1)!.includes(handed));
+    }
 });
 
 let failed = 0;

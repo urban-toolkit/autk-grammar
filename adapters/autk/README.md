@@ -12,7 +12,7 @@ A declarative grammar for urban visual analytics, running on [Autark](https://au
 npm install @urban-toolkit/autk-grammar
 ```
 
-This version runs on Autark 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`, which npm installs with it.
+This version runs on Autark 5.0.0: `@urban-toolkit/autk-core`, `autk-db`, `autk-map`, `autk-plot` and `autk-compute`, which npm installs with it, as it does [`@urban-toolkit/autk-streets`](https://github.com/urban-toolkit/autk-streets), which cuts streets.
 
 ## Usage
 
@@ -45,8 +45,11 @@ Each entry of `data` loads or builds one table, in order. Its `type` selects its
 | `sql` | `query`, `layerType` | The rows of a SQL query over the workspace's tables (see [`sql` sources](#sql-sources)). |
 | `update` | `dataRef`, `strategy`, `idColumn`, `geojsonObject` or `jsonObject` | No new table: it replaces or changes the rows of `dataRef` (see [`update` sources](#update-sources)). |
 | `drop` | `dataRef` | No new table: it drops `dataRef` (see [`drop` sources](#drop-sources)). |
+| `streets` | `dataRef`, `at`, `density`, `lengths`, `middle`, `turnAt` | The streets of `dataRef` cut into pieces, where they meet and by length (see [`streets` sources](#streets-sources)). |
+| `nearby` | `dataRef`, `joinDataRef`, `distance` or `nearest`, `around`, `sum`, `mean`, `min`, `max` | No new table: it gives each row of `dataRef` what it takes from the points near it, in place (see [`nearby` sources](#nearby-sources)). |
+| `corners` | `dataRef`, `mean` | A point for each corner where pieces of street meet, or a street ends (see [`corners` sources](#corners-sources)). |
 
-Every source but `join`, `update` and `drop` names its table with `outputTableName`, and every source takes a `workspace` (see [Workspaces](#workspaces)).
+Every source but `join`, `update`, `drop` and `nearby` names its table with `outputTableName`, and every source takes a `workspace` (see [Workspaces](#workspaces)).
 
 A `geotiff` source:
 
@@ -162,6 +165,67 @@ data: [
 ],
 ```
 
+### `streets` sources
+
+A `streets` source cuts the streets of a table, `dataRef`, into pieces, as a new table of lines, `outputTableName`. The table it cuts holds lines: the roads of an `osm` source, the lines of a `geojson` one, or pieces, which it cuts again. Each piece has the columns of its street, and four of its own: `piece_id`, `street_id`, `bearing`, in degrees clockwise from north, and `length`.
+
+| Field | Effect |
+|---|---|
+| `at` | Where a street is cut first. `corners`, the default, cuts it where it meets another, so that a piece is a block with its bends. `bends` cuts it at each of its own points too. |
+| `density` | Pieces for each 200 m: a number, a column of the streets, whose greatest value gives 100, or `{ column, domain, range }`, which makes `range` of the two values of `domain`, by default 0 and the column's greatest. A street with 0, or without a value, gets no piece. Without a `density`, each block is one piece. |
+| `lengths` | How the pieces of a block share it: `even`, the default, all as long, the whole number of them nearest to what `density` asks for, or `exact`, each as long as it asks for, and the last one what is left. |
+| `middle` | The share of each block that its pieces take, around its middle, above 0 and at most 1, the default. With 0.6, what is drawn along them keeps off the corners. |
+| `turnAt` | The bearing at which the left and the right of a street change over, in degrees. At 135, the default, the left of a street that runs north and south is its west, and the left of one that runs east and west is its north. All pieces of a street run the same way. |
+
+The lengths of a `streets` and a `nearby` source are meters on the ground, whatever the units of the workspace, which those of a join's `near.distance` are. Both are refused in a workspace in which a meter has no one length, such as one in degrees (see [`workspaces`](#workspaces-1)).
+
+```ts
+data: [
+  { type: 'osm', outputTableName: 'city', pbfFileUrl: 'city.osm.pbf', queryArea: { bbox: [-87.6362, 41.8872, -87.623, 41.8976] }, autoLoadLayers: { layers: ['roads'] } },
+  { type: 'csv', outputTableName: 'labels', csvFileUrl: 'labels.csv', geometryColumns: { latColumnName: 'lat', longColumnName: 'lon' } },
+  { type: 'streets', dataRef: 'city_roads', outputTableName: 'pieces', density: 15, middle: 0.6 },
+  { type: 'nearby', dataRef: 'pieces', joinDataRef: 'labels', distance: 50, sum: ['SurfaceProblem', 'NoSidewalk'] },
+],
+```
+
+### `nearby` sources
+
+A `nearby` source gives each row of a table, `dataRef`, what it takes from the points of another, `joinDataRef`, that lie near it: a column for each column it takes, under the same name. It changes `dataRef` in place, as a `join` does.
+
+| Field | Effect |
+|---|---|
+| `distance` or `nearest` | Which points a row takes, one of the two: those within `distance` meters on the ground, or the `nearest` so many. |
+| `around` | What the distance is measured from: the `middle` of a street, halfway along it, the default, or the `street` itself, along its whole length. |
+| `sum`, `mean`, `min`, `max` | The columns to add up, to average, or to take the least or the greatest of, each a list, one of the four at least. A row with no point near it gets a sum of 0, and no value in the others. |
+
+Every point of a `geojson`, `csv` or `json` source counts. autk-db cuts a table to the first one of its workspace (see [Extent and crop layer](#extent-and-crop-layer)), so when the streets come first, its own table lacks the points just past the last street, which the maps then do not draw either. A `nearby` source takes those of the table's own source instead, for which a `csv` or `json` one is loaded once more, on its own. Once another source has changed the table, such as an `update`, or a pass has, the rows autk-db holds count, as they do for the points of an `osm` or a `sql` source.
+
+What is near a block can set how finely it is cut: cut the streets into blocks, give those to a `nearby` source, and cut them again with a column it gave them as the `density`. The pieces keep the `street_id` of their street, and its left and right.
+
+```ts
+data: [
+  { type: 'geojson', outputTableName: 'roads', geojsonFileUrl: 'roads.geojson' },
+  { type: 'csv', outputTableName: 'labels', csvFileUrl: 'labels.csv', geometryColumns: { latColumnName: 'lat', longColumnName: 'lon' } },
+  { type: 'streets', dataRef: 'roads', outputTableName: 'blocks' },
+  { type: 'nearby', dataRef: 'blocks', joinDataRef: 'labels', distance: 50, sum: ['SurfaceProblem'] },
+  { type: 'streets', dataRef: 'blocks', outputTableName: 'pieces', density: { column: 'SurfaceProblem', range: [0, 40] }, middle: 0.6 },
+],
+```
+
+### `corners` sources
+
+A `corners` source makes a point for each corner where pieces of street meet, or a street ends, as a new table, `outputTableName`. `dataRef` is the table of pieces, one that a `streets` source made without a `middle`, since pieces that keep off the corners meet at none. Each point has its `corner_id`, how many `pieces` meet there, and for each column of the list `mean`, the mean of those pieces that have a value in it. Where two pieces of one street only follow each other there is no corner.
+
+```ts
+data: [
+  { type: 'geojson', outputTableName: 'roads', geojsonFileUrl: 'roads.geojson' },
+  { type: 'csv', outputTableName: 'crimes', csvFileUrl: 'crimes.csv', geometryColumns: { latColumnName: 'lat', longColumnName: 'lon' } },
+  { type: 'streets', dataRef: 'roads', outputTableName: 'blocks' },
+  { type: 'nearby', dataRef: 'blocks', joinDataRef: 'crimes', distance: 20, around: 'street', mean: ['Summer', 'Winter'] },
+  { type: 'corners', dataRef: 'blocks', outputTableName: 'corners', mean: ['Summer', 'Winter'] },
+],
+```
+
 ### Workspaces
 
 A workspace is an isolated set of tables with its own extent. The first source loaded into a workspace sets its extent, and later sources are cut to it, so two areas that must not clip each other go in two workspaces; a `drop`, a `sql` source or an `update` can change what they are cut to (see [Extent and crop layer](#extent-and-crop-layer)). A table is found by its name inside its workspace, so two workspaces may hold tables of the same name.
@@ -205,6 +269,8 @@ data: [
   { type: 'csv', outputTableName: 'noise', csvFileUrl: 'noise.csv', geometryColumns: true },  // cut to manhattan's extent alone, not to its shape
 ],
 ```
+
+A [`nearby` source](#nearby-sources) also counts the points that were cut, which a join or a heatmap does not.
 
 ### When a run needs autk-db
 
@@ -1545,7 +1611,7 @@ A host that runs part of a spec itself, a server that loads its tables for examp
 
 | Export | Effect |
 |---|---|
-| `createDataAdapter(targets?, cache?, computeCache?, computeTypes?)` | The data adapter. Its `resolveWorkspaces(db, workspaces)` sets up a spec's `workspaces` before the first source loads, and its `resolveSource(db, source)` loads one `data` entry. Each takes an autk-db database, a new one when `db` is undefined, and returns it. `cache` receives each GeoJSON table and each table a join or an update wrote. `computeCache` and `computeTypes` are the compute adapter's `cache` and `types`: each table a source writes leaves them, so the maps and plots read what a source after compute wrote. |
+| `createDataAdapter(targets?, cache?, computeCache?, computeTypes?)` | The data adapter. Its `resolveWorkspaces(db, workspaces)` sets up a spec's `workspaces` before the first source loads, and its `resolveSource(db, source)` loads one `data` entry. Each takes an autk-db database, a new one when `db` is undefined, and returns it. `cache` receives each GeoJSON table and each table a join, a `nearby` source or an update wrote. `computeCache` and `computeTypes` are the compute adapter's `cache` and `types`: each table a source writes leaves them, so the maps and plots read what a source after compute wrote. |
 | `createComputeAdapter(cache?, types?, sources?)` | The compute adapter. Its `resolveCompute(db, pass)` runs one `compute` entry, on the GPU or, for a windows or clusters pass, on the CPU. The results are kept in `cache`, and in autk-db too for a pass with `writeBack`; `types` receives the layer type of each table a pass wrote under its own `outputTableName`. `sources` is the cache `createDataAdapter` fills, from which a pass reads a `fromFeature` table a GeoJSON source loaded in its workspace's CRS, and an impact or shade pass, or a render pass with `viewpoints.direction` or `aggregation.by`, every row of its layers and of what it looks from or measures. |
 | `createComputeSteps()` | A run's workspaces, sources and compute passes, one call at a time, on an autk-db database the host owns: a data adapter and a compute adapter wired to one another as `AutkGrammar` wires its own, and each pass's result as the grammar holds it (see [Compute steps on a host's database](#compute-steps-on-a-hosts-database)). |
 | `AutkGrammar`'s options `wrapComputeAdapter` and `wrapDataAdapter` (`AutkGrammarOptions`) | A host's own adapters around the grammar's, which every run of the grammar calls instead: a check around each pass, a kind of source of its own, or a database of its own for the run (see [A host's own adapters around a run's](#a-hosts-own-adapters-around-a-runs)). |
@@ -1559,7 +1625,7 @@ A host that runs part of a spec itself, a server that loads its tables for examp
 | `playCameraMotion(map, motion)` | Plays a camera tour on an `AutkMap` from the view its camera has now, and returns it as `{ done, stop() }` without waiting for it. A tour played on a map stops the one it was playing, and a drag, a scroll or a key on the map stops it. It refuses a tour as a run does, from the map's own tilt and bank. The map adapter calls it once a map is drawn; a host that frames a map itself and turns it with `applyCamera` calls it after that turn, so the tour starts from the host's view. |
 | `arrangeViews(spec)` | Where each view of a spec goes on the page, as its `layout` says: a grid of panes, one per view (see [Arranging the views](#arranging-the-views)). It refuses a `layout` it cannot arrange, with a sentence that names the value. |
 
-`@urban-toolkit/autk-grammar/data` exports `createDataAdapter`, `dataPhases`, `enterWorkspace` and `tableKey` with their types, as an ES module and a CommonJS one. Its code imports `@urban-toolkit/autk-db` alone, never autk-map, autk-plot, autk-compute or autk-core, so it loads where they cannot, such as Node:
+`@urban-toolkit/autk-grammar/data` exports `createDataAdapter`, `dataPhases`, `enterWorkspace` and `tableKey` with their types, as an ES module and a CommonJS one. Its code imports `@urban-toolkit/autk-db` and `@urban-toolkit/autk-streets/data`, which itself imports nothing, and never autk-map, autk-plot, autk-compute or autk-core, so it loads where they cannot, such as Node:
 
 ```ts
 import { createDataAdapter, dataPhases } from '@urban-toolkit/autk-grammar/data';
@@ -1571,7 +1637,7 @@ if (spec.workspaces) db = await adapter.resolveWorkspaces(db, spec.workspaces);
 for (const source of dataPhases(spec).before) db = await adapter.resolveSource(db, source);
 ```
 
-The data adapter of either entry notes the coordinate system of each GeoJSON source it puts in its cache, and the two entries keep their notes in one place on the page. So a host may load a spec's tables with the data adapter of `./data` and run its passes with the compute adapter of the main entry, handing it that cache as `sources`: its passes read the sources' features as the grammar's do.
+The data adapter of either entry notes the coordinate system of each GeoJSON source it puts in its cache, and where a `nearby` source finds the points that autk-db cut from a table, and the two entries keep their notes in one place on the page. So a host may load a spec's tables with the data adapter of `./data` and run its passes with the compute adapter of the main entry, handing it that cache as `sources`: its passes read the sources' features as the grammar's do.
 
 ### Compute steps on a host's database
 
