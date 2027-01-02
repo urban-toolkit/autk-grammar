@@ -66,6 +66,6 @@
     "@urban-toolkit/autk-db": "^5.0.0",
     "@urban-toolkit/autk-map": "^5.0.0",
     "@urban-toolkit/autk-plot": "^5.0.0",
-    "@urban-toolkit/autk-streets": "^0.2.0"
+    "@urban-toolkit/autk-streets": "file:../../tests/vendor/urban-toolkit-autk-streets-0.2.0.tgz"
   }
 }
